@@ -20,6 +20,17 @@ describe('パレットの検索', () => {
     expect(names('シーケンサー')[0]).toMatch(/^PLC CPU/);
   });
 
+  it('ファミリーの名前そのもので引くと、名前の一部に含むだけのものより先に出る', () => {
+    expect(names('リレー')[0]).toBe('リレー');
+    expect(names('端子台')[0]).toBe('端子台');
+    expect(names('表示灯')[0]).toBe('表示灯');
+  });
+
+  it('「センサー」では、光電センサ・近接センサを先に出す', () => {
+    expect(names('センサー').slice(0, 2).sort()).toEqual(['光電センサ', '近接センサ']);
+    expect(names('センサ').slice(0, 2).sort()).toEqual(['光電センサ', '近接センサ']);
+  });
+
   it('型式でも探せる（NV32 → 漏電ブレーカー、KV-C32 → PLC の入出力ユニット）', () => {
     expect(names('NV32')[0]).toBe('漏電ブレーカー');
     expect(names('KV-C32')).toContain('PLC 入出力ユニット');

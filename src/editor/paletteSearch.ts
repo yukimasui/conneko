@@ -90,6 +90,8 @@ const SYNONYMS: Record<string, string[]> = {
   ls: ['リミットスイッチ'],
   近接: ['近接センサ'],
   光電: ['光電センサ'],
+  // 「センサー」だけで引いたときは、よく使う光電・近接を先に出す（ケーブルや温度センサより前）
+  センサー: ['光電センサ', '近接センサ'],
   シーケンサ: ['plc'],
   インバータ: ['インバータ'],
   inv: ['インバータ'],
@@ -136,7 +138,9 @@ export function searchEntries(entries: Entry[], words: string[]): Entry[] {
       // ファミリーの名前・別名だけでは合わず、型式などで合った機種は、その機種を置く
       const byFamily = words.every((w) => norm(`${e.family.name} ${e.family.keywords.join(' ')}`).includes(norm(w)));
       const hit = !byFamily && best.s > 0 && e.members.length > 1 ? best.d : undefined;
-      return { e: { ...e, def: hit ?? e.def, hit }, s: best.s + (byFamily ? 20 : 0) };
+      // ファミリーの名前そのもの（「リレー」「端子台」）で引いたときは、名前の一部に含むだけのもの（サーマルリレー、MIL 変換端子台）より先に出す
+      const exact = norm(e.family.name) === norm(words.join(''));
+      return { e: { ...e, def: hit ?? e.def, hit }, s: best.s + (byFamily ? 20 : 0) + (exact ? 40 : 0) };
     })
     .filter((x) => x.s > 0)
     .sort((a, b) => b.s - a.s)

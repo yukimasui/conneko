@@ -86,3 +86,100 @@ function actorLabel(m: Model, device: string, actor: string): string {
   const loads = typeof d.def.internalLoads === 'function' ? d.def.internalLoads(d.r.params) : (d.def.internalLoads ?? []);
   return loads.find((l) => l.id === actor)?.label ?? actor;
 }
+
+/**
+ * インタロックの検査（電磁接触器の同時投入）。
+ *
+ * 2 台の電磁接触器の主接点が同時に閉じると電源どうしが短絡する回路（正逆転、スター・デルタなど）で、
+ * 片方が動作していても、もう片方のコイルに電圧がかかりうる配線を知らせる（相手の b 接点が、コイルの回路に直列に入っていない）。
+ *
+ * コイルに電圧がかかりうるかは、いちばん緩い条件で調べる: 動作中の接触器の b 接点だけを開き、押しボタン・リレー・PLC の出力など、
+ * ほかの接点はすべて閉じたとみなす（主接点は、動作中の 1 台のほかは開いたまま。閉じると、調べたい短絡そのもので電位がまとまってしまう）。
+ * サーマルリレーの接点のように、コイルではないもので動く接点（link.actor）は、相手が動作しても開かないのでインタロックにならない。
+ */
+export function checkInterlocks(m: Model, push: Push, conflictRoots: Set<string>) {
+  if (m.supplies.size < 2) return;
+  const role = (k: string) => m.terminals.get(k)?.terminal.role;
+  /** 機器そのもの（コイル）で動く接点 */
+  const own = (s: SwitchLink) => !s.link.actor && !s.link.positions && !s.link.safetyContact;
+  const isMain = (s: SwitchLink) => s.link.switch === 'NO' && own(s) && (role(s.a) === 'line' || role(s.a) === 'load');
+  const mains = new Map<string, SwitchLink[]>();
+  for (const s of m.switchLinks) {
+    if (!isMain(s) || m.devices.get(s.device)?.def.category !== 'contactor') continue;
+    mains.set(s.device, [...(mains.get(s.device) ?? []), s]);
+  }
+  if (mains.size < 2) return;
+
+  const supplyKeys = [...m.supplies.keys()].filter((k) => !conflictRoots.has(m.fixed.find(k)));
+  const name = (k: string) => terminalName(m, k);
+  /** devices が動作した状態（a 接点が閉、b 接点が開。ほかは通常時）で、矛盾する電源出力の組 */
+  const conflicts = (devices: string[]) => {
+    const uf = new UnionFind();
+    const acting = (s: SwitchLink) => devices.includes(s.device) && own(s);
+    for (const s of m.switchLinks) {
+      if (acting(s) ? s.link.switch === 'NO' : s.link.switch === 'NC') uf.union(m.fixed.find(s.a), m.fixed.find(s.b));
+    }
+    const groups = new Map<string, string[]>();
+    for (const k of supplyKeys) {
+      const g = uf.find(m.fixed.find(k));
+      groups.set(g, [...(groups.get(g) ?? []), k]);
+    }
+    const out: string[] = [];
+    for (const keys of groups.values()) {
+      if (keys.length < 2 || new Set(keys.map((k) => m.fixed.find(k))).size < 2) continue;
+      const c = classifySupplies(
+        keys.map((k) => m.supplies.get(k)!),
+        name,
+      );
+      if (c.kind === 'conflict') out.push(c.message);
+    }
+    return out;
+  };
+  if (conflicts([]).length) return; // 通常時にすでに矛盾している（別の指摘が出る）
+
+  /** コイル（受電端子） */
+  const coilOf = (device: string) => [...m.terminals].filter(([, i]) => i.device.id === device && i.terminal.role === 'input' && i.accepts.length).map(([k]) => k);
+  /** on が動作中で、ほかの接点をすべて閉じたとき、target のコイルの 2 つの端子に別々の電源が来るか */
+  const energizable = (on: string, target: string) => {
+    const uf = new UnionFind();
+    for (const s of m.switchLinks) {
+      if (s.device === on && own(s) && s.link.switch === 'NC') continue;
+      if (isMain(s) && s.device !== on) continue;
+      uf.union(m.fixed.find(s.a), m.fixed.find(s.b));
+    }
+    const live = new Set([...m.supplies].filter(([, s]) => s.conductor !== 'PE').map(([k]) => uf.find(m.fixed.find(k))));
+    const groups = new Set(
+      coilOf(target)
+        .map((k) => uf.find(m.fixed.find(k)))
+        .filter((g) => live.has(g)),
+    );
+    return groups.size >= 2;
+  };
+
+  const rootsOf = (device: string) => new Set(mains.get(device)!.flatMap((s) => [m.fixed.find(s.a), m.fixed.find(s.b)]));
+  const ids = [...mains.keys()];
+  const alone = new Map(ids.map((id) => [id, conflicts([id])]));
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const [a, b] = [ids[i], ids[j]];
+      // 1 台だけで矛盾する接触器は、その指摘が先（checkSwitchStates）
+      if (alone.get(a)!.length || alone.get(b)!.length) continue;
+      const ra = rootsOf(a);
+      if (![...rootsOf(b)].some((r) => ra.has(r))) continue;
+      const both = conflicts([a, b]);
+      if (!both.length) continue;
+      const open = [energizable(a, b) && b, energizable(b, a) && a].filter(Boolean) as string[];
+      if (!open.length) continue;
+      const which = open.length === 2 ? `${a}・${b} のどちらのコイルの回路にも、相手の b 接点が入っていません` : `${open[0]} のコイルの回路に、${open[0] === a ? b : a} の b 接点が入っていません`;
+      const what = both[0].startsWith('短絡: ') ? `短絡します（${both[0].slice('短絡: '.length)}）` : `電源どうしがつながります（${both[0]}）`;
+      push({
+        severity: 'warning',
+        rule: 'interlock-missing',
+        message: `インタロックがありません: ${a} と ${b} が同時に動作すると${what}。${which}（相手の補助 b 接点を、コイルの回路に直列に入れます。サーマルリレーの接点はインタロックになりません）`,
+        devices: [a, b],
+        wires: [],
+        key: `interlock-missing:${a}:${b}`,
+      });
+    }
+  }
+}

@@ -37,7 +37,7 @@ import {
 import { checkBreakerCapacity, computeProtection } from './protection';
 import { checkSafety } from './safety';
 import { checkSignals } from './signals';
-import { checkSwitchStates } from './states';
+import { checkInterlocks, checkSwitchStates } from './states';
 import { checkIoWireNo, checkUnwiredDevices, checkWireNoMismatch } from './wiring';
 import { wireName } from './wireName';
 
@@ -69,6 +69,7 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   checkInputs(m, push);
   checkDistinctGroups(m, push);
   checkSwitchStates(m, push, conflictRoots);
+  checkInterlocks(m, push, conflictRoots);
   const protection = computeProtection(m);
   checkWireCurrents(m, push, protection);
   checkWireTerminals(m, push, protection);

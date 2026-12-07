@@ -31,6 +31,9 @@ describe('機器のファミリー', () => {
     expect(def('pushbutton')).toBe('fuji.ar22f0r-11');
     expect(def('photo')).toBe('keyence.pz-g41');
     expect(def('proximity')).toBe('keyence.ez');
+    expect(def('lamp')).toBe('generic.pilot-lamp.dc24v');
+    // KV の 32 点ユニット（KV-C32XC / C32TC）の MIL 34 極に合う変換端子台
+    expect(def('mil-terminal')).toBe('generic.mil-terminal-block.34p');
   });
 
   it('現場の大くくりの名前でまとまる', () => {

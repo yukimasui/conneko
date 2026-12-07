@@ -139,7 +139,7 @@ export const FAMILY_RULES: FamilyRule[] = [
     name: 'MIL 変換端子台',
     keywords: ['MIL', 'コネクタ端子台', '中継端子台'],
     test: named(/^MILコネクタ変換端子台/),
-    default: 'generic.mil-terminal-block.40p',
+    default: 'generic.mil-terminal-block.34p',
     facets: [{ label: '極数', value: (d) => connectorPins(d) }],
   },
   { id: 'plc-terminal', name: 'PLC 用コネクタ端子台', keywords: ['FCN', '変換端子台', 'コネクタ端子台'], test: named(/PLC用コネクタ端子台|FCNコネクタ変換端子台/) },
@@ -189,7 +189,7 @@ export const FAMILY_RULES: FamilyRule[] = [
   // --- 操作・表示 ---
   { id: 'pushbutton', name: '押しボタンスイッチ', keywords: ['PB', '押釦'], test: named(/押しボタンスイッチ/, 'control'), default: 'fuji.ar22f0r-11' },
   { id: 'selector', name: 'セレクタスイッチ', keywords: ['切替スイッチ', 'COS'], test: named(/^セレクタスイッチ/) },
-  { id: 'lamp', name: '表示灯', keywords: ['パイロットランプ', 'PL'], test: named(/^表示灯/) },
+  { id: 'lamp', name: '表示灯', keywords: ['パイロットランプ', 'PL'], test: named(/^表示灯/), default: 'generic.pilot-lamp.dc24v' },
   { id: 'buzzer', name: 'ブザー', test: named(/^ブザー/) },
   {
     id: 'signal-tower',
