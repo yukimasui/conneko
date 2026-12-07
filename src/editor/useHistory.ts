@@ -57,5 +57,11 @@ export function useHistory(snapshot: string, apply: (snapshot: string) => void) 
     return true;
   }, [commit, apply]);
 
-  return { undo, redo, canUndo: state.current.past.length > 0 || latest.current !== state.current.present, canRedo: state.current.future.length > 0 };
+  /**
+   * いまの図面をすぐに記録する。貼り付け・テンプレートの挿入・読み込みの直前に呼び、
+   * 直前の操作（まとめ時間の中のもの）とくっつかず、1 回の「元に戻す」で戻せるようにする
+   */
+  const checkpoint = commit;
+
+  return { undo, redo, checkpoint, canUndo: state.current.past.length > 0 || latest.current !== state.current.present, canRedo: state.current.future.length > 0 };
 }

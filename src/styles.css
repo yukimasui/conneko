@@ -2798,6 +2798,7 @@ textarea {
   color: var(--muted);
 }
 .lang__help pre {
+  white-space: pre-wrap;
   margin: 6px 0 0;
   padding: 8px;
   max-height: 220px;
@@ -3140,6 +3141,9 @@ kbd {
 /* --- キー操作の一覧 --- */
 .key-help {
   width: min(520px, calc(100vw - 32px));
+  /* 画面が低いときも上下が切れないよう、窓の中でスクロールする */
+  max-height: calc(100vh - 32px);
+  overflow: auto;
 }
 .key-help h3 {
   margin: 12px 0 4px;
@@ -3273,4 +3277,184 @@ kbd {
 }
 .number-conflicts__no:hover {
   background: #fde68a;
+}
+
+/* --- 読み込みの窓（図面 JSON・配線言語） --- */
+.modal.import {
+  width: min(1100px, calc(100vw - 32px));
+  height: min(760px, calc(100vh - 32px));
+  display: flex;
+  flex-direction: column;
+}
+.import__lead {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+.import__body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr);
+  gap: 10px;
+}
+.modal .import__text {
+  height: 100%;
+  min-height: 0;
+  resize: none;
+  line-height: 1.5;
+  white-space: pre;
+}
+.import__side {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 6px;
+}
+.import__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.import__summary {
+  font-size: 12px;
+}
+.import__diff {
+  font-size: 12px;
+  color: var(--muted);
+}
+.import__fallback textarea {
+  height: 120px;
+}
+.import__actions {
+  align-items: flex-start;
+}
+.import__actions > button,
+.import__primary button {
+  flex: none;
+  white-space: nowrap;
+}
+.import__actions .lang__note {
+  flex: 1;
+  min-width: 0;
+}
+.import__primary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.import__primary small {
+  font-size: 11px;
+  max-width: 280px;
+  text-align: right;
+}
+
+/* --- AI に頼む --- */
+.ai-dialog {
+  width: min(600px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+}
+.ai-dialog p {
+  margin: 0 0 10px;
+}
+.ai-dialog__label {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.modal .ai-dialog__task {
+  height: auto;
+  font-family: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+.ai-dialog__examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 10px;
+}
+.ai-dialog__options {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px 8px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+.ai-dialog__options legend {
+  font-size: 12px;
+  font-weight: 700;
+  padding: 0 4px;
+}
+.ai-dialog__options input {
+  width: auto;
+  margin: 0 4px 0 0;
+  vertical-align: middle;
+}
+.ai-dialog__options .is-disabled {
+  color: var(--muted);
+}
+.ai-dialog__steps {
+  margin: 12px 0 0;
+  padding: 10px 10px 10px 30px;
+  background: #f1f5fb;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.9;
+}
+.ai-dialog__fallback textarea {
+  height: 200px;
+}
+
+/* --- 回路テンプレートの一覧 --- */
+.template-dialog {
+  width: min(640px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+}
+.template-dialog p {
+  margin: 0 0 8px;
+}
+.template-dialog__list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.template-dialog h3 {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.template-dialog__item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-bottom: 4px;
+  padding: 6px 10px;
+}
+.template-dialog__name {
+  display: block;
+  font-weight: 700;
+  font-size: 13px;
+}
+.template-dialog__desc {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.toast {
+  white-space: pre-line;
+}
+/* 窓の下のボタンが押せないときは薄くする */
+.modal__actions > button:disabled:not(.primary) {
+  opacity: 0.5;
+  cursor: default;
 }

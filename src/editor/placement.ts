@@ -41,3 +41,17 @@ export function freeSpot(want: Box, boxes: Box[]): { x: number; y: number } {
   }
   return { x: want.x, y: want.y };
 }
+
+/** 範囲が boxes に重なるか（freeSpot と同じすき間で見る） */
+export const overlaps = (a: Box, boxes: Box[]) => hits(a, boxes);
+
+/**
+ * freeSpot で近くに空きが見つからなければ、シートのすべての機器の右隣（上は want にそろえる）に置く。
+ * テンプレート・複製など大きなものを続けて入れても、重ならないようにする
+ */
+export function freeSpotOrBeside(want: Box, boxes: Box[]): { x: number; y: number } {
+  const p = freeSpot(want, boxes);
+  if (!boxes.length || !hits({ ...want, ...p }, boxes)) return p;
+  const right = Math.max(...boxes.map((b) => b.x + b.w));
+  return { x: Math.ceil((right + GAP_X * 3) / 10) * 10, y: want.y };
+}

@@ -58,22 +58,32 @@ import { KeyHelp } from './editor/KeyHelp';
 import { FindPopup } from './editor/FindPopup';
 import type { FindHit } from './editor/findInDiagram';
 import { fragmentSize, fragmentToText, pasteMessage, textToFragment } from './editor/clipboard';
-import { freeSpot, type Box } from './editor/placement';
+import { freeSpot, freeSpotOrBeside, type Box } from './editor/placement';
+import { ImportDialog, type ImportOrigin } from './editor/ImportDialog';
+import { AiDialog } from './editor/AiDialog';
+import { TemplateDialog, TEMPLATE_CATEGORY } from './editor/TemplateDialog';
+import { looksLikeDiagram } from './editor/importText';
+import { readSource, type SourceResult } from './io/source';
+import { normalizeDiagram } from './model/normalize';
+import { circuitTemplates, getCircuitTemplate } from './templates';
+import { insertTemplate } from './templates/insert';
+import { compile } from './lang/compile';
+import { printDiagram } from './lang/print';
 import { extractFragment, insertFragment, type Fragment } from './model/fragment';
 import { numberWires, type NumberingResult } from './model/wireNumbers';
 import { applyProposals, proposeConnections } from './model/bulkConnect';
 import { SheetTabs } from './editor/SheetTabs';
 import { WireEdge } from './editor/WireEdge';
-import { buildAiPrompt } from './io/aiPrompt';
+import { buildAiPromptCnk } from './io/aiPrompt';
 import { alignableLinkCount, alignLinks, alignLinksAs, setLinkOrientation, verticalLinkCounts } from './model/alignLinks';
-import { airCandidates, isAirPort, normalizeTubes, tubeAttrs } from './model/air';
+import { airCandidates, isAirPort, tubeAttrs } from './model/air';
 import { isTubeType } from './data/tubes';
 import { computeBus, effectiveParams, mountedPositions } from './model/bus';
 import { ioHosts } from './model/io';
 import { isManifold, manifoldDevices } from './model/manifold';
 import { applyIoCandidate, applyNetwork, applyPowerCandidate, suggestConnections, type Suggestions } from './model/suggest';
 import { applyMateCandidate, hasMateCandidates, mateCandidates, type MateCandidate } from './model/mates';
-import { isLanCable, LINK_TYPE, NET_LINK_TYPE, linkKey, mountFamily, moveToSheet, nextSheetId, placeLinkAt, promoteLinkNames, removeSheet, replaceDeviceType, splitCrossSheetWires, splitWireWithLinks, terminalPoint } from './model/ops';
+import { isLanCable, LINK_TYPE, NET_LINK_TYPE, linkKey, mountFamily, moveToSheet, nextSheetId, placeLinkAt, promoteLinkNames, removeSheet, replaceDeviceType, splitWireWithLinks, terminalPoint } from './model/ops';
 import {
   CABLE_WIRE_TYPE,
   nextDeviceId,
@@ -242,8 +252,12 @@ function Editor() {
     [setNodes],
   );
   const [wireDefaults, setWireDefaults] = useState<WireDefaults>({ ...DEFAULT_WIRE });
-  const [modal, setModal] = useState<null | { kind: 'paste' } | { kind: 'prompt'; text: string }>(null);
-  const [pasteText, setPasteText] = useState('');
+  /** クリップボードに書けなかったときの、AI 用の文面 */
+  const [promptFallback, setPromptFallback] = useState<string | null>(null);
+  /** 読み込みの窓（ファイルを開く・AI の返答・読めなかった貼り付け） */
+  const [importDialog, setImportDialog] = useState<{ text: string; origin: ImportOrigin; fileName?: string } | null>(null);
+  const [aiDialog, setAiDialog] = useState(false);
+  const [templateDialog, setTemplateDialog] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -511,6 +525,7 @@ function Editor() {
     [applyDiagram],
   );
   const history = useHistory(snapshot, restore);
+  const { checkpoint } = history;
   const undo = useCallback(() => history.undo() && notify('元に戻しました'), [history, notify]);
   const redo = useCallback(() => history.redo() && notify('やり直しました'), [history, notify]);
 
@@ -732,16 +747,7 @@ function Editor() {
     if (r) openQuickAdd(r.left + r.width / 2, r.top + r.height / 2);
   }, [openQuickAdd]);
 
-  /**
-   * クイック追加に機器のほかに出す候補（回路テンプレートなど。いまはなし）と、それが選ばれたときの処理。
-   * 候補を足すときは quickExtras に { id, name, detail, keywords, group } を並べ、pickQuickExtra で id ごとに置く
-   */
-  const quickExtras = useMemo<QuickExtra[]>(() => [], []);
   const closeQuickAdd = useCallback(() => setQuickAdd(null), []);
-  const pickQuickExtra = useCallback((id: string, at: { x: number; y: number }) => {
-    void id;
-    void at;
-  }, []);
 
   const onDrop = useCallback(
     (e: React.DragEvent) => {
@@ -757,6 +763,18 @@ function Editor() {
   const diagramRef = useRef(diagram);
   diagramRef.current = diagram;
 
+  /** 入れた機器（ids）だけを選んだ状態にする */
+  const selectAdded = useCallback(
+    (ids: string[]) => {
+      const added = new Set(ids);
+      // 範囲選択の枠が残っていると、入れた機器の端子の上にかぶるので消す
+      flowStore.setState({ nodesSelectionActive: false });
+      setNodes((ns) => ns.map((n) => (!!n.selected !== added.has(n.id) ? { ...n, selected: added.has(n.id) } : n)));
+      setEdges((es) => es.map((e) => (e.selected ? { ...e, selected: false } : e)));
+    },
+    [flowStore, setNodes, setEdges],
+  );
+
   /**
    * 断片を、いま表示しているシートの topLeft（断片の左上）に入れる。avoid なら既存の機器に重ならない近くへずらす。
    * 入れた機器を選択状態にし、トーストで知らせる（verb は「貼り付けました」など）。1 回の操作として元に戻せる。
@@ -768,18 +786,100 @@ function Editor() {
       let at = { x: Math.round(topLeft.x / 10) * 10, y: Math.round(topLeft.y / 10) * 10 };
       if (options?.avoid) {
         const size = fragmentSize(f, sizeOfType);
-        at = freeSpot({ ...at, w: size.width, h: size.height }, deviceBoxes(nodesRef.current, sheet));
+        at = freeSpotOrBeside({ ...at, w: size.width, h: size.height }, deviceBoxes(nodesRef.current, sheet));
       }
+      // 直前の操作とくっつかず、1 回の「元に戻す」で戻せるよう、入れる前の図面を記録しておく
+      checkpoint();
       const r = insertFragment(diagramRef.current, f, { at, sheet, lookup: getDeviceDefinition });
       applyDiagram(r.diagram, pasteMessage(verb, r, f.wires.length));
-      const added = new Set(r.added);
-      // 範囲選択の枠が残っていると、入れた機器の端子の上にかぶるので消す
-      flowStore.setState({ nodesSelectionActive: false });
-      setNodes((ns) => ns.map((n) => (!!n.selected !== added.has(n.id) ? { ...n, selected: added.has(n.id) } : n)));
-      setEdges((es) => es.map((e) => (e.selected ? { ...e, selected: false } : e)));
+      selectAdded(r.added);
       return r;
     },
-    [sheet, applyDiagram, setNodes, setEdges, flowStore],
+    [sheet, applyDiagram, checkpoint, selectAdded],
+  );
+
+  /** 入れた機器が画面の外にはみ出すなら、拡大率は上げずに見えるところへ移す */
+  const revealDevices = useCallback(
+    (ids: string[]) => {
+      window.setTimeout(() => {
+        const r = canvasRef.current?.getBoundingClientRect();
+        const ns = nodesRef.current.filter((n) => ids.includes(n.id));
+        if (!r || !ns.length) return;
+        const vp = getViewport();
+        const inView = ns.every((n) => {
+          const w = n.measured?.width ?? 100;
+          const h = n.measured?.height ?? 100;
+          const x = n.position.x * vp.zoom + vp.x;
+          const y = n.position.y * vp.zoom + vp.y;
+          return x >= 0 && y >= 0 && x + w * vp.zoom <= r.width && y + h * vp.zoom <= r.height;
+        });
+        if (!inView) fitView({ nodes: ids.map((id) => ({ id })), padding: 0.25, duration: 300, maxZoom: vp.zoom });
+      }, 80);
+    },
+    [getViewport, fitView],
+  );
+
+  // --- 回路テンプレート ---
+  /** テンプレートの大きさ（重ならない位置を探すのに使う。コンパイルは 1 回だけ） */
+  const templateSizes = useRef(new Map<string, { width: number; height: number }>());
+  const templateSize = useCallback((id: string) => {
+    const known = templateSizes.current.get(id);
+    if (known) return known;
+    const t = getCircuitTemplate(id);
+    const r = t ? compile(t.source, { lookup: getDeviceDefinition, defs: deviceDefinitions }) : null;
+    const size = r ? fragmentSize(extractFragment(r.diagram, r.diagram.devices.map((d) => d.id), getDeviceDefinition), sizeOfType) : { width: 400, height: 300 };
+    templateSizes.current.set(id, size);
+    return size;
+  }, []);
+
+  /**
+   * 回路テンプレートを、表示中のシートに入れる。center（キャンバスの座標）を中心に、なければ表示の中央に置き、
+   * 既存の機器に重ならない近くへずらす。入れた機器を選び、案内をトーストに出す。1 回の「元に戻す」で戻せる
+   */
+  const insertTemplateAt = useCallback(
+    (id: string, center?: { x: number; y: number }) => {
+      const t = getCircuitTemplate(id);
+      if (!t) return;
+      const size = templateSize(id);
+      let c = center;
+      if (!c) {
+        const r = canvasRef.current?.getBoundingClientRect();
+        c = screenToFlowPosition({ x: (r?.left ?? 0) + (r?.width ?? 800) / 2, y: (r?.top ?? 0) + (r?.height ?? 600) / 2 });
+      }
+      const want = { x: Math.round((c.x - size.width / 2) / 10) * 10, y: Math.round((c.y - size.height / 2) / 10) * 10, w: size.width, h: size.height };
+      const at = freeSpotOrBeside(want, deviceBoxes(nodesRef.current, sheet));
+      checkpoint();
+      let r: ReturnType<typeof insertTemplate>;
+      try {
+        r = insertTemplate(diagramRef.current, t, { at, sheet, lookup: getDeviceDefinition, defs: deviceDefinitions });
+      } catch (e) {
+        notify(`「${t.name}」を入れられませんでした（${(e as Error).message}）`);
+        return;
+      }
+      applyDiagram(r.diagram, r.message);
+      selectAdded(r.added);
+      revealDevices(r.added);
+    },
+    [templateSize, screenToFlowPosition, sheet, checkpoint, applyDiagram, notify, selectAdded, revealDevices],
+  );
+
+  /** クイック追加に機器のほかに出す候補（回路テンプレート）。「正逆」「非常停止」「PLC」などと打つと出る */
+  const quickExtras = useMemo<QuickExtra[]>(
+    () =>
+      circuitTemplates.map((t) => ({
+        id: `tpl:${t.id}`,
+        name: t.name,
+        detail: t.description,
+        keywords: [...t.keywords, TEMPLATE_CATEGORY[t.category], 'テンプレート', '回路'],
+        group: '回路テンプレート',
+      })),
+    [],
+  );
+  const pickQuickExtra = useCallback(
+    (id: string, at: { x: number; y: number }) => {
+      if (id.startsWith('tpl:')) insertTemplateAt(id.slice(4), at);
+    },
+    [insertTemplateAt],
   );
 
   /** 最後に自分がコピーした文字と断片（同じ文字を貼り付けるときは断片をそのまま使い、電線の曲がりを保つ） */
@@ -844,7 +944,9 @@ function Editor() {
       else {
         const r = textToFragment(text, getDeviceDefinition, deviceDefinitions);
         if (!r.ok) {
-          notify(r.message);
+          // 図面のつもりの文字（JSON・配線言語らしい）なら、読み込みの窓で誤りを見せる。そうでなければ知らせるだけ
+          if (looksLikeDiagram(text)) setImportDialog({ text, origin: 'paste' });
+          else notify(r.message);
           return;
         }
         f = r.fragment;
@@ -854,20 +956,24 @@ function Editor() {
     [notify, insertFragmentAt, pasteTopLeft],
   );
 
-  /** 選んだ機器（ids）を複製する（その場から +40,+40 ずらす） */
+  /** 選んだ機器（ids）を複製する（選んだものの右隣の空いている場所に置く） */
   const duplicateDevices = useCallback(
     (ids: string[]) => {
       if (!ids.length) return;
       const f = extractFragment(diagramRef.current, ids, getDeviceDefinition);
-      // 断片の左上（装着したユニットは親から位置が決まるので数えない）
+      // 断片の範囲（装着したユニットは親から位置が決まるので数えない）
       const inFragment = new Set(f.devices.map((x) => x.id));
       const free = nodesRef.current.filter((n) => inFragment.has(n.id) && !(n.data.mount && inFragment.has(n.data.mount.device)));
       if (!free.length) return;
-      const x = Math.min(...free.map((n) => n.position.x));
-      const y = Math.min(...free.map((n) => n.position.y));
-      insertFragmentAt(f, { x: x + 40, y: y + 40 }, '複製しました');
+      const boxes = deviceBoxes(free, sheet);
+      const right = Math.max(...boxes.map((b) => b.x + b.w));
+      const y = Math.min(...boxes.map((b) => b.y));
+      const size = fragmentSize(f, sizeOfType);
+      const at = freeSpotOrBeside({ x: Math.round((right + 60) / 10) * 10, y, w: size.width, h: size.height }, deviceBoxes(nodesRef.current, sheet));
+      const r = insertFragmentAt(f, at, '複製しました');
+      if (r) revealDevices(r.added);
     },
-    [insertFragmentAt],
+    [insertFragmentAt, sheet, revealDevices],
   );
 
   /** メニューからコピー（クリップボードに書けなくても、覚えた断片は貼り付けに使える） */
@@ -1203,6 +1309,15 @@ function Editor() {
     else notify(r.conflicts.length ? `付ける線番はありませんでした（同じ線に違う線番が ${r.conflicts.length} 組あります）` : '付ける線番はありませんでした');
     setNumberConflicts(r.conflicts.length ? r.conflicts : null);
   }, [diagram, applyDiagram, notify]);
+  // 一覧を出している間に図面が変わったら（元に戻す・線番の書き換えなど）、いまの図面で出し直す（なくなれば閉じる）
+  useEffect(() => {
+    setNumberConflicts((cur) => {
+      if (!cur) return cur;
+      const c = numberWires(diagram, getDeviceDefinition).conflicts;
+      return c.length ? c : null;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [topo]);
 
   // --- 図面の中を探す ---
   const openFind = useCallback(() => {
@@ -1376,8 +1491,11 @@ function Editor() {
   // --- ファイル入出力 ---
   const loadDiagram = useCallback(
     (raw: Diagram) => {
-      // シートをまたぐ電線（AI が書いたものなど）はリンクに置き換える
-      const d = splitCrossSheetWires(normalizeTubes(raw, getDeviceDefinition), getDeviceDefinition);
+      // コマンド（npm run cnk -- check）・読み込みの窓と同じ正規化（電線の種類を端子から決め、シートをまたぐ電線をリンクに置き換える）。
+      // readSource で読んだ図面はもう正規化してあるが、二重に掛けても変わらない
+      const d = normalizeDiagram(raw, getDeviceDefinition);
+      // 直前の操作とくっつかず、1 回の「元に戻す」で読み込む前に戻せるようにする
+      checkpoint();
       skipPromote.current = true;
       const flow = diagramToFlow(d);
       setNodes(flow.nodes);
@@ -1391,7 +1509,7 @@ function Editor() {
       setMode('diagram');
       showSheet(sheetsOf(d)[0].id);
     },
-    [setNodes, setEdges, showSheet],
+    [setNodes, setEdges, showSheet, checkpoint],
   );
 
   const newDiagram = () => {
@@ -1424,24 +1542,86 @@ function Editor() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  /** 配線言語で保存（.cnk）: 機器と電線だけ（配置は含まない） */
+  const saveCnk = () => download(printDiagram(diagram, { lookup: getDeviceDefinition }), '', 'cnk', 'text/plain');
+
+  /**
+   * 「開く」（ファイル選択・ドラッグ＆ドロップ）: 図面 JSON・配線言語を読む。
+   * 指摘が 1 件もなければそのまま読み込み、エラー・警告があれば読み込みの窓で見せる
+   */
   const openFile = async (file: File) => {
+    let text: string;
     try {
-      loadDiagram(parseDiagram(await file.text()));
-      markLoaded();
-      notify(`${file.name} を読み込みました`);
+      text = await file.text();
     } catch (e) {
-      window.alert((e as Error).message);
+      notify(`${file.name} を読めませんでした（${(e as Error).message}）`);
+      return;
     }
+    let r: SourceResult | null = null;
+    try {
+      r = readSource(text, { lookup: getDeviceDefinition, defs: deviceDefinitions, base: diagram });
+    } catch {
+      r = null;
+    }
+    if (r?.ok && !r.diagnostics.some((d) => d.severity !== 'info')) {
+      replaceWith(r, 'file', file.name);
+      return;
+    }
+    setImportDialog({ text, origin: 'file', fileName: file.name });
   };
 
-  /** ファイルとしてダウンロードさせる（名前は「conneko-種類-日付.拡張子」。日本語の名前は付かないブラウザがあるため英数字だけ） */
+  /** 読み込みの窓などで読んだ結果で、図面を置き換える */
+  const replaceWith = (r: SourceResult, origin: ImportOrigin, fileName?: string) => {
+    loadDiagram(r.diagram);
+    // 図面 JSON のファイルは保存済みとみなす（配線言語は配置を含まないので、保存していない変更として扱う）
+    if (origin === 'file' && r.format === 'json') markLoaded();
+    const what = r.format === 'cnk' ? '配線言語' : '図面 JSON';
+    notify(fileName ? `${fileName} を読み込みました（${what}）` : `${what}を読み込みました（Ctrl+Z で元に戻せます）`);
+  };
+
+  /** 読み込みの窓の「いまの図面に追加する」: 断片として空いている場所に入れる。読めなければ窓に出す文を返す */
+  const appendText = (text: string): string | null => {
+    const r = textToFragment(text, getDeviceDefinition, deviceDefinitions);
+    if (!r.ok) return r.message;
+    if (mode !== 'diagram') setMode('diagram');
+    const done = insertFragmentAt(r.fragment, pasteTopLeft(r.fragment), '追加しました', { avoid: true });
+    if (done) revealDevices(done.added);
+    setImportDialog(null);
+    return null;
+  };
+
+  // ファイルをウィンドウへドラッグ＆ドロップしても開く
+  const openFileRef = useRef(openFile);
+  openFileRef.current = openFile;
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+    const over = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+    const drop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      const f = e.dataTransfer?.files[0];
+      if (f) void openFileRef.current(f);
+    };
+    window.addEventListener('dragover', over);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('drop', drop);
+    };
+  }, []);
+
+  /** ファイルとしてダウンロードさせる（名前は「conneko-種類-日付.拡張子」、種類が空なら「conneko-日付.拡張子」。日本語の名前は付かないブラウザがあるため英数字だけ） */
   const download = (text: string, kind: string, ext: string, type: string) => {
     const url = URL.createObjectURL(new Blob([text], { type }));
     const a = document.createElement('a');
     const now = new Date();
     const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
     a.href = url;
-    a.download = `conneko-${kind}-${stamp}.${ext}`;
+    a.download = `conneko-${kind ? `${kind}-` : ''}${stamp}.${ext}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -1469,12 +1649,14 @@ function Editor() {
   const fileMenuItems = (): MenuItem[] => [
     { label: '新規', onClick: newDiagram },
     { label: '開く…', hint: 'Ctrl+O', onClick: chooseFile },
-    { label: dirty ? '保存（変更あり）' : '保存', hint: 'Ctrl+S', onClick: saveFile },
+    { label: dirty ? '保存（変更あり）' : '保存', hint: 'Ctrl+S・配置も含む', onClick: saveFile },
+    { label: '配線言語で保存（.cnk）', hint: '配置は含みません', onClick: saveCnk },
     { label: 'サンプルを開く', separator: true, onClick: openSample },
   ];
 
   const toolMenuItems = (): MenuItem[] => [
     { label: '図面の中を探す…', hint: 'Ctrl+F', disabled: mode !== 'diagram', onClick: openFind },
+    { label: '回路テンプレートを入れる…', hint: '受電・始動・PLC など', disabled: mode !== 'diagram', onClick: () => setTemplateDialog(true) },
     { label: '線番を自動で付ける', hint: '同じ線に同じ線番', onClick: autoNumber },
     { label: '電流の余裕…', hint: '遮断器ごとの電流', separator: true, onClick: () => setCurrentDialog(true) },
     {
@@ -1543,37 +1725,29 @@ function Editor() {
     ];
   };
 
-  // --- AI とのやりとり（上のバーの「AI ▾」）。中身を差し替えるときは、この 3 つの関数と aiMenuItems を変える ---
-  /** AI 用にコピー: 図面と指示文をクリップボードへ（できなければ文章を出す） */
+  // --- AI とのやりとり（上のバーの「AI ▾」） ---
+  /** AI 用にすぐコピー: 配線言語・既定の依頼で、図面と指示文をクリップボードへ（できなければ文章を出す） */
   const copyAiPrompt = async () => {
-    const text = buildAiPrompt(diagram, issues);
+    const text = buildAiPromptCnk(diagram, issues);
     try {
       await navigator.clipboard.writeText(text);
-      notify('AI用のプロンプトをコピーしました。ChatGPT や Claude に貼り付けてください');
+      notify('AI 用の文をコピーしました。ChatGPT や Claude に貼り付け、返答は「AI の返答を貼り付け…」で読み込みます');
     } catch {
-      setModal({ kind: 'prompt', text });
+      setPromptFallback(text);
     }
   };
 
-  /** AI の返答を貼り付け…: 貼り付けの窓を開く（読み込むのは applyPaste） */
-  const openPasteDialog = () => setModal({ kind: 'paste' });
+  /** AI の返答を貼り付け…: 読み込みの窓を空で開く */
+  const openPasteDialog = () => {
+    setAiDialog(false);
+    setImportDialog({ text: '', origin: 'ai' });
+  };
 
   const aiMenuItems = (): MenuItem[] => [
-    { label: 'AI 用にコピー', hint: '図面と指示文', onClick: () => void copyAiPrompt() },
-    { label: 'AI の返答を貼り付け…', hint: 'JSON', onClick: openPasteDialog },
+    { label: 'AI に頼む…', hint: '頼むこと・書き方を選ぶ', onClick: () => setAiDialog(true) },
+    { label: 'AI 用にすぐコピー', hint: '配線言語・未配線を配線', onClick: () => void copyAiPrompt() },
+    { label: 'AI の返答を貼り付け…', hint: '配線言語・JSON', separator: true, onClick: openPasteDialog },
   ];
-
-  /** 貼り付けた図面データ（JSON）を読み込む。読み込んだ図面は保存していない変更として扱う */
-  const applyPaste = () => {
-    try {
-      loadDiagram(parseDiagram(pasteText));
-      setModal(null);
-      setPasteText('');
-      notify('図面データを読み込みました');
-    } catch (e) {
-      window.alert((e as Error).message);
-    }
-  };
 
   // --- キー操作（入力欄・配線言語のエディタで文字を打っている間は効かせない） ---
   const duplicateSelected = () => duplicateDevices(copyTargets());
@@ -1743,7 +1917,7 @@ function Editor() {
           <input
             ref={fileInput}
             type="file"
-            accept=".json,application/json"
+            accept=".json,.cnk,.txt,application/json,text/plain"
             hidden
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -1858,12 +2032,15 @@ function Editor() {
                     左の一覧から<b>ドラッグ</b>（クリックで中央に置く）
                   </li>
                   <li>
-                    <kbd>Ctrl+V</kbd>: コピーした機器や、配線言語・図面 JSON の文字を貼り付ける
+                    <kbd>Ctrl+V</kbd>: コピーした機器や、配線言語・図面 JSON の文字を貼り付ける（ファイルはドラッグで開ける）
                   </li>
                 </ul>
                 <div className="empty-guide__actions">
                   <button type="button" className="primary" onClick={openQuickAddHere}>
                     機器を検索して置く
+                  </button>
+                  <button type="button" onClick={() => setTemplateDialog(true)} title="受電・DC24V 電源・モーターの始動・PLC など、よく使う回路をまとめて入れます">
+                    回路テンプレートから始める
                   </button>
                   {!nodes.length && (
                     <>
@@ -2154,31 +2331,43 @@ function Editor() {
           onClose={() => setValveEditor(null)}
         />
       )}
-      {modal && (
-        <div className="modal-backdrop" onClick={() => setModal(null)}>
+      {promptFallback !== null && (
+        <div className="modal-backdrop" onClick={() => setPromptFallback(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            {modal.kind === 'paste' ? (
-              <>
-                <h2>AI の返答（図面の JSON）を貼り付けて読み込む</h2>
-                <p className="muted">AI が返した図面データ（JSON）を貼り付けてください。現在の図面は置き換えられます。</p>
-                <textarea value={pasteText} onChange={(e) => setPasteText(e.target.value)} placeholder='{"format": "conneko-diagram", ...}' autoFocus />
-                <div className="modal__actions">
-                  <button type="button" onClick={() => setModal(null)}>キャンセル</button>
-                  <button type="button" className="primary" onClick={applyPaste} disabled={!pasteText.trim()}>読み込む</button>
-                </div>
-              </>
-            ) : (
-              <>
-                <h2>AI用のプロンプト</h2>
-                <p className="muted">クリップボードにコピーできなかったため、下の文章を選択してコピーしてください。</p>
-                <textarea readOnly value={modal.text} onFocus={(e) => e.target.select()} />
-                <div className="modal__actions">
-                  <button type="button" className="primary" onClick={() => setModal(null)}>閉じる</button>
-                </div>
-              </>
-            )}
+            <h2>AI 用の文</h2>
+            <p className="muted">クリップボードにコピーできなかったため、下の文章を選択してコピーしてください。</p>
+            <textarea readOnly value={promptFallback} onFocus={(e) => e.target.select()} />
+            <div className="modal__actions">
+              <button type="button" className="primary" onClick={() => setPromptFallback(null)}>
+                閉じる
+              </button>
+            </div>
           </div>
         </div>
+      )}
+      {aiDialog && <AiDialog diagram={diagram} issues={issues} onPasteReply={openPasteDialog} onClose={() => setAiDialog(false)} />}
+      {templateDialog && (
+        <TemplateDialog
+          onClose={() => setTemplateDialog(false)}
+          onPick={(id) => {
+            setTemplateDialog(false);
+            insertTemplateAt(id);
+          }}
+        />
+      )}
+      {importDialog && (
+        <ImportDialog
+          initialText={importDialog.text}
+          origin={importDialog.origin}
+          fileName={importDialog.fileName}
+          diagram={diagram}
+          onClose={() => setImportDialog(null)}
+          onReplace={(r) => {
+            setImportDialog(null);
+            replaceWith(r, importDialog.origin, importDialog.fileName);
+          }}
+          onAppend={appendText}
+        />
       )}
     </EditorContext.Provider>
   );

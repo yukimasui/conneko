@@ -29,7 +29,7 @@ import type { DeviceDefinition } from '../devices/types';
 import type { Span } from '../lang/lexer';
 
 /** 行の先頭に来るキーワード */
-const STATEMENT_KEYWORDS = new Set(['wire', 'sheet', 'comment', 'title', 'author', 'revision', 'requiredPL']);
+const STATEMENT_KEYWORDS = new Set(['wire', 'sheet', 'comment', 'operation', 'title', 'author', 'revision', 'requiredPL', 'tubeRoll']);
 const DECL_KEYWORDS = new Set(['at', 'on', 'slot']);
 
 interface LineState {
@@ -86,7 +86,9 @@ const cnkLanguage = StreamLanguage.define<LineState>({
     }
     if (first && STATEMENT_KEYWORDS.has(text)) return 'keyword';
     if (state.decl && DECL_KEYWORDS.has(text)) return 'keyword';
-    if (/^\d+(\.\d+)?(sq|mm)$/i.test(text) || /^-?\d+(\.\d+)?$/.test(text)) return 'number';
+    // operation "工程" 10s off M2, M3 の off
+    if (text === 'off' && /^\s*operation\b/.test(stream.string)) return 'keyword';
+    if (/^\d+(\.\d+)?(sq|mm|s)$/i.test(text) || /^-?\d+(\.\d+)?$/.test(text)) return 'number';
     // 宣言の機器名（次が =）
     if (first && /^\s*=/.test(stream.string.slice(stream.pos))) return 'definition';
     // 線番（次が :）
