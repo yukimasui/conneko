@@ -38,7 +38,7 @@ import { checkBreakerCapacity, computeProtection } from './protection';
 import { checkSafety } from './safety';
 import { checkSignals } from './signals';
 import { checkSwitchStates } from './states';
-import { checkUnwiredDevices, checkWireNoMismatch } from './wiring';
+import { checkIoWireNo, checkUnwiredDevices, checkWireNoMismatch } from './wiring';
 
 export type { CheckIssue, Severity } from './model';
 
@@ -82,6 +82,7 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   checkWireColors(m, push);
   checkWireNumbers(m, push);
   checkWireNoMismatch(m, push);
+  checkIoWireNo(m, push, lookup);
   checkPneumatic(m, push);
   checkUnwiredDevices(m, push, issues);
 
