@@ -3,7 +3,7 @@ import { outName, sensorCable, sensorOutputLinks, switchedOut } from '../keyence
 
 /**
  * パナソニック 角型近接センサ（アンプ内蔵）GX-F / GX-H シリーズ（DC 3 線式、ケーブル 1m）。
- * 前面検出の GX-F と上面検出の GX-H、サイズ 6・8・12・15、a 接点（A）/ b 接点（B）、NPN / PNP（-P）を params で選ぶ。
+ * 前面検出の GX-F と上面検出の GX-H、サイズ 6・8・12・15、a 接点（A）/ b 接点（B）、NPN / PNP（-P）をパラメータで選ぶ。
  * 型式は GX-{F|H}{サイズ}{A|B}{-P}（例: GX-F8A、GX-H12B-P）。
  *
  * 出典:
@@ -92,7 +92,7 @@ const def: DeviceDefinition = {
   category: 'sensor',
   description:
     'パナソニックの角型近接センサ（アンプ内蔵）GX-F / GX-H シリーズ（DC 3 線式、ケーブル 1m）。金属が近づくと出力が切り換わる。' +
-    'params で、検出面（F: 前面検出 / H: 上面検出）、サイズ（6・8・12・15。最大動作距離 1.6・2.5・4.0・5.0mm）、' +
+    'パラメータで、検出面（F: 前面検出 / H: 上面検出）、サイズ（6・8・12・15。最大動作距離 1.6・2.5・4.0・5.0mm）、' +
     '出力動作（A: a 接点 = 検出時 ON / B: b 接点 = 検出時 OFF）、出力形式（NPN / PNP。PNP は型式の末尾に -P）を選ぶ。型式は GX-{F|H}{サイズ}{A|B}{-P}。' +
     '茶を +24V、青を 0V、黒（出力）を PLC の入力につなぐ（NPN はプラスコモン、PNP はマイナスコモンの入力）。' +
     '電源 DC12〜24V（+10% / −15%）、消費電流 15mA 以下、出力はオープンコレクタ 最大 100mA・DC30V 以下（NPN の残留電圧 2V 以下）。' +

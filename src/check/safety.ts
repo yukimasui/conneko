@@ -20,7 +20,11 @@ interface Chain {
 
 const PL_ORDER = ['a', 'b', 'c', 'd', 'e'] as const;
 
-export function checkSafety(m: Model, push: Push) {
+/**
+ * @returns 安全出力で駆動しているコイル（安全機器の ID → 接触器・リレーの ID）。電動機が安全出力で切れるかの検査（motorControl.ts）に使う
+ */
+export function checkSafety(m: Model, push: Push): Map<string, string[]> {
+  const drivenCoils = new Map<string, string[]>();
   const linksAt = new Map<string, SwitchLink[]>();
   for (const s of m.switchLinks) {
     for (const k of [s.a, s.b]) {
@@ -251,6 +255,7 @@ export function checkSafety(m: Model, push: Push) {
     }
 
     if (coilDevices.size) {
+      drivenCoils.set(id, [...coilDevices.keys()]);
       const edm = byFunction('edm');
       // 冗長化されていない出力（カテゴリ 3/4 の機器で接触器 1 台）
       if ((def.safety?.category === '3' || def.safety?.category === '4') && coilDevices.size === 1) {
@@ -371,6 +376,7 @@ export function checkSafety(m: Model, push: Push) {
       });
     }
   }
+  return drivenCoils;
 }
 
 /** 安全出力の接点か（セーフティリレーの 13-14 など。端子の function が 'safety-contact'） */

@@ -3,7 +3,7 @@ import { proxBody, sensorCable } from '../keyence/sensor-parts';
 
 /**
  * オムロン 近接センサ E2E NEXT の DC 2 線式（シールドタイプ、極性あり、NO、ケーブル 2m）。
- * サイズは params の size で M12（E2E-X3D1-N、検出距離 3mm）/ M18（E2E-X7D1-N、7mm）を選ぶ。
+ * サイズはパラメータの size で M12（E2E-X3D1-N、検出距離 3mm）/ M18（E2E-X7D1-N、7mm）を選ぶ。
  *
  * 出典: オムロン E2E NEXT 仕様（ia.omron.com family/449 specification、データシート D126）
  *   DC 2 線式: 漏れ電流 0.8mA 以下、制御出力（開閉容量）3〜100mA、残留電圧 3V 以下（負荷電流 100mA・ケーブル 2m）、NO
@@ -54,7 +54,7 @@ const def: DeviceDefinition = {
   maker: 'オムロン',
   category: 'sensor',
   description:
-    'オムロンの近接センサ E2E NEXT の DC 2 線式（シールドタイプ、極性あり、NO、ケーブル 2m）。サイズは params の size（M12: 検出距離 3mm・E2E-X3D1-N / M18: 7mm・E2E-X7D1-N）。' +
+    'オムロンの近接センサ E2E NEXT の DC 2 線式（シールドタイプ、極性あり、NO、ケーブル 2m）。サイズはパラメータの size（M12: 検出距離 3mm・E2E-X3D1-N / M18: 7mm・E2E-X7D1-N）。' +
     '茶・青の 2 線を PLC の入力回路に直列に入れる: COM が 0V（マイナスコモン）のときは 茶を +24V・青を入力へ、COM が +24V（プラスコモン）のときは 茶を入力・青を 0V へ（極性があるので茶を + 側にする）。' +
     '開閉容量 3〜100mA、漏れ電流 0.8mA 以下、残留電圧 3V 以下。OFF でも漏れ電流が流れ、ON でも 3V 残るので、入力の OFF 電流・最小 ON 電圧と合うかを確かめる（チェックの two-wire-input）。' +
     '2 線式を使えない入力（KV-C64XC など）にはつながない。2 線とも 2 線式センサーの信号線（信号の種類 2wire）で、検出すると茶と青の間が導通する出力として扱う。',

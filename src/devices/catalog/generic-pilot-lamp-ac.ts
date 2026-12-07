@@ -114,7 +114,7 @@ const def: DeviceDefinition = {
   model: 'Φ22 LED AC100V / AC200V',
   category: 'control',
   description:
-    'Φ22 取付の LED 表示灯（AC100V / AC200V 専用）。X1・X2 に交流の電源（極性なし）を接続する。電圧とレンズ色は params で選択する。定格電圧と消費電流（約 8〜10mA）は一般的な品の代表値からの推定。',
+    'Φ22 取付の LED 表示灯（AC100V / AC200V 専用）。X1・X2 に交流の電源（極性なし）を接続する。電圧とレンズ色はパラメータで選択する。定格電圧と消費電流（約 8〜10mA）は一般的な品の代表値からの推定。',
   estimated: '電圧ごとの消費電流（AC100V 10mA、AC200V 8mA）は一般的な Φ22 LED 表示灯の代表値からの推定',
   labelPrefix: 'PL',
   width: W,

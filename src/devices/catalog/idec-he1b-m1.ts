@@ -3,7 +3,7 @@ import { text } from '../generic/parts';
 
 /**
  * IDEC 3 ポジションイネーブルスイッチ HE1B（ベーシックタイプ、ティーチングペンダント・操作箱に組み込む押しボタン形、1 接点、はんだ端子）。
- * 取付けの向きは params の mount で選ぶ（HE1B-M1: 側面取付け / HE1B-M1N: 前面取付け）。
+ * 取付けの向きはパラメータの mount で選ぶ（HE1B-M1: 側面取付け / HE1B-M1N: 前面取付け）。
  *
  * 出典: IDEC HE1B シリーズ データシート（Mouser・electronicsdatasheets の写し）、IDEC Enabling Switches の選定ガイド、RS の型式表（HE1B-M1N、SPST、IP40）
  * - 3 ポジション（OFF-ON-OFF）: 離す（1）と開、半分押す（2）と閉、強く押し込む（3）と開。押し込みから戻すときは閉じない
@@ -69,7 +69,7 @@ const def: DeviceDefinition = {
   maker: 'IDEC',
   category: 'safety',
   description:
-    'IDEC の 3 ポジションイネーブルスイッチ HE1B（ベーシックタイプ、ティーチングペンダント・操作箱に組み込む押しボタン形、1 接点、はんだ端子）。取付けは params の mount（側面: HE1B-M1 / 前面: HE1B-M1N）。' +
+    'IDEC の 3 ポジションイネーブルスイッチ HE1B（ベーシックタイプ、ティーチングペンダント・操作箱に組み込む押しボタン形、1 接点、はんだ端子）。取付けはパラメータの mount（側面: HE1B-M1 / 前面: HE1B-M1N）。' +
     '接点 1-2 は、離す（ポジション 1）と開、半分押す（2）と閉、強く押し込む（3）と開。定格 DC30V 2A・AC125V 3A（抵抗負荷）、AC-15 AC125V 1.5A。' +
     '押し込みで強制的に開くので a 接点でも安全入力に使えるが、1 接点（1 チャンネル）しかないため、2 チャンネルの安全入力には 2 個使うか 2 接点の HE5B・HE1G を使う。',
   labelPrefix: 'EN',

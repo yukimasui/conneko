@@ -35,6 +35,7 @@ import {
   type Severity,
 } from './model';
 import { checkBreakerCapacity, computeProtection } from './protection';
+import { checkMotorControl } from './motorControl';
 import { checkSafety } from './safety';
 import { checkSignals } from './signals';
 import { checkInterlocks, checkSwitchStates } from './states';
@@ -81,7 +82,8 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   checkSwitchedSystem(m, push);
   checkSupplyCapacity(m, push);
   checkSignals(m, push);
-  checkSafety(m, push);
+  const safetyDriven = checkSafety(m, push);
+  checkMotorControl(m, push, safetyDriven);
   checkWireColors(m, push);
   checkWireNumbers(m, push);
   checkWireNoMismatch(m, push);
@@ -293,6 +295,7 @@ function checkSupplyConflicts(m: Model, push: Push): Set<string> {
 /** 受電端子・接地端子の電源条件 */
 function checkInputs(m: Model, push: Push) {
   const cabled = new Set(m.cablePairs.flat());
+  let sourceHinted = false;
   for (const [k, info] of m.terminals) {
     const { terminal: t, device } = info;
     const connected = (m.allMembers.get(m.all.find(k)) ?? []).some((x) => m.wiresAt.has(x) || cabled.has(x));
@@ -315,7 +318,12 @@ function checkInputs(m: Model, push: Push) {
       const line = m.fixed.find(k);
       const out = m.switchLinks.find((s) => s.link.switch === 'output' && m.fixed.find(s.a) === line && m.fixed.find(s.b) !== line);
       const common = out && m.terminals.get(out.b)?.terminal;
-      const cause = out && common ? `（${out.device} の出力のコモン ${(common.label ?? common.id).split(/[\s(（]/)[0]} に電源がつながっていないため）` : '';
+      let cause = out && common ? `（${out.device} の出力のコモン ${(common.label ?? common.id).split(/[\s(（]/)[0]} に電源がつながっていないため）` : '';
+      // 図面に電源そのものがないとき（ブレーカーから書き始めた図面など）は、最初の 1 件に直し方を添える
+      if (!cause && !m.supplies.size && !sourceHinted) {
+        sourceHinted = true;
+        cause = '（図面に電源がありません。電源（受電）の機器を置いて、そこから配線します。例: PS1 = generic.power-source.3p200v）';
+      }
       push({ severity: 'warning', rule: 'no-power', message: `${where} に電源が来ていません${cause}`, devices: [device.id], wires, key: `no-power:${k}` });
       continue;
     }
@@ -673,6 +681,15 @@ function checkWireColors(m: Model, push: Push) {
     const b = find(key(w.to.device, w.to.terminal));
     if (a !== b) nets.set(a, b);
   }
+  // 同じ名前のリンクでつながる電線は 1 つのネット（シートをまたいだ先・別の回路テンプレートの先が制御回路なら、手前も制御回路の色）
+  for (const [x, y] of m.labelLinks) {
+    const a = find(x);
+    const b = find(y);
+    if (a !== b) nets.set(a, b);
+  }
+  // 相手のないリンクで終わるネット（行き先がまだない）。主回路の色でも、制御回路の色でもよい
+  const paired = new Set(m.labelLinks.flat());
+  const openNets = new Set<string>();
   const controlNets = new Set<string>();
   // 制御電源（DC 電源・制御トランス）の一次側へ行くネット。主回路の色でも、制御回路の色でもよい
   // （制御回路用の保護機器の二次側から制御回路の色にする盤も、電源装置までは黒で引く盤もある）
@@ -681,6 +698,7 @@ function checkWireColors(m: Model, push: Push) {
     for (const r of [w.from, w.to]) {
       const info = m.terminals.get(key(r.device, r.terminal))!;
       const cat = info.def.category;
+      if (info.def.netLabel && !paired.has(key(r.device, r.terminal))) openNets.add(find(key(r.device, r.terminal)));
       if (cat === 'power-supply' && info.terminal.role === 'input') controlSupplyNets.add(find(key(r.device, r.terminal)));
       const isControl =
         (info.terminal.role === 'input' && (cat === 'contactor' || cat === 'control' || cat === 'plc' || cat === 'sensor' || cat === 'safety' || cat === 'network')) ||
@@ -703,7 +721,7 @@ function checkWireColors(m: Model, push: Push) {
       else circuit = circuitOf(p.supply);
       // 中性線（単相の N。接地側電線）は、その回路の色のほかに、中性線の色（白・水色・灰）でもよい
       if (p.supply.conductor === 'N') alts.push('neutral');
-      if (circuit === 'ac-main' && controlSupplyNets.has(find(k))) alts.push('ac-control');
+      if (circuit === 'ac-main' && (controlSupplyNets.has(find(k)) || openNets.has(find(k)))) alts.push('ac-control');
       if (p.bonded) {
         const earth = [w.from, w.to].some((r) => isEarth(m, key(r.device, r.terminal)));
         if (earth) circuit = 'ground';

@@ -41,6 +41,16 @@ wire KIV 0.75sq blue {
     for (const i of noPower) expect(i.message).not.toContain('コモン');
   });
 
+  it('図面に電源がないときは、最初の「電源が来ていません」に、電源の機器を置くよう添える（1 件だけ）', () => {
+    const src = 'PL1 = generic.pilot-lamp.dc24v\nPL2 = generic.pilot-lamp.dc24v\nPL1.X1 -- PL2.X1  blue 0.75sq\n';
+    const noPower = issuesOf(src).filter((i) => i.rule === 'no-power');
+    expect(noPower.filter((i) => i.message.includes('generic.power-source.3p200v'))).toHaveLength(1);
+    expect(noPower[0].message).toContain('図面に電源がありません');
+    // 電源のある図面では添えない
+    const withSource = `PSU1 = generic.psu.dc24v\n${src}`;
+    for (const i of issuesOf(withSource).filter((x) => x.rule === 'no-power')) expect(i.message).not.toContain('図面に電源がありません');
+  });
+
   it('単相の N（接地側電線）は、白・水色・灰でも色の注意を出さない。L を白にすれば出す', () => {
     const src = (n: string, l = 'black') => `PS1 = generic.power-source.1p100v
 CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)

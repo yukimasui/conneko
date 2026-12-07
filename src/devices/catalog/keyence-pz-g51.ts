@@ -52,7 +52,7 @@ const def: DeviceDefinition = {
   maker: 'KEYENCE',
   category: 'sensor',
   description:
-    'KEYENCE のアンプ内蔵型光電センサ PZ-G51（透過型、検出距離 20m、角型 20×31mm、ケーブル 2m）。投光器（2芯: 茶・青）と受光器（3芯: 茶・青・黒）の 1 組で、両方に電源（茶 = +24V、青 = 0V）が必要。受光器の黒（制御出力、オープンコレクタ 30V 100mA）を PLC の入力につなぐ。出力形式は params の output で NPN（PZ-G51N）/PNP（PZ-G51P）を選ぶ。電源 DC10〜30V、消費電流 投光器 20mA・受光器 28mA 以下。',
+    'KEYENCE のアンプ内蔵型光電センサ PZ-G51（透過型、検出距離 20m、角型 20×31mm、ケーブル 2m）。投光器（2芯: 茶・青）と受光器（3芯: 茶・青・黒）の 1 組で、両方に電源（茶 = +24V、青 = 0V）が必要。受光器の黒（制御出力、オープンコレクタ 30V 100mA）を PLC の入力につなぐ。出力形式はパラメータの output で NPN（PZ-G51N）/PNP（PZ-G51P）を選ぶ。電源 DC10〜30V、消費電流 投光器 20mA・受光器 28mA 以下。',
   labelPrefix: 'PH',
   width: W,
   height: H,

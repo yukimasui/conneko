@@ -142,8 +142,8 @@ export function buildPrmf(kind: PrmfKind, conn: 'cable' | 'M8'): DeviceDefinitio
   const other = kind === 'emitter' ? 'receiver' : 'emitter';
   const description =
     `KEYENCE の超小型アンプ内蔵型光電センサ PR-M / PR-F シリーズ ${kind === 'emitter' ? '透過型 投光器' : kind === 'receiver' ? '透過型 受光器' : 'BGS 反射型'}（ステンレスケース、${conn === 'M8' ? 'M8 4ピン コネクタ' : 'ケーブル 1m / 3m'}）。` +
-    `種類は params の model で選ぶ: ${list.map((m) => `PR-${m.code}（${m.kind} ${m.range}）`).join('、')}。` +
-    (hasOut ? '出力形式は params の output で NPN / PNP を選ぶ。' : '') +
+    `種類はパラメータの model で選ぶ: ${list.map((m) => `PR-${m.code}（${m.kind} ${m.range}）`).join('、')}。` +
+    (hasOut ? '出力形式はパラメータの output で NPN / PNP を選ぶ。' : '') +
     (kind !== 'reflective' ? `透過型は投光器と受光器を向かい合わせに置き、どちらにも電源をつなぐ（相手は ${typeId.replace(kind, other)}）。` : '') +
     (kind === 'emitter'
       ? `${conn === 'M8' ? 'M8 のピン 1（茶）= +24V、3（青）= 0V（2・4 は未使用）' : '芯線は茶 = +24V、青 = 0V の 2 本'}。投光停止入力はない。`

@@ -68,7 +68,7 @@ const def: DeviceDefinition = {
   category: 'control',
   description:
     'オムロンの Φ22 表示灯 M22N（樹脂ベゼル・フラット形、LED 照光、24V AC/DC ±10%、ネジ端子 M3.5）。端子は X1・X2（極性なし）。' +
-    '定格電流 約 12mA（赤・橙・黄・青）/ 約 5mA（白・緑）。レンズの色は params の color（型式の □ に入る色記号）。',
+    '定格電流 約 12mA（赤・橙・黄・青）/ 約 5mA（白・緑）。レンズの色はパラメータの color（型式の □ に入る色記号）。',
   labelPrefix: 'PL',
   width: W,
   height: H,

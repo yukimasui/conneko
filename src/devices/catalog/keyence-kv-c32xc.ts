@@ -121,7 +121,7 @@ const def: DeviceDefinition = {
   maker: 'KEYENCE',
   category: 'plc',
   description:
-    'KEYENCE KV-8000 シリーズの 32点 DC 入力ユニット（コネクタタイプ）。DC24V/DC5V 入力（モード切替、24V モード 5.3mA）、32点 1コモン。双方向フォトカプラ入力のため COM はプラスコモン/マイナスコモンどちらでも使える（COM0・COM1 は内部で共通）。外部接続は MIL 規格 34極コネクタ（KEYENCE ピン番号: 左列 1〜16 = R000〜R015、17 = COM0、右列 18〜33 = R100〜R115、34 = COM1）。ピンのラベルはリレー番号で、CPU に装着すると装着位置から自動で決まる（KV STUDIO の自動割付と同じく右隣 1 台目なら R000 から）。入力モードは params の inputMode。内部消費電流 25mA。ピンID は MIL 標準の千鳥番号（KEYENCE の k 番 → CN1#(2k-1)、17+k 番 → CN1#2k）。',
+    'KEYENCE KV-8000 シリーズの 32点 DC 入力ユニット（コネクタタイプ）。DC24V/DC5V 入力（モード切替、24V モード 5.3mA）、32点 1コモン。双方向フォトカプラ入力のため COM はプラスコモン/マイナスコモンどちらでも使える（COM0・COM1 は内部で共通）。外部接続は MIL 規格 34極コネクタ（KEYENCE ピン番号: 左列 1〜16 = R000〜R015、17 = COM0、右列 18〜33 = R100〜R115、34 = COM1）。ピンのラベルはリレー番号で、CPU に装着すると装着位置から自動で決まる（KV STUDIO の自動割付と同じく右隣 1 台目なら R000 から）。入力モードはパラメータの inputMode。内部消費電流 25mA。ピンID は MIL 標準の千鳥番号（KEYENCE の k 番 → CN1#(2k-1)、17+k 番 → CN1#2k）。',
   labelPrefix: 'IN',
   width: W,
   height: H,

@@ -3,7 +3,7 @@ import { proxBody, sensorCable } from '../keyence/sensor-parts';
 
 /**
  * KEYENCE 近接センサ EZ シリーズ（DC 3線式 NPN、N.O./N.C. 両出力、シールドタイプ、ケーブル 2m）。
- * サイズは params の size で M8 / M12 / M18 / M30（EZ-8M / EZ-12M / EZ-18M / EZ-30M）を選ぶ。
+ * サイズはパラメータの size で M8 / M12 / M18 / M30（EZ-8M / EZ-12M / EZ-18M / EZ-30M）を選ぶ。
  * 線色（KEYENCE 入出力回路図より）: 茶 = DC12〜24V、黒 = 出力1（N.O.）、白 = 出力2（N.C.）、青 = 0V。
  * 見た目は検出面を上にしたネジ型（M18・M30 は見やすさのため縮小して描く）。
  * 出典: https://www.keyence.co.jp/products/sensor/proximity/ez/models/ez-8m/io-circuit/
@@ -51,7 +51,7 @@ const def: DeviceDefinition = {
   maker: 'KEYENCE',
   category: 'sensor',
   description:
-    'KEYENCE の近接センサ EZ シリーズ（DC 3線式・NPN オープンコレクタ 100mA、N.O. と N.C. の 2 出力、シールドタイプ、IP67、ケーブル 2m）。サイズは params の size（M8: 検出距離 1.5mm / M12: 2.5mm / M18: 5mm / M30: 10mm）。茶を +24V、青を 0V、黒（出力1 N.O.）または白（出力2 N.C.）を PLC の入力につなぐ（NPN 出力なので PLC 入力の COM は +24V 側にする）。電源 DC12〜24V ±10%、消費電流 13mA 以下。',
+    'KEYENCE の近接センサ EZ シリーズ（DC 3線式・NPN オープンコレクタ 100mA、N.O. と N.C. の 2 出力、シールドタイプ、IP67、ケーブル 2m）。サイズはパラメータの size（M8: 検出距離 1.5mm / M12: 2.5mm / M18: 5mm / M30: 10mm）。茶を +24V、青を 0V、黒（出力1 N.O.）または白（出力2 N.C.）を PLC の入力につなぐ（NPN 出力なので PLC 入力の COM は +24V 側にする）。電源 DC12〜24V ±10%、消費電流 13mA 以下。',
   labelPrefix: 'PX',
   width: W,
   height: H,

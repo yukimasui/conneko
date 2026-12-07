@@ -272,7 +272,7 @@ export function buildPanelSwitch(s: PanelSwitchSpec): DeviceDefinition {
 
 /**
  * オムロン A22N・M22N の LED の電流[A]（24V AC/DC。色で変わる: 赤・橙・黄・青 約 12mA、白・緑 約 5mA）。
- * params の color（色記号。末尾の 1 文字が色: G 緑・R 赤・Y 黄・W 白・A 青・O 橙）から求める
+ * パラメータの color（色記号。末尾の 1 文字が色: G 緑・R 赤・Y 黄・W 白・A 青・O 橙）から求める
  */
 export const a22nLedCurrent = (p: ParamValues): number => (/[GW]$/.test(String(p.color ?? '')) ? 0.005 : 0.012);
 

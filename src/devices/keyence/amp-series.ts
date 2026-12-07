@@ -38,7 +38,7 @@ export const PIN2_PARAM: ParamDef = {
 };
 const whSelectable = (inLabel: string): Lead => ({
   color: 'WH',
-  label: `制御出力2 / ${inLabel}（params の pin2 で選ぶ）`,
+  label: `制御出力2 / ${inLabel}（パラメータの pin2 で選ぶ）`,
   role: 'out',
   signal: (p: ParamValues) => (p.pin2 === 'in' ? sensorInput(p) : switchedOut(p)),
 });
@@ -57,7 +57,7 @@ export function buildPsn(unit: 'main' | 'expansion', conn: 'cable' | 'M8'): Devi
   const series = `PS-N1${main ? 1 : 2}${conn === 'M8' ? 'C' : ''}`;
   const desc =
     `KEYENCE のアンプ分離型光電センサ PS-N シリーズのアンプ ${series}N / ${series}P（${main ? '親機' : '子機'}、${conn === 'M8' ? 'M8 4ピン コネクタ' : 'ケーブル 2m'}、DIN レール取付）。` +
-    'センサヘッド（PS シリーズ、別売）は左端に差し込む（ヘッドには電気配線がない）。出力形式は params の output で NPN / PNP を選ぶ。' +
+    'センサヘッド（PS シリーズ、別売）は左端に差し込む（ヘッドには電気配線がない）。出力形式はパラメータの output で NPN / PNP を選ぶ。' +
     (main
       ? conn === 'M8'
         ? 'M8 のピン 1（茶）= +24V、3（青）= 0V、4（黒）= 制御出力、2（白）= 外部入力（ピンの機能は FS-N11CN の回路図からの推定）。'
@@ -111,7 +111,7 @@ export function buildLvn(unit: 'expansion' | 'main-m8'): DeviceDefinition {
     model: `${series}N / ${series}P`,
     description:
       `KEYENCE のデジタルレーザセンサ LV-N シリーズのアンプ ${series}N / ${series}P（${main ? '親機、M8 4ピン コネクタ、1 出力 + 外部入力 1' : '子機、ケーブル 2m、2 出力 + 外部入力 1'}、DIN レール取付）。` +
-      'センサヘッド（LV-NH シリーズ、別売）は左端に差し込む。出力形式は params の output で NPN / PNP を選ぶ。' +
+      'センサヘッド（LV-NH シリーズ、別売）は左端に差し込む。出力形式はパラメータの output で NPN / PNP を選ぶ。' +
       (main
         ? 'M8 のピン 1（茶）= +24V、3（青）= 0V、4（黒）= 制御出力、2（白）= 外部入力（ピンの機能は FS-N11CN の回路図からの推定）。'
         : '親機（LV-N11 / LV-N11C）の横に連結して使い、電源は親機から供給される（図面では mount で装着、最大 16 台）。ケーブルは 3 芯で、黒 = 制御出力1、白 = 制御出力2、桃 = 外部入力。') +
@@ -152,10 +152,10 @@ export function buildLrxn(unit: 'main' | 'expansion' | 'main-m8'): DeviceDefinit
       `KEYENCE の CMOS レーザセンサ LR-X シリーズのアンプ ${m8 ? 'LR-XN11C（M8 4ピン コネクタ、増設不可）' : `${series}N / ${series}P（${unit === 'main' ? '親機' : '子機'}、ケーブル 2m）`}、DIN レール取付。` +
       'センサヘッド（LR-XH シリーズ）は左端に差し込む。' +
       (m8
-        ? 'NPN / PNP と、白線（ピン 2）を出力2 と外部入力のどちらに使うかは本体の設定で選ぶ（params の output・pin2）。M8 のピン 1（茶）= +V、3（青）= 0V、4（黒）= 制御出力1、2（白）= 制御出力2 / 外部入力。'
+        ? 'NPN / PNP と、白線（ピン 2）を出力2 と外部入力のどちらに使うかは本体の設定で選ぶ（パラメータの output・pin2）。M8 のピン 1（茶）= +V、3（青）= 0V、4（黒）= 制御出力1、2（白）= 制御出力2 / 外部入力。'
         : unit === 'main'
-          ? '出力形式は params の output で NPN / PNP を選ぶ。芯線は茶 = +V、青 = 0V、黒 = 制御出力1、白 = 制御出力2、桃 = 外部入力。'
-          : '親機（LR-XN11）の横に連結して使い、電源は親機から供給される（図面では mount で装着、最大 8 台）。出力形式は params の output で選ぶ。芯線は黒 = 制御出力1、白 = 制御出力2、桃 = 外部入力。') +
+          ? '出力形式はパラメータの output で NPN / PNP を選ぶ。芯線は茶 = +V、青 = 0V、黒 = 制御出力1、白 = 制御出力2、桃 = 外部入力。'
+          : '親機（LR-XN11）の横に連結して使い、電源は親機から供給される（図面では mount で装着、最大 8 台）。出力形式はパラメータの output で選ぶ。芯線は黒 = 制御出力1、白 = 制御出力2、桃 = 外部入力。') +
       '外部入力（チューニング / 投光停止 / ゼロシフトなど）は NPN は 0V、PNP は +V と短絡で ON。制御出力はオープンコレクタ DC30V 以下、単体 1 出力 100mA 以下（2 出力合計 100mA）、増設時 50mA 以下。電源 DC16〜30V（子機 4 台以上は 20V 以上）。',
     labelPrefix: 'LS',
     series: `LR-X ${unit === 'expansion' ? '子機' : '親機'}`,
@@ -190,7 +190,7 @@ export function buildPx10(): DeviceDefinition {
     model: 'PX-10 / PX-10P',
     description:
       'KEYENCE の耐油・防水型光電センサ PX シリーズのアンプ PX-10（NPN）/ PX-10P（PNP）（ケーブルタイプ、DIN レール取付）。' +
-      'センサヘッド（PX-H71 / H72 / H61 など、別売）を左端につなぐ。出力形式は params の output で選ぶ。' +
+      'センサヘッド（PX-H71 / H72 / H61 など、別売）を左端につなぐ。出力形式はパラメータの output で選ぶ。' +
       '芯線は茶 = +V、青 = 0V、黒 = 検出出力、白 = アラーム出力、桃 = 外部入力（NPN は 0V、PNP は +V と短絡で ON）。' +
       '制御出力はオープンコレクタ（NPN 40V / PNP 30V）、1 出力 100mA 以下・2 出力合計 100mA 以下。電源 DC12〜24V（リップル 10% 以下）。' +
       'コネクタタイプ（PX-10C / PX-10CP）はコネクタの形状を確認できていないため未実装。',
@@ -225,7 +225,7 @@ export function buildCzv(unit: 'main' | 'expansion'): DeviceDefinition {
     model: `${series} / ${series}P`,
     description:
       `KEYENCE のデジタル RGB センサ CZ-V20 シリーズのアンプ ${series}（NPN）/ ${series}P（PNP）（${main ? '親機' : '子機'}、ケーブルタイプ、4 出力、DIN レール取付）。` +
-      'ファイバ（CZ-H シリーズのヘッド）を左端に差し込む。出力形式は params の output で選ぶ。' +
+      'ファイバ（CZ-H シリーズのヘッド）を左端に差し込む。出力形式はパラメータの output で選ぶ。' +
       (main
         ? '芯線は茶 = DC24V、青 = 0V、黒・白・灰・橙 = 制御出力1〜4、桃 = 外部チューニング入力、紫 = 外部バンク切換 / シフト入力。'
         : '親機（CZ-V21A）の横に連結して使い、電源は親機から供給される（図面では mount で装着、最大 3 台）。芯線は黒・白・灰・橙 = 制御出力1〜4、紫 = 外部バンク切換 / シフト入力（茶・青・桃はない）。') +

@@ -131,7 +131,7 @@ const outLinks = (ids: { ch1: string; ch2: string; plus: string; minus: string }
   sensorOutputLinks(p.ch2 === 'out' || p.ch2 === undefined ? [ids.ch1, ids.ch2] : [ids.ch1], 0.1, ids)(p);
 
 const DESCRIPTION =
-  'KEYENCE のクランプオン式流量センサ FD-Q シリーズ（超音波式、配管の外側に取り付け、液体用）。型式（対応配管）は params の model で選ぶ（Q10C: 1/4"・3/8"、Q20C: 1/2"・3/4"、Q32C: 1"・1 1/4"、Q50C: 1 1/2"・2"）。電源・I/O は M12 4ピンコネクタで、ピン 1 茶 = +24V、3 青 = 0V、4 黒 = ch.1（制御出力 / パルス出力、NPN/PNP 切換、30V 100mA。params の output）、2 白 = ch.2（制御出力 / アナログ 4〜20mA / 外部入力を切換。params の ch2）。電源 DC20〜30V、消費電流 100mA 以下。IO-Link 対応。ピンと線色の対応は M12 センサの標準割り当てによる推定。';
+  'KEYENCE のクランプオン式流量センサ FD-Q シリーズ（超音波式、配管の外側に取り付け、液体用）。型式（対応配管）はパラメータの model で選ぶ（Q10C: 1/4"・3/8"、Q20C: 1/2"・3/4"、Q32C: 1"・1 1/4"、Q50C: 1 1/2"・2"）。電源・I/O は M12 4ピンコネクタで、ピン 1 茶 = +24V、3 青 = 0V、4 黒 = ch.1（制御出力 / パルス出力、NPN/PNP 切換、30V 100mA。パラメータの output）、2 白 = ch.2（制御出力 / アナログ 4〜20mA / 外部入力を切換。パラメータの ch2）。電源 DC20〜30V、消費電流 100mA 以下。IO-Link 対応。ピンと線色の対応は M12 センサの標準割り当てによる推定。';
 
 export function buildFdq(variant: 'cable' | 'm12'): DeviceDefinition {
   const common = {

@@ -237,7 +237,7 @@ function modelName(code: string, form: 'square' | 'nut', conn: PzgConn, kind: Pz
 
 /**
  * PZ-G の機器定義を組み立てる。
- * - form: 'square'（角型。出力は NPN / PNP を params の output で選ぶ）/ 'nut'（ナット型。Bipolar 出力）
+ * - form: 'square'（角型。出力は NPN / PNP をパラメータの output で選ぶ）/ 'nut'（ナット型。Bipolar 出力）
  * - kind: 反射型・透過型の投光器・受光器（透過型は投光器と受光器を別々の機器として置き、それぞれ配線する）
  * - conn: ケーブル / M8 コネクタ（角型のみ）/ M12 コネクタ（角型はケーブル付、ナット型は本体直付け）
  */
@@ -345,8 +345,8 @@ export function buildPzg(form: 'square' | 'nut', kind: PzgKind, conn: PzgConn): 
     kind === 'emitter' ? '消費電流 20mA（PZ-G51）/ 25mA（PZ-G52）以下' : kind === 'receiver' ? '消費電流 28mA 以下' : '消費電流 34mA 以下';
   const description =
     `KEYENCE のアンプ内蔵型光電センサ PZ-G シリーズ ${KIND_NAMES[kind]}（${formName}・${connName}、型式 PZ-G□${suffix}）。` +
-    `種類は params の model で選ぶ: ${typesText}。` +
-    (outParam ? '出力形式は params の output で NPN / PNP を選ぶ。' : '') +
+    `種類はパラメータの model で選ぶ: ${typesText}。` +
+    (outParam ? '出力形式はパラメータの output で NPN / PNP を選ぶ。' : '') +
     (kind === 'emitter' ? '透過型は投光器と受光器を向かい合わせに置き、どちらにも電源をつなぐ（受光器は別の機器 ' + typeId.replace('emitter', 'receiver') + '）。' : '') +
     (kind === 'receiver' ? '投光器（' + typeId.replace('receiver', 'emitter') + '）と組で使う。' : '') +
     wiring +

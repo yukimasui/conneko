@@ -4,7 +4,7 @@ import type { DeviceDefinition } from '../types';
  * DC24V スイッチング電源（DINレール取付の汎用品）。
  * 外形は 60W クラスでおよそ 幅40 × 高さ90mm（1mm ≒ 2px）。
  * 上段に入力 L・N・⏚、下段に出力 +V・+V・-V・-V のネジ端子が並び、正面に DC ON 表示灯と出力電圧調整（V.ADJ）がある。
- * 容量（30W〜240W）は params の outputCurrent で選ぶ（実機は容量が大きいほど幅が広いが、見た目は共通とする）。
+ * 容量（30W〜240W）はパラメータの outputCurrent で選ぶ（実機は容量が大きいほど幅が広いが、見た目は共通とする）。
  */
 
 const W = 80;

@@ -1,0 +1,228 @@
+/**
+ * 電動機の操作回路の検査。配線の形は合っていても、回路として意図どおりに止まらないものを知らせる。
+ *
+ * - coil-always-on: 電磁接触器のコイルに、電源を入れると同時に電圧がかかる（運転の接点・出力がコイルの回路に入っていない）
+ * - overload-contact-unused: サーマルリレーの b 接点（95-96）が、どの回路にも入っていない
+ * - overload-contact-bypass: b 接点は配線してあるが、開いても電磁接触器のコイルが切れない
+ * - overload-setting: サーマルリレーのヒーター呼びが、つないだ電動機の定格電流に合っていない
+ * - estop-bypass: セーフティリレーなどの安全出力で切る接触器を通らずに、電源につながっている電動機がある
+ * - estop-restart: 安全出力が切れても、電動機の電磁接触器のコイルの回路には電圧が残る（解除したときに再び動く）
+ *
+ * 「電圧がかかるか」は、接点の開閉を決めた状態で、電源から電線・常時導通の経路・閉じた接点をたどって求める。
+ * 電源装置（DC 電源・トランスなど、受電端子を持つ電源出力）は、受電端子に電源が来ているときだけ出力が生きているとみなす
+ * （安全出力で切る接触器の下流から受電する電源装置は、接触器が開くと出力も止まる）。
+ * シーケンスの論理（どの順に動くか）までは見ない。
+ */
+import { resolveNum } from '../devices/types';
+import { key, loadCurrentOf, netIsWired, UnionFind, wiresOfNet, type DeviceInfo, type Model, type Push, type Supply, type SwitchLink } from './model';
+
+interface State {
+  uf: UnionFind;
+  /** 電源につながっているグループ（uf の代表） */
+  live: Set<string>;
+}
+
+/** ヒーター呼び H のサーマルリレーで整定できる範囲の目安（呼びの ±20%。判定には少し余裕を見る） */
+const SETTING_RANGE = { min: 0.8, max: 1.2, margin: 0.05 };
+
+const round = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * @param safetyDriven 安全出力で駆動しているコイル（安全機器の ID → 接触器・リレーの ID）。checkSafety の戻り値
+ */
+export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string, string[]>) {
+  const root = (k: string) => m.fixed.find(k);
+  const role = (k: string) => m.terminals.get(k)?.terminal.role;
+  /** 機器そのもの（コイル）で動く接点 */
+  const own = (s: SwitchLink) => !s.link.actor && !s.link.positions && !s.link.safetyContact;
+  const isMainPole = (s: SwitchLink) => s.link.switch === 'NO' && own(s) && (role(s.a) === 'line' || role(s.a) === 'load');
+  /** 受電端子（コイル・電源入力） */
+  const inputsOf = (id: string) => {
+    const d = m.devices.get(id);
+    if (!d) return [];
+    return d.r.terminals.filter((t) => t.role === 'input' && (m.terminals.get(key(id, t.id))?.accepts.length ?? 0) > 0).map((t) => key(id, t.id));
+  };
+
+  // 電源出力を、元の電源（受電端子のない機器）と、電源装置（受電端子のある機器）に分ける
+  const origin: string[] = [];
+  const derived = new Map<string, Supply[]>();
+  for (const [k, s] of m.supplies) {
+    if (s.conductor === 'PE') continue;
+    if (inputsOf(s.device).length) derived.set(s.device, [...(derived.get(s.device) ?? []), s]);
+    else origin.push(k);
+  }
+
+  /** closed の接点を閉じた状態。off の機器の OSSD 出力は止まっているとみなす */
+  const stateOf = (closed: (s: SwitchLink) => boolean, off?: Set<string>): State => {
+    const uf = new UnionFind();
+    for (const s of m.switchLinks) if (closed(s)) uf.union(root(s.a), root(s.b));
+    const group = (k: string) => uf.find(root(k));
+    const live = new Set(origin.map(group));
+    const pending = new Map(derived);
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const [device, supplies] of pending) {
+        const inputs = inputsOf(device);
+        if (inputs.filter((k) => live.has(group(k))).length < Math.min(2, inputs.length)) continue;
+        for (const s of supplies) if (!(off?.has(device) && s.kind === 'ossd')) live.add(group(s.terminal));
+        pending.delete(device);
+        changed = true;
+      }
+    }
+    return { uf, live };
+  };
+  /** 電源につながっている受電端子の、電位のグループ */
+  const liveGroups = (st: State, id: string) => inputsOf(id).map((k) => st.uf.find(root(k))).filter((g) => st.live.has(g));
+  /** 受電端子の 2 つ以上に電源が来ている（接点をすべて閉じた状態の判定に使う。相の入れ替えで電位がまとまっても数える） */
+  const fed = (st: State, id: string) => liveGroups(st, id).length >= 2;
+  /** 受電端子に、別々の電位の電源が来ている */
+  const energized = (st: State, id: string) => new Set(liveGroups(st, id)).size >= 2;
+
+  // 主接点を持つ電磁接触器（コイルのあるもの）
+  const mains = new Map<string, SwitchLink[]>();
+  for (const s of m.switchLinks) {
+    if (!isMainPole(s) || m.devices.get(s.device)?.def.category !== 'contactor') continue;
+    mains.set(s.device, [...(mains.get(s.device) ?? []), s]);
+  }
+  const contactors = [...mains.keys()].filter((id) => inputsOf(id).length >= 2);
+  const mainRoots = (id: string) => new Set((mains.get(id) ?? []).flatMap((s) => [root(s.a), root(s.b)]));
+  const mainsWired = (id: string) => (mains.get(id) ?? []).some((s) => netIsWired(m, s.a) || netIsWired(m, s.b));
+
+  // 三相の電動機（インバーター・サーボアンプなどの出力から受電するものは除く）
+  const motors: { info: DeviceInfo; terminals: string[] }[] = [];
+  for (const info of m.devices.values()) {
+    const el = info.def.schematic?.elements?.find((e) => e.kind === 'motor' && e.terminals.length === 3);
+    if (!el) continue;
+    const terminals = el.terminals.map((t) => key(info.device.id, t));
+    if (terminals.some((k) => (m.fixedMembers.get(root(k)) ?? []).some((x) => m.supplies.has(x)))) continue;
+    motors.push({ info, terminals });
+  }
+  const motorsOn = (roots: Set<string>) => motors.filter((x) => x.terminals.some((k) => roots.has(root(k))));
+
+  const normal = stateOf((s) => s.link.switch === 'NC');
+  const allClosed = stateOf(() => true);
+
+  // --- コイルが常に励磁される ---
+  for (const id of contactors) {
+    if (!mainsWired(id) || !energized(normal, id)) continue;
+    push({
+      severity: 'warning',
+      rule: 'coil-always-on',
+      message: `${id}: コイルに、電源を入れると同時に電圧がかかります（運転の接点・出力が、コイルの回路に入っていません。押しボタンの a 接点と自己保持、または PLC の出力で動かすリレーの接点を、コイルの回路に直列に入れます）`,
+      devices: [id],
+      wires: inputsOf(id).flatMap((k) => m.wiresAt.get(k)?.map((w) => w.id) ?? []),
+      key: `coil-always-on:${id}`,
+    });
+  }
+
+  // --- サーマルリレー（過負荷で切り換わる接点を持つ保護機器） ---
+  for (const info of m.devices.values()) {
+    const { device, def, r } = info;
+    const id = device.id;
+    if (def.category !== 'contactor' || def.protectionCurrent === undefined) continue;
+    const protects = r.links.filter((l) => l.protects);
+    if (!protects.length) continue;
+    const hasCoil = inputsOf(id).length > 0;
+    // コイルのある機器（電磁開閉器）では、過負荷で動く接点（actor）だけ。サーマルリレー単体では、主回路でない接点すべて
+    const trip = m.switchLinks.filter((s) => s.device === id && !isMainPole(s) && (hasCoil ? !!s.link.actor : true));
+    const nc = trip.filter((s) => s.link.switch === 'NC');
+    if (!nc.length) continue;
+    const poleKeys = protects.flatMap((l) => [key(id, l.from), key(id, l.to)]);
+    if (!poleKeys.some((k) => netIsWired(m, k))) continue;
+    const bothWired = (s: SwitchLink) => netIsWired(m, s.a) && netIsWired(m, s.b);
+    const contact = `${nc[0].link.from}-${nc[0].link.to}`;
+
+    if (!nc.some(bothWired)) {
+      const alarm = trip.some((s) => s.link.switch === 'NO' && bothWired(s));
+      push({
+        severity: alarm ? 'info' : 'warning',
+        rule: 'overload-contact-unused',
+        message: alarm
+          ? `${id}: 過負荷で開く b 接点 ${contact} を使っていません（a 接点で PLC などへ知らせるだけでは、プログラムが止めないかぎり電磁接触器は切れません。${contact} を、電磁接触器のコイルの回路に直列に入れると確実です）`
+          : `${id}: 過負荷で開く b 接点 ${contact} が、どの回路にも入っていません。電動機が過負荷になってサーマルリレーが動作しても、電磁接触器は切れません（${contact} を、電磁接触器のコイルの回路に直列に入れます）`,
+        devices: [id],
+        wires: [],
+        key: `overload-contact-unused:${id}`,
+      });
+    } else {
+      // 主回路がつながっている電磁接触器（電磁開閉器なら自分自身）のコイルが、b 接点を開くと切れるか
+      const poleRoots = new Set(poleKeys.map(root));
+      const series = contactors.filter((c) => [...mainRoots(c)].some((x) => poleRoots.has(x)));
+      const open = stateOf((s) => !nc.includes(s));
+      const kept = series.filter((c) => fed(allClosed, c) && fed(open, c));
+      if (kept.length) {
+        push({
+          severity: 'info',
+          rule: 'overload-contact-bypass',
+          message: `${id}: 過負荷で開く b 接点 ${contact} が、${kept.join('・')} のコイルの回路に直列に入っていません。サーマルリレーが動作しても、コイルには電圧がかかったままになります（PLC の入力に入れてプログラムで止める構成なら、このままでもかまいません。確実に切るには、コイルの回路に直列に入れます）`,
+          devices: [id, ...kept],
+          wires: nc.flatMap((s) => [...wiresOfNet(m, s.a), ...wiresOfNet(m, s.b)]),
+          key: `overload-contact-bypass:${id}`,
+        });
+      }
+    }
+
+    // ヒーター呼びと電動機の定格電流
+    const heater = resolveNum(def.protectionCurrent, def, device.params);
+    const loadRoots = new Set(protects.map((l) => root(key(id, l.to))));
+    const fedMotors = motorsOn(loadRoots);
+    if (heater && fedMotors.length === 1) {
+      const motor = fedMotors[0].info;
+      const current = loadCurrentOf(m, motor);
+      if (current && (current < heater * (SETTING_RANGE.min - SETTING_RANGE.margin) || current > heater * (SETTING_RANGE.max + SETTING_RANGE.margin))) {
+        const param = typeof def.protectionCurrent === 'object' ? def.params?.find((p) => p.key === (def.protectionCurrent as { param: string }).param) : undefined;
+        const fits = (param?.options ?? [])
+          .map((o) => Number(typeof o === 'object' ? o.value : o))
+          .filter((v) => Number.isFinite(v) && current >= v * SETTING_RANGE.min && current <= v * SETTING_RANGE.max)
+          .sort((a, b) => Math.abs(a - current) - Math.abs(b - current));
+        const label = param?.label ?? '整定電流';
+        push({
+          severity: 'warning',
+          rule: 'overload-setting',
+          message: `${id}: ${label} ${heater}A は、${motor.device.id} の定格電流 ${current}A に合っていません（${heater}A で整定できるのは、おおよそ ${round(heater * SETTING_RANGE.min)}〜${round(heater * SETTING_RANGE.max)}A です。電動機の定格電流が入る値を選びます${fits.length ? `。${fits[0]}A が合います` : ''}）`,
+          devices: [id, motor.device.id],
+          wires: [],
+          key: `overload-setting:${id}`,
+        });
+      }
+    }
+  }
+
+  // --- 安全出力（非常停止など）で電動機が切れるか ---
+  const safetyContactors = new Set([...safetyDriven.values()].flat().filter((id) => mains.has(id)));
+  if (!safetyContactors.size) return;
+  const owners = new Set([...safetyDriven].filter(([, ids]) => ids.some((id) => safetyContactors.has(id))).map(([id]) => id));
+  const ownerNames = [...owners].join('・');
+  const stopped = stateOf((s) => {
+    if (safetyContactors.has(s.device) && own(s) && s.link.switch === 'NO') return false;
+    if (owners.has(s.device) && s.link.switch !== 'NC') return false;
+    return true;
+  }, owners);
+  const cutBy = [...safetyContactors].join('・');
+
+  const bypassed = motors.filter((x) => x.terminals.filter((k) => allClosed.live.has(allClosed.uf.find(root(k)))).length >= 2 && x.terminals.filter((k) => stopped.live.has(stopped.uf.find(root(k)))).length >= 2);
+  for (const { info } of bypassed) {
+    const id = info.device.id;
+    push({
+      severity: 'warning',
+      rule: 'estop-bypass',
+      message: `${id}: ${ownerNames} の安全出力が切れても、電源につながったままです（${ownerNames} が切る接触器 ${cutBy} を通らない経路があります。電動機の主回路は、${cutBy} の二次側から取ります）`,
+      devices: [id, ...owners, ...safetyContactors],
+      wires: [],
+      key: `estop-bypass:${id}`,
+    });
+  }
+  if (bypassed.length) return;
+
+  for (const id of contactors) {
+    if (safetyContactors.has(id) || !motorsOn(mainRoots(id)).length || !fed(stopped, id)) continue;
+    push({
+      severity: 'info',
+      rule: 'estop-restart',
+      message: `${id}: ${ownerNames} の安全出力が切れても、コイルの回路には電圧が残ります。自己保持や出力が入ったままだと、非常停止を解除したときに電動機が再び動きます（操作回路の電源を ${cutBy} の二次側から取るか、${cutBy} の補助 a 接点を自己保持の回路に直列に入れます。PLC で動かす場合は、非常停止の間に出力を切ります）`,
+      devices: [id, ...owners],
+      wires: [],
+      key: `estop-restart:${id}`,
+    });
+  }
+}

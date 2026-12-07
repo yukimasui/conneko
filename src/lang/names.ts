@@ -56,9 +56,15 @@ export function suggestOr(word: string, candidates: string[]): string {
 
 /** カタログにない機器種別 */
 export function unknownTypeMessage(type: string, defs: DeviceDefinition[]): string {
-  const near = suggest(type, defs.map((d) => d.type));
-  const byModel = defs.filter((d) => d.model.toLowerCase() === type.toLowerCase()).map((d) => d.type);
-  const hints = [...new Set([...byModel, ...near])].slice(0, 3);
+  const lower = type.toLowerCase();
+  const types = defs.map((d) => d.type);
+  // 書いた種別の後ろに語が続くもの（keyence.kv-8000 → keyence.kv-8000.cpu）を先に出す
+  const longer = types.filter((t) => t.startsWith(`${lower}.`) || t.startsWith(`${lower}-`));
+  // 型式そのもの（メーカー名を付けたものも）で書いたとき
+  const bare = lower.slice(lower.indexOf('.') + 1);
+  const byModel = defs.filter((d) => [lower, bare].includes(d.model.toLowerCase())).map((d) => d.type);
+  const near = suggest(type, types);
+  const hints = [...new Set([...longer, ...byModel, ...near])].slice(0, 3);
   return `機器種別 "${type}" は機器カタログにありません${hints.length ? `（もしかして: ${hints.join('、')}）` : ''}`;
 }
 
@@ -269,6 +275,28 @@ function ioRangeHint(scope: NameScope, device: string, written: string): string 
   return `。${device} の入出力番号はユニットごとに ${rows.map((x) => `${x.id}（${dirName(x.dir)}）${x.ranges}`).join('、')} です（装着位置で決まります）`;
 }
 
+/**
+ * 入出力のない本体（PLC の CPU など）の名前で入出力番号を書いたが、ユニットを装着していないときの案内。
+ * 入出力ユニットを親の `{ }` の外に宣言すると装着されず、`PLC1.R000` と書けない
+ */
+function unmountedHint(scope: NameScope, device: string, written: string): string {
+  if (!/^[A-Za-z]+[0-9A-Fa-f]+$/.test(written)) return '';
+  const r = scope.resolved.get(device);
+  if (r?.def.category !== 'plc' || ioRanges(r).length) return '';
+  if ([...scope.byId.values()].some((x) => x.mount?.device === device)) return '';
+  // その番号を持つ、どこにも装着していないユニット
+  const loose = [...scope.byId.values()].find((x) => {
+    const xr = x.id !== device && !x.mount ? scope.resolved.get(x.id) : undefined;
+    if (xr?.def.category !== 'plc') return false;
+    const h = byLabel(xr, x.id, written);
+    return h.terminals.length + h.pins.length > 0;
+  });
+  if (loose) {
+    return `。${loose.id} は ${device} に装着されていません。${device} の \`{ }\` の中に宣言すると（${device} = ${r.def.type} { ${loose.id} = ${scope.resolved.get(loose.id)!.def.type} }）${device}.${written} と書けます。このままなら ${loose.id}.${written} と書きます`;
+  }
+  return `。${device} に入出力ユニットを装着していません。入出力ユニットは ${device} の \`{ }\` の中に宣言します（例: ${device} = ${r.def.type} { IN1 = 入力ユニットの種別 }）`;
+}
+
 interface Candidate {
   device: string;
   terminal: string;
@@ -359,11 +387,13 @@ export function resolveTerminal(scope: NameScope, device: string, terminal: stri
 
   const ids = r.terminals.map((x) => x.id);
   const near = suggest(terminal, opts.forComment ? [...ids, ...r.pins.map((x) => x.id)] : ids);
-  const list = ids.length > 40 ? `${ids.slice(0, 40).join('、')} など ${ids.length} 個` : ids.join('、');
+  // 端子の少ない機器は、表示名（電線の色・役割）も添える（センサーの BN「茶 +V」など。OUT と書いた人が黒を選べるように）
+  const shown = (x: TerminalDef) => (ids.length <= 8 && x.label && x.label !== x.id ? `${x.id}「${x.label}」` : x.id);
+  const list = ids.length > 40 ? `${ids.slice(0, 40).join('、')} など ${ids.length} 個` : r.terminals.map(shown).join('、');
   return {
     kind: 'error',
     code: 'unknown-terminal',
-    message: `${device}（${r.def.model}）に端子 ${terminal} はありません${near.length ? `（もしかして: ${near.join('、')}）` : ''}。端子: ${list || 'なし'}${ioRangeHint(scope, device, terminal)}`,
+    message: `${device}（${r.def.model}）に端子 ${terminal} はありません${near.length ? `（もしかして: ${near.join('、')}）` : ''}。端子: ${list || 'なし'}${ioRangeHint(scope, device, terminal) || unmountedHint(scope, device, terminal)}`,
     at: 'terminal',
   };
 }

@@ -205,6 +205,33 @@ describe('コンパイルエラー', () => {
     expect(r.diagnostics[0].message).toContain('mitsubishi.s-t10.ac200v');
   });
 
+  it('機器種別の後ろの語を落としたときは、その続きのある種別を先に挙げる（keyence.kv-8000 → keyence.kv-8000.cpu）', () => {
+    expect(build('PLC1 = keyence.kv-8000').diagnostics[0].message).toContain('もしかして: keyence.kv-8000.cpu');
+    expect(build('IN1 = keyence.kv-c32xc').diagnostics[0].message).toContain('もしかして: keyence.kv-c32xc.input');
+    // メーカー名を付けた型式
+    expect(build('PLC1 = keyence.KV-8000').diagnostics[0].message).toContain('keyence.kv-8000.cpu');
+  });
+
+  it('端子の少ない機器は、ない端子の指摘に表示名（電線の色・役割）も添える', () => {
+    const r = build('PX1 = omron.e2e-x-c1\nPL1 = generic.pilot-lamp.dc24v\nPX1.OUT -- PL1.X2');
+    expect(r.diagnostics[0]).toMatchObject({ code: 'unknown-terminal' });
+    expect(r.diagnostics[0].message).toContain('BK「黒 出力 NO（NPN）」');
+  });
+
+  it('入出力ユニットを親の { } の外に宣言して、親の名前で入出力番号を書いたときは、書き方を案内する', () => {
+    const src = (inner: string, outer: string) => `PLC1 = keyence.kv-8000.cpu${inner}\n${outer}PL1 = generic.pilot-lamp.dc24v\nPL1.X2 -- PLC1.R000`;
+    const loose = build(src('', 'IN1 = keyence.kv-c32xc.input\n')).diagnostics.find((d) => d.code === 'unknown-terminal')!;
+    expect(loose.message).toContain('IN1 は PLC1 に装着されていません');
+    expect(loose.message).toContain('PLC1 = keyence.kv-8000.cpu { IN1 = keyence.kv-c32xc.input }');
+    expect(loose.message).toContain('このままなら IN1.R000 と書きます');
+    // ユニットがどこにもないとき
+    const none = build(src('', '')).diagnostics.find((d) => d.code === 'unknown-terminal')!;
+    expect(none.message).toContain('PLC1 に入出力ユニットを装着していません');
+    // 装着していれば、この案内は出ない（変換端子台がないので pin-wire になる）
+    const mounted = build(src(' {\n  IN1 = keyence.kv-c32xc.input\n}', '')).diagnostics.map((d) => d.code);
+    expect(mounted).toEqual(['pin-wire']);
+  });
+
   it('ない端子は、その機器の端子の一覧を添えて出す（並びの中の位置を指す）', () => {
     const r = build(`${HEAD}ELB1.[2, 4, 7] -- MC1.[1/L1, 3/L2, 5/L3]`);
     expect(r.diagnostics).toHaveLength(1);

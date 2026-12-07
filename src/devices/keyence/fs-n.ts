@@ -62,7 +62,7 @@ export function buildFsnExpansion(series: 'FS-N42' | 'FS-N44'): DeviceDefinition
     description:
       `KEYENCE のデジタルファイバセンサ アンプ ${series}（FS-N40 シリーズ、ケーブルタイプ子機、${two ? '2 出力 + 外部入力 1' : '1 出力'}、DIN レール取付）。` +
       '親機（FS-N41 / FS-N43）の横に連結して使い、電源は親機から供給される（子機のケーブルに電源線はない）。図面では mount で親機に装着する（最大 16 台、2 出力タイプは 2 台分）。' +
-      `出力形式は params の output で NPN（${series}N）/PNP（${series}P）を選ぶ。` +
+      `出力形式はパラメータの output で NPN（${series}N）/PNP（${series}P）を選ぶ。` +
       (two
         ? 'ケーブルは 3 芯で、黒 = 制御出力1、白 = 制御出力2、桃 = 外部入力（チューニング・投光停止など）。NPN タイプの外部入力は 0V、PNP タイプは +V と短絡で ON。'
         : 'ケーブルは 1 芯（黒 = 制御出力）。') +

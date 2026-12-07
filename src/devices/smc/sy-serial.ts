@@ -6,7 +6,7 @@
  * - 親: D 側の SI ユニットと SUP/EXH ブロック（1(P)・5(EA)・3(EB)）。右に連を並べ、連の右端の U 側エンドプレートも親が描く
  * - 連: プラグイン形の電磁弁（SY3□00-5U1 / SY5□00-5U1）またはブランクプレート。弁のソレノイドはマニホールドの中のコネクタで
  *   SI ユニットにつながるので、電気の端子は画面に出さない。SI ユニットの出力番号は連の順に自動で決まる
- *   （bus.host.serial。src/model/bus.ts が連の params の solA / solB に入れる）
+ *   （bus.host.serial。src/model/bus.ts が連のパラメータの solA / solB に入れる）
  * - 電磁弁の P・EA・EB は画面に出さないエアのポートで、親の bus.host.airGallery でマニホールドの P・EA・EB につながる
  *
  * 出典:
@@ -388,7 +388,7 @@ export interface SyPlugInSpec {
   size: SySize;
 }
 
-/** プラグイン形の電磁弁（1 連）。ソレノイドの電気端子はなく、SI ユニットの出力番号（params の solA / solB）を札に書く */
+/** プラグイン形の電磁弁（1 連）。ソレノイドの電気端子はなく、SI ユニットの出力番号（パラメータの solA / solB）を札に書く */
 export function buildSyPlugIn(s: SyPlugInSpec): DeviceDefinition {
   const f = SY_FUNCTIONS[s.fn];
   const z = SY_SIZES[s.size];

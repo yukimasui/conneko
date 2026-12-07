@@ -36,7 +36,7 @@ import { detectFormat, readSource, stripFence, type SourceFormat, type SourceRes
 import { checkNote, formatDiagnostic, summarize } from '../src/lang/check';
 import { fixSource } from '../src/lang/fix';
 import { LANGUAGE_GUIDE } from '../src/lang/guide';
-import { resolveTerminal, type NameScope } from '../src/lang/names';
+import { resolveTerminal, unknownTypeMessage, type NameScope } from '../src/lang/names';
 import { printDiagram } from '../src/lang/print';
 import { toDiagramFile } from '../src/model/diagram';
 import { hasIo, ioHosts, ioSystem } from '../src/model/io';
@@ -318,7 +318,8 @@ const commands: Record<string, () => void> = {
     const exactOf = (d: DeviceDefinition): number => {
       const is = (x: string) => squash(x) === query;
       if (is(d.type) || is(d.type.slice(d.type.indexOf('.') + 1))) return 2;
-      return is(d.model) || d.model.split(/[\s/／,、]+/).some(is) ? 1 : 0;
+      // 2 文字以下の語（CR・MC など）は略号。型式の中の 1 語（サージキラーの「CR」）に合っても、型式で引いたとはみなさない
+      return is(d.model) || (query.length > 2 && d.model.split(/[\s/／,、]+/).some(is)) ? 1 : 0;
     };
     const results = searchEntries(entries, words)
       .map((e, i) => ({ e, i, exact: Math.max(...e.family.members.map(exactOf)) }))
@@ -330,10 +331,22 @@ const commands: Record<string, () => void> = {
     };
     if (!results.length) {
       // 語は「すべてに合う」で絞り込む。合うものがなければ、1 語ずつの結果を出して手がかりにする
-      console.log(words.length > 1 ? `「${rest.join(' ')}」のすべてに合う機器はありません（複数の語は絞り込みです）。1 語ずつ探すと:` : `「${rest[0]}」に合う機器はありません。別の呼び名・型式で試すか、語なしの \`devices\` で全機種を出せます。`);
+      console.log(words.length > 1 ? `「${rest.join(' ')}」のすべてに合う機器はありません（複数の語は絞り込みです）。1 語ずつ探すと:` : `「${rest[0]}」に合う機器はありません。機器の呼び名（下の一覧）・型式・メーカー名で探せます。`);
       for (const w of words.length > 1 ? words : []) {
         const found = searchEntries(entries, [w]).slice(0, 3);
         console.log(`  ${w}: ${found.length ? found.map((e) => `${e.family.name}（${e.def.type}）`).join('、') : 'なし'}`);
+      }
+      if (words.length === 1 || words.every((w) => !searchEntries(entries, [w]).length)) {
+        // 手がかりのない語のときは、探せる呼び名を分類ごとに出す（別の語を当てずっぽうに試さなくて済むように）
+        console.log('機器の呼び名（この語で探せます）:');
+        const byCategory = new Map<string, string[]>();
+        for (const e of entries) {
+          if (e.family.hidden) continue;
+          const c = CATEGORY_NAMES[e.family.category];
+          byCategory.set(c, [...(byCategory.get(c) ?? []), e.family.name]);
+        }
+        for (const [c, names] of byCategory) console.log(`  ${c}: ${names.join('、')}`);
+        console.log('全機種の一覧は、語なしの `devices` で出せます。');
       }
       groundHint();
       return;
@@ -366,7 +379,7 @@ const commands: Record<string, () => void> = {
     const { type, pairs } = typeAndParams(rest);
     const def = lookup(type);
     if (!def) {
-      console.error(`機器種別 "${type}" は機器カタログにありません`);
+      console.error(`${unknownTypeMessage(type, defs)}。種別は \`devices <語>\` で探せます`);
       process.exit(1);
     }
     const params: ParamValues = {};
@@ -385,9 +398,31 @@ const commands: Record<string, () => void> = {
       const ps = (def.params ?? []).slice(0, 3).map((p) => `${p.key}=${params[p.key] ?? p.default}`);
       console.log(`  書き方: ${def.labelPrefix}1 = ${def.type}${ps.length ? `(${ps.join(', ')})` : ''}${(def.params?.length ?? 0) > 3 ? '  ← ほかのパラメータも同じ括弧の中に書けます' : ''}`);
     }
+    // エアのポート: 種類と、つなぐチューブの外径（合わないチューブをつなぐと tube-od-mismatch になる）
+    const airText = (id: string) => {
+      const a = r.air.get(id);
+      if (!a) return 'エア';
+      return `エア ${a.kind}${a.tubeOD !== undefined ? `（チューブ φ${a.tubeOD}mm）` : a.male ? `（おねじ${a.thread ? ` ${a.thread}` : ''}。相手のポートへ直接ねじ込む）` : ''}`;
+    };
     for (const t of r.terminals) {
-      const spec = t.supply ? `電源出力 ${t.supply.system}` : t.connector ? `コネクタ ${t.connector.kind}（${t.connector.pins} ピン）` : t.air ? `エア ${t.air.kind}` : t.signal ? `信号 ${t.signal.dir} ${t.signal.kind}` : '';
+      const spec = t.supply ? `電源出力 ${t.supply.system}` : t.connector ? `コネクタ ${t.connector.kind}（${t.connector.pins} ピン）` : t.air ? airText(t.id) : t.signal ? `信号 ${t.signal.dir} ${t.signal.kind}` : '';
       console.log(`  ${t.id.padEnd(12)} ${t.role.padEnd(9)} ${[t.label && t.label !== t.id ? t.label : '', t.note ?? '', spec].filter(Boolean).join(' / ')}`);
+    }
+    // パラメータの値で端子が増える機器（オートスイッチ付きのシリンダなど）: どの値で何が増えるかを出す
+    {
+      const have = new Set(r.terminals.map((t) => t.id));
+      for (const p of def.params ?? []) {
+        if (p.input === 'text') continue;
+        const adds = p.options.flatMap((o) => {
+          if (o.value === r.params[p.key]) return [];
+          const more = resolveDevice(def, { ...r.params, [p.key]: o.value }).terminals.filter((t) => !have.has(t.id));
+          return more.length ? [{ value: o.value, ids: more.map((t) => t.id) }] : [];
+        });
+        if (!adds.length) continue;
+        const [first, ...others] = adds;
+        const ids = first.ids.length > 6 ? `${first.ids.slice(0, 6).join('、')} など ${first.ids.length} 個` : first.ids.join('、');
+        console.log(`  ※ ${p.key}=${first.value}${others.length ? `（${others.slice(0, 5).map((x) => x.value).join('・')}${others.length > 5 ? ' など' : ''} も）` : ''} にすると端子が増えます: ${ids}`);
+      }
     }
     // 接点: どの端子の間が、何で開閉するか（補助接点とサーマルの接点を取り違えないように）
     const contacts = r.links.filter((l) => (l.switch === 'NO' || l.switch === 'NC') && !l.from.includes('#') && !l.to.includes('#'));

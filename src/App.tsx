@@ -178,6 +178,9 @@ function deviceBoxes(ns: DeviceFlowNode[], sheetId: string): Box[] {
     });
 }
 
+/** 回路テンプレートを置くとき、まわりの機器との間にあける余白[px] */
+const TEMPLATE_MARGIN = 70;
+
 /** 機器の大きさ（断片の大きさを求めるのに使う） */
 const sizeOfType = (type: string, params: Diagram['devices'][number]['params']) => {
   const d = getDeviceDefinition(type);
@@ -849,8 +852,11 @@ function Editor() {
         const r = canvasRef.current?.getBoundingClientRect();
         c = screenToFlowPosition({ x: (r?.left ?? 0) + (r?.width ?? 800) / 2, y: (r?.top ?? 0) + (r?.height ?? 600) / 2 });
       }
-      const want = { x: Math.round((c.x - size.width / 2) / 10) * 10, y: Math.round((c.y - size.height / 2) / 10) * 10, w: size.width, h: size.height };
-      const at = freeSpotOrBeside(want, deviceBoxes(nodesRef.current, sheet));
+      // 回路どうしの間は、機器名・リンク・電線が重ならないよう、機器 1 台を置くときより広くあける
+      const m = TEMPLATE_MARGIN;
+      const want = { x: Math.round((c.x - size.width / 2) / 10) * 10 - m, y: Math.round((c.y - size.height / 2) / 10) * 10 - m, w: size.width + m * 2, h: size.height + m * 2 };
+      const spot = freeSpotOrBeside(want, deviceBoxes(nodesRef.current, sheet));
+      const at = { x: spot.x + m, y: spot.y + m };
       checkpoint();
       let r: ReturnType<typeof insertTemplate>;
       try {

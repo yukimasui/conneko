@@ -105,14 +105,17 @@ describe('電源の回路を 2 回入れる', () => {
   it('空の図面に入れると、足りないリンクと、それを用意するテンプレートを知らせる', () => {
     const r = insertTemplate(emptyDiagram(), tpl('dol-starter'), options);
     expect(r.missing.map((m) => m.name)).toEqual(tpl('dol-starter').needs);
-    for (const m of r.missing) expect(m.providers.map((p) => p.id)).toContain('incoming-3p200v');
+    // 電動機の回路は、非常停止で遮断される R3/S3/T3・R4/S4 から受電する。接地は受電の回路から
+    for (const m of r.missing) expect(m.providers.map((p) => p.id)).toContain(m.name === 'E' ? 'incoming-3p200v' : 'estop-safety-relay');
     expect(r.message).toContain('がまだありません');
+    expect(r.message).toContain('非常停止');
     expect(r.message).toContain('受電');
   });
 
   it('相手がそろっていれば missing は空', () => {
-    const { results } = build(['incoming-3p200v', 'dol-starter']);
-    expect(results[1].missing).toEqual([]);
+    const { results } = build(['incoming-3p200v', 'dc24v-supply', 'estop-safety-relay', 'dol-starter']);
+    expect(results[2].missing).toEqual([]);
+    expect(results[3].missing).toEqual([]);
   });
 });
 

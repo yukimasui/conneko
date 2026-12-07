@@ -111,7 +111,7 @@ const OUT: Lead = { color: 'BK', label: '制御出力（NPN/PNP は出力形式�
 const NC: Lead = { color: 'WH', label: '未使用', role: 'nc' };
 
 /**
- * E3Z の機器定義を組み立てる。kind は反射形（拡散・回帰反射を params の model で選ぶ）・透過形の投光器・受光器。
+ * E3Z の機器定義を組み立てる。kind は反射形（拡散・回帰反射をパラメータの model で選ぶ）・透過形の投光器・受光器。
  * 透過形は投光器と受光器を別々の機器として置き、それぞれ電源をつなぐ。
  */
 export function buildE3z(kind: E3zKind, conn: E3zConn): DeviceDefinition {
@@ -136,8 +136,8 @@ export function buildE3z(kind: E3zKind, conn: E3zConn): DeviceDefinition {
 
   const description =
     `オムロンの小型アンプ内蔵形光電センサ E3Z ${kindName}（${connName}）。` +
-    (reflective ? `種類は params の model で選ぶ: ${series}。回帰反射形はリフレクタ（E39-R1 など）が別売。` : '') +
-    (hasOut ? `出力形式は params の output で NPN / PNP を選ぶ（PNP は型式の 6 が 8 になる。例: ${e3zModel(list[0], conn, 'N')} → ${e3zModel(list[0], conn, 'P')}）。` : '') +
+    (reflective ? `種類はパラメータの model で選ぶ: ${series}。回帰反射形はリフレクタ（E39-R1 など）が別売。` : '') +
+    (hasOut ? `出力形式はパラメータの output で NPN / PNP を選ぶ（PNP は型式の 6 が 8 になる。例: ${e3zModel(list[0], conn, 'N')} → ${e3zModel(list[0], conn, 'P')}）。` : '') +
     (kind !== 'reflective'
       ? `透過形は投光器と受光器を向かい合わせに置き、どちらにも電源をつなぐ（相手は ${typeId.replace(kind, other)}。組の型式は ${e3zModel(THROUGH, conn, 'N')} / PNP は ${e3zModel(THROUGH, conn, 'P')}）。`
       : '') +

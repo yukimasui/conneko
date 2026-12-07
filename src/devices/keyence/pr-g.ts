@@ -129,8 +129,8 @@ export function buildPrg(kind: PrgKind, conn: Extract<PhotoConn, 'cable' | 'M8'>
   const typeId = `keyence.pr-g.${kind}${conn === 'M8' ? '.m8' : ''}`;
   const description =
     `KEYENCE のアンプ内蔵型光電センサ PR-G シリーズ ${kindName}（角型・ステンレスケース、${conn === 'M8' ? 'M8 4ピン コネクタ' : 'ケーブル 2m'}）。` +
-    `種類は params の model で選ぶ: ${list.map((m) => `PR-G${m.code}（${m.kind} ${m.range}）`).join('、')}。` +
-    (hasOut ? '出力形式は params の output で NPN / PNP を選ぶ（実在する型式は KEYENCE の仕様表を確認すること）。' : '') +
+    `種類はパラメータの model で選ぶ: ${list.map((m) => `PR-G${m.code}（${m.kind} ${m.range}）`).join('、')}。` +
+    (hasOut ? '出力形式はパラメータの output で NPN / PNP を選ぶ（実在する型式は KEYENCE の仕様表を確認すること）。' : '') +
     (kind !== 'reflective' ? `透過型は投光器と受光器を向かい合わせに置き、どちらにも電源をつなぐ（相手は ${typeId.replace(kind, other)}）。` : '') +
     (kind === 'emitter'
       ? `${conn === 'M8' ? 'M8 のピン 1（茶）= +24V、3（青）= 0V、4（黒）= 投光停止入力（2 は未使用）' : '芯線は茶 = +24V、青 = 0V、黒 = 投光停止入力'}。投光停止入力は無電圧入力で、黒と 0V の間を閉じると投光を止める（動作確認用。使わなければ未接続）。`

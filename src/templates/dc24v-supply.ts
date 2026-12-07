@@ -1,14 +1,14 @@
 import type { CircuitTemplate } from './types';
 
 /**
- * DC24V 電源: 操作回路 R2/S2（AC200V）→ スイッチング電源（5A）→ P24（+24V）/ N24（0V）。
+ * DC24V 電源: 制御電源 R2/S2（AC200V）→ スイッチング電源（5A）→ P24（+24V）/ N24（0V）。
  * 出力側に電源表示灯（緑）を付け、電源の金属ケースは E（接地）へ。
  */
 export const dc24vSupply: CircuitTemplate = {
   id: 'dc24v-supply',
   name: 'DC24V 電源',
   description:
-    'スイッチング電源（DC24V 5A）と電源表示灯。リンク R2/S2（操作回路 AC200V）から受電し、P24（+24V）・N24（0V）を出す。接地は E。',
+    'スイッチング電源（DC24V 5A）と電源表示灯。リンク R2/S2（制御電源 AC200V）から受電し、P24（+24V）・N24（0V）を出す。接地は E。',
   keywords: ['DC24V', '24V', '直流電源', 'スイッチング電源', 'PSU', '電源', 'P24', 'N24'],
   category: 'power',
   needs: ['R2', 'S2', 'E'],
@@ -25,8 +25,8 @@ wire KIV 2sq green {
   E: PSU1.PE -- <E>
 }
 
-// 受電（AC200V）
-wire KIV 1.25sq black {
+// 受電（AC200V。サーキットプロテクタの二次側なので制御回路の色）
+wire KIV 1.25sq red {
   S2: <S2> -- PSU1.N
   R2: <R2> -- PSU1.L
 }

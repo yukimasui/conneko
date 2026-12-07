@@ -24,9 +24,9 @@ describe('PLC エディタの操作', () => {
     expect(address(moved, 'OUT1')).toBe('R000');
     expect(address(moved, 'IN1')).toBe('R200');
     const out = renumberIoNames(before, moved, 'PLC1', lookup);
-    // 入力（R000〜R004）と出力（R200〜R203）が入れ替わっても、名前がぶつからずに付け替わる（リンクは 2 つのシートに 1 つずつ）
+    // 入力（R000〜R005）と出力（R200〜R204）が入れ替わっても、名前がぶつからずに付け替わる（リンクは 2 つのシートに 1 つずつ）
     const twice = (names: string[]) => names.flatMap((x) => [x, x]);
-    expect(linkNames(out).filter((n) => /^R\d/.test(n)).sort()).toEqual(twice(['R000', 'R001', 'R002', 'R003', 'R200', 'R201', 'R202', 'R203', 'R204']));
+    expect(linkNames(out).filter((n) => /^R\d{3}$/.test(n)).sort()).toEqual(twice(['R000', 'R001', 'R002', 'R003', 'R004', 'R200', 'R201', 'R202', 'R203', 'R204', 'R205']));
     const sensorWire = out.wires.find((w) => w.to.device === 'PH1' && w.to.terminal === 'BK') ?? out.wires.find((w) => w.from.device === 'PH1' && w.from.terminal === 'BK');
     expect(sensorWire?.wireNo).toBe('R200');
     expect(checkDiagram(out, lookup).filter((i) => !i.devices.includes('FAN1'))).toEqual([]);

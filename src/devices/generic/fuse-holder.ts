@@ -2,7 +2,7 @@
  * DIN レール取付の筒形ヒューズ用ヒューズホルダ（10×38mm、1 極幅 18mm）の機器定義を作る。
  * 前面の開閉式キャリア（ヒューズを入れる引出し）を手前に倒すとヒューズが切り離される形。
  * 端子は上が電源側、下が負荷側。端子記号はサーキットプロテクタとそろえ、1P は 1/2、2P は 1・3 / 2・4。
- * 遮断の定格（ヒューズの定格電流）は params の ratedCurrent で選ぶ。
+ * 遮断の定格（ヒューズの定格電流）はパラメータの ratedCurrent で選ぶ。
  */
 import { poleHint } from '../mitsubishi/pole-hint';
 import type { DeviceDefinition, ParamValues } from '../types';

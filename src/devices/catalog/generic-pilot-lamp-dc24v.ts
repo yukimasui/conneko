@@ -102,7 +102,7 @@ const def: DeviceDefinition = {
   model: 'Φ22 LED DC24V',
   category: 'control',
   description:
-    'Φ22 取付の LED 表示灯（DC24V）。X1 に +24V、X2 に 0V(-) を接続する。レンズ色は params で選択する。',
+    'Φ22 取付の LED 表示灯（DC24V）。X1 に +24V、X2 に 0V(-) を接続する。レンズ色はパラメータで選択する。',
   labelPrefix: 'PL',
   width: W,
   height: H,

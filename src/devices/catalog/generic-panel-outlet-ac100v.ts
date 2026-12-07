@@ -6,7 +6,7 @@ import { esc, groundMark, screwTerminal, vShade } from '../generic/power-parts';
  * 盤用コンセント（DIN レール取付、接地極付き 2P 15A 125V）。保守用のパソコン・測定器・工具の電源を盤内で取る。
  * 正面に国内の接地極付きコンセントの差込口（左の長い穴が接地側 W、U 字の穴が接地極）、上側に端子 L・N(W)・⏚。
  * 外形はおよそ 幅 45 × 高さ 90mm（1mm = 2px）。
- * コンセントにつなぐ機器は決まっていないので、想定する電流を params の loadCurrent で選び、上流の保護と比べる。
+ * コンセントにつなぐ機器は決まっていないので、想定する電流をパラメータの loadCurrent で選び、上流の保護と比べる。
  */
 
 const W = 90;

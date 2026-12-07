@@ -55,7 +55,7 @@ export function buildA22nn(contacts: '100' | '002' | '102') {
     maker: 'オムロン',
     description:
       `オムロンの Φ22 押しボタンスイッチ A22N（樹脂ベゼル・フラット形、モーメンタリ、照光なし）。接点 ${what}。${use}使う。` +
-      `ボタンの色は params の color（型式の □ に入る色記号）。接点定格 ${A22N_RATING}。`,
+      `ボタンの色はパラメータの color（型式の □ に入る色記号）。接点定格 ${A22N_RATING}。`,
     labelPrefix: 'PB',
     operator: 'flush',
     colors: contacts === '002' ? [A22N_OPAQUE[1], ...A22N_OPAQUE.filter((_, i) => i !== 1)] : A22N_OPAQUE,
@@ -76,7 +76,7 @@ export function buildA22nl100() {
     description:
       'オムロンの Φ22 照光押しボタンスイッチ A22N（樹脂ベゼル・フラット形、モーメンタリ、LED 照光 24V AC/DC）。接点 1a（a 接点 3-4）。' +
       'LED は X1・X2（極性なし、24V AC/DC ±10%、約 12mA（赤・橙・黄・青）/ 約 5mA（白・緑））で、接点とは別の回路として配線する。' +
-      `ボタンと LED の色は params の color。接点定格 ${A22N_RATING}。`,
+      `ボタンと LED の色はパラメータの color。接点定格 ${A22N_RATING}。`,
     labelPrefix: 'PBL',
     operator: 'illuminated',
     colors: A22N_LIT,
@@ -106,10 +106,10 @@ export function buildA22ns(positions: 2 | 3) {
     maker: 'オムロン',
     description: two
       ? 'オムロンの Φ22 セレクタスイッチ A22N（つまみ形、2 ノッチ 90°、手動復帰、照光なし）。接点 1a（3-4）が「2」（右）で閉じ、「1」（左）で開く。' +
-        `手動・自動の切換などに使う。つまみの色は params の color。接点定格 ${A22N_RATING}。`
+        `手動・自動の切換などに使う。つまみの色はパラメータの color。接点定格 ${A22N_RATING}。`
       : 'オムロンの Φ22 セレクタスイッチ A22N（つまみ形、3 ノッチ 左・中・右 各 45°、手動復帰、照光なし）。接点 2a: ユニット位置 1 の a 接点（端子 ID P1-3・P1-4、印字 3-4）が「1」（左）で閉、' +
         'ユニット位置 3 の a 接点（P3-3・P3-4、印字 3-4）が「2」（右）で閉、中「0」では両方開。2 つの接点ブロックはどちらも 3-4 と印字されるので、端子 ID にユニット位置を付けた。' +
-        `正転・停止・逆転の切換などに使う。つまみの色は params の color。接点定格 ${A22N_RATING}。`,
+        `正転・停止・逆転の切換などに使う。つまみの色はパラメータの color。接点定格 ${A22N_RATING}。`,
     labelPrefix: 'COS',
     operator: two ? 'selector2' : 'selector3',
     positions: two ? ['1', '2'] : ['1', '0', '2'],

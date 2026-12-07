@@ -489,7 +489,7 @@ export interface BusSpec {
       emptySlot?: number;
       /**
        * 番号が親の設定で決まり、ここでは連結順の相対番号を付ける場合 true（KV-EC01 の PDO 割付など）。
-       * 装着したユニットの先頭番号（params の ioIn / ioOut）を手で指定でき、そのユニットから後ろは指定した番号から続けて数える
+       * 装着したユニットの先頭番号（パラメータの ioIn / ioOut）を手で指定でき、そのユニットから後ろは指定した番号から続けて数える
        */
       relative?: boolean;
     };
@@ -507,13 +507,13 @@ export interface BusSpec {
     fromUnits?: (units: { type: string; def: DeviceDefinition; params: ParamValues }[]) => ParamValues;
     /**
      * 通信タイプ（シリアル伝送）のマニホールド: SI ユニットの出力を、装着した電磁弁のソレノイドへ連の順に割り付ける（src/model/bus.ts）。
-     * 出力番号は 0 から、連 1（D 側）から順に、各連の A 側・B 側の順に数える。割り付けた番号は連の params の solA / solB に入る。
+     * 出力番号は 0 から、連 1（D 側）から順に、各連の A 側・B 側の順に数える。割り付けた番号は連のパラメータの solA / solB に入る。
      * 連のソレノイドの数は、連の機器の pneumatic.valve.operators（'solenoid' の数）で数える
      */
     serial?: SerialOutputSpec;
     /**
      * プラグイン形（一括配線）のマニホールド: 親のコネクタ（D サブ・フラットケーブル）のピンを、装着した電磁弁のソレノイドへ連の順に割り付ける
-     * （src/model/bus.ts）。割り付けたピン番号は連の params の solA / solB に、ピンの割付けは親の params の plugInMap に入る。
+     * （src/model/bus.ts）。割り付けたピン番号は連のパラメータの solA / solB に、ピンの割付けは親のパラメータの plugInMap に入る。
      * ソレノイドのコイルは親のピン（受電端子）として書く（連の弁は電気の端子を持たない）
      */
     plugIn?: PlugInWiringSpec;
@@ -530,7 +530,7 @@ export interface BusSpec {
    */
   feeds?: string[];
   /**
-   * 入出力の点数と番号の表し方。装着すると params の ioIn / ioOut（先頭番号の点数）が自動で決まる。
+   * 入出力の点数と番号の表し方。装着するとパラメータの ioIn / ioOut（先頭番号の点数）が自動で決まる。
    * reserve は入出力ではなく番号を占有するだけの点数（KV-XH04ML のように内部リレーを占有するユニット）。入力の後ろに数える
    */
   io?: { inputs?: number; outputs?: number; reserve?: number; format: IoFormat };

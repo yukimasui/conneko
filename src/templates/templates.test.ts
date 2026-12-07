@@ -76,8 +76,8 @@ describe('回路テンプレートの定義', () => {
     }
   });
 
-  it('リンク名は決まりの形（R1 / S1 / T1 / E / R2 / S2 / R3 / S3 / T3 / P24 / N24 / SUP / 入出力番号）だけを使う', () => {
-    const allowed = /^(R1|S1|T1|E|R2|S2|R3|S3|T3|P24|N24|SUP|R\d{3})$/;
+  it('リンク名は決まりの形（R1 / S1 / T1 / E / R2 / S2 / R3 / S3 / T3 / R4 / S4 / P24 / N24 / SUP / 入出力番号）だけを使う', () => {
+    const allowed = /^(R1|S1|T1|E|R2|S2|R3|S3|T3|R4|S4|P24|N24|SUP|R\d{3})$/;
     for (const t of circuitTemplates) {
       for (const n of [...t.needs, ...t.provides]) expect(n, t.id).toMatch(allowed);
     }
@@ -146,15 +146,17 @@ describe('組み合わせて配線チェックにかける', () => {
   /**
    * 土台（受電 + DC24V 電源）に、テンプレートを 1 つ足したもの。PLC の出力（R200 など）を使うテンプレートには、
    * 出力の相手（0V へ落とす PLC のトランジスタ出力）が要るので、PLC のテンプレートも足す。
+   * 電動機の回路（非常停止で遮断される R3/S3/T3・R4/S4 から受電する）には、非常停止のテンプレートも足す。
    */
   const withBase = (t: CircuitTemplate) => {
     if (BASE_IDS.includes(t.id)) return baseSource;
     const usesPlcOutput = t.needs.some((n) => /^R[2-9]\d{2}$/.test(n)) && t.id !== 'plc-kv8000-io';
-    return [baseSource, usesPlcOutput ? byId('plc-kv8000-io').source : '', t.source].join('\n');
+    const usesEstop = t.needs.includes('R3');
+    return [baseSource, usesPlcOutput ? byId('plc-kv8000-io').source : '', usesEstop ? byId('estop-safety-relay').source : '', t.source].join('\n');
   };
 
   for (const t of circuitTemplates) {
-    it(`受電 + DC24V 電源（+ 出力を使うなら PLC）+ ${t.id}: エラー 0 件、警告は相手のないリンクだけ`, () => {
+    it(`受電 + DC24V 電源（+ 出力を使うなら PLC、電動機の回路なら非常停止）+ ${t.id}: エラー 0 件、警告は相手のないリンクだけ`, () => {
       // 供給エアは土台にない。エア源がないための警告（air-no-supply）は、エアのテンプレートを単独で足したときだけ許す
       const source = withBase(t);
       const { errors, others } = diagnose(source);
@@ -169,20 +171,20 @@ describe('組み合わせて配線チェックにかける', () => {
     });
   }
 
-  it('すべてのテンプレートを 1 つにつなげる: エラー 0 件、警告は使わなかった入出力点と遮断後の三相のリンクだけ', () => {
+  it('すべてのテンプレートを 1 つにつなげる: エラー 0 件、警告は使わなかった入出力点のリンクだけ（電動機は 2 台とも非常停止で切れる）', () => {
     const source = `${circuitTemplates.map((t) => t.source).join('\n')}\n${AIR_STUB}`;
     const { errors, others } = diagnose(source);
     expect(errors.map((d) => `${d.code}: ${d.message}`)).toEqual([]);
     expect(others.filter((d) => !ALLOWED_CODES.has(d.code)).map((d) => `${d.code}: ${d.message}`)).toEqual([]);
-    // 相手のないリンク: PLC の入出力のうち、センサー・リレー・電磁弁などをつないでいない点と、非常停止の接触器を通った後の三相
+    // 相手のないリンク: PLC の入出力のうち、センサー・リレー・電磁弁などをつないでいない点
     const reported = others.map((d) => aloneName(d.message)).sort();
-    expect(reported).toEqual(['R003', 'R004', 'R005', 'R006', 'R007', 'R202', 'R203', 'R204', 'R205', 'R206', 'R207', 'R3', 'S3', 'T3'].sort());
+    expect(reported).toEqual(['R003', 'R004', 'R005', 'R006', 'R007', 'R202', 'R203', 'R204', 'R205', 'R206', 'R207'].sort());
   });
 
   it('組み合わせると、PLC の入出力（R000・R001・R002・R200・R201）とエア・電源のリンクがつながる', () => {
     const source = `${circuitTemplates.map((t) => t.source).join('\n')}\n${AIR_STUB}`;
     const counts = linkNames(source);
-    for (const name of ['R1', 'S1', 'T1', 'E', 'R2', 'S2', 'P24', 'N24', 'R000', 'R001', 'R002', 'R200', 'R201', 'SUP']) {
+    for (const name of ['R1', 'S1', 'T1', 'E', 'R2', 'S2', 'R3', 'S3', 'T3', 'R4', 'S4', 'P24', 'N24', 'R000', 'R001', 'R002', 'R200', 'R201', 'SUP']) {
       expect(counts.get(name) ?? 0, name).toBeGreaterThanOrEqual(2);
     }
   });

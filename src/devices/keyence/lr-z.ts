@@ -99,7 +99,7 @@ const svg = (p: ParamValues, variant: 'cable' | 'm8') => `${lrzBody(`LR-ZB250C${
   <text x="${W / 2}" y="9" text-anchor="middle" font-family="sans-serif" font-size="4.6" fill="#333">CMOS レーザセンサ 35〜250mm・${outName(p)}</text>`;
 
 const DESCRIPTION =
-  'KEYENCE のアンプ内蔵型 CMOS レーザセンサ LR-Z シリーズ LR-ZB250C（距離設定型、検出距離 35〜250mm、角型、M8 4ピンコネクタ）。出力形式は params の output で NPN（LR-ZB250CN）/PNP（LR-ZB250CP）を選ぶ。M8 のピン 1 茶 = +24V、3 青 = 0V、4 黒 = 制御出力（オープンコレクタ 30V 100mA）、2 白 = 外部入力（チューニング / 投光停止。NPN タイプは 0V、PNP タイプは +V と短絡で ON）。電源 DC10〜30V、消費電流 24V 時 18mA 以下。ピンと線色の対応は LR-ZB 取扱説明書の入出力回路図による。';
+  'KEYENCE のアンプ内蔵型 CMOS レーザセンサ LR-Z シリーズ LR-ZB250C（距離設定型、検出距離 35〜250mm、角型、M8 4ピンコネクタ）。出力形式はパラメータの output で NPN（LR-ZB250CN）/PNP（LR-ZB250CP）を選ぶ。M8 のピン 1 茶 = +24V、3 青 = 0V、4 黒 = 制御出力（オープンコレクタ 30V 100mA）、2 白 = 外部入力（チューニング / 投光停止。NPN タイプは 0V、PNP タイプは +V と短絡で ON）。電源 DC10〜30V、消費電流 24V 時 18mA 以下。ピンと線色の対応は LR-ZB 取扱説明書の入出力回路図による。';
 
 export function buildLrz(variant: 'cable' | 'm8'): DeviceDefinition {
   const common = {
@@ -162,7 +162,7 @@ const lrzModel = (code: string, conn: 'cable' | 'M8', p: ParamValues) =>
   `LR-${code}${conn === 'M8' ? 'C' : code === 'ZB250' ? 'A' : ''}${p.output === 'P' ? 'P' : 'N'}`;
 
 /**
- * LR-Z シリーズ（種類を params の model で選ぶ）。conn: 'cable'（ケーブル 2m、4芯 茶/青/黒/白 0.2mm²）/ 'M8'（M8 4ピン コネクタ）。
+ * LR-Z シリーズ（種類をパラメータの model で選ぶ）。conn: 'cable'（ケーブル 2m、4芯 茶/青/黒/白 0.2mm²）/ 'M8'（M8 4ピン コネクタ）。
  * 芯線・ピンの機能は既存の LR-ZB250C と同じ（茶 = +V、青 = 0V、黒 = 制御出力、白 = 外部入力）。
  */
 export function buildLrzSeries(conn: 'cable' | 'M8'): DeviceDefinition {
@@ -180,7 +180,7 @@ export function buildLrzSeries(conn: 'cable' | 'M8'): DeviceDefinition {
     labelPrefix: 'LS',
     description:
       `KEYENCE のアンプ内蔵型 CMOS レーザセンサ LR-Z シリーズ（${conn === 'M8' ? 'M8 4ピン コネクタ' : 'ケーブル 2m'}）。` +
-      `種類は params の model で選ぶ: ${LRZ_TYPES.map((m) => `LR-${m.code}（${m.kind} ${m.range}）`).join('、')}。出力形式は params の output で NPN / PNP を選ぶ。` +
+      `種類はパラメータの model で選ぶ: ${LRZ_TYPES.map((m) => `LR-${m.code}（${m.kind} ${m.range}）`).join('、')}。出力形式はパラメータの output で NPN / PNP を選ぶ。` +
       (conn === 'M8'
         ? 'M8 のピン 1 茶 = +24V、3 青 = 0V、4 黒 = 制御出力、2 白 = 外部入力。' + cableHint('M8')
         : '芯線は茶 = +24V、青 = 0V、黒 = 制御出力、白 = 外部入力。') +

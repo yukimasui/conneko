@@ -62,7 +62,7 @@ const def: DeviceDefinition = {
   maker: 'KEYENCE',
   category: 'sensor',
   description:
-    'KEYENCE の高精度接触式デジタルセンサ GT2 シリーズのアンプ GT2-71（DIN レール取付・親機、12 芯バラ線ケーブル）。センサヘッド（GT2-H12 / GT2-P12 など）は別売。出力形式は params の output で NPN（GT2-71N）/PNP（GT2-71P）を選ぶ。判定出力 HH（橙）・HI（黒）・GO（灰）・LO（白）・LL（緑）はオープンコレクタ（40V 50mA、N.O./N.C. 切換）で PLC の入力へ。制御入力 プリセット（桃）・バンク A（紫）・タイミング（桃/紫）・バンク B（黄）・リセット（赤）は無電圧入力（NPN タイプは 0V と、PNP タイプは +V と短絡で ON）。電源 DC10〜30V、消費電力 2.2W 以下（30V 時 73.3mA）。',
+    'KEYENCE の高精度接触式デジタルセンサ GT2 シリーズのアンプ GT2-71（DIN レール取付・親機、12 芯バラ線ケーブル）。センサヘッド（GT2-H12 / GT2-P12 など）は別売。出力形式はパラメータの output で NPN（GT2-71N）/PNP（GT2-71P）を選ぶ。判定出力 HH（橙）・HI（黒）・GO（灰）・LO（白）・LL（緑）はオープンコレクタ（40V 50mA、N.O./N.C. 切換）で PLC の入力へ。制御入力 プリセット（桃）・バンク A（紫）・タイミング（桃/紫）・バンク B（黄）・リセット（赤）は無電圧入力（NPN タイプは 0V と、PNP タイプは +V と短絡で ON）。電源 DC10〜30V、消費電力 2.2W 以下（30V 時 73.3mA）。',
   labelPrefix: 'DS',
   width: W,
   height: H,

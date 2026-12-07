@@ -3,7 +3,7 @@ import type { DeviceDefinition, ParamValues, TerminalDef } from '../types';
 
 /**
  * パナソニック AC サーボモーター MINAS A6 MSMF022L1（低慣性、□60mm、200W、200V、定格 3000r/min、23 ビットのアブソリュートエンコーダ、IP67）。
- * 電磁ブレーキの有無は params の brake で選ぶ。
+ * 電磁ブレーキの有無はパラメータの brake で選ぶ。
  *
  * 出典: src/devices/panasonic/minas-a6.ts のとおり（定格トルク 0.64N·m・瞬時最大 1.91N·m、定格電流 1.5A、
  *       ブレーキ DC24V（22.8〜25.2V）0.36A・静摩擦トルク 1.27N·m）。

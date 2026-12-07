@@ -3,7 +3,7 @@ import { proxBody, sensorCable } from '../keyence/sensor-parts';
 
 /**
  * KEYENCE 近接センサ EV シリーズ（DC 2線式、N.O.、シールドタイプ、ケーブル 2m）。
- * サイズは params の size で M8 / M12 / M18 / M30（EV-108M / EV-112M / EV-118M / EV-130M）を選ぶ。
+ * サイズはパラメータの size で M8 / M12 / M18 / M30（EV-108M / EV-112M / EV-118M / EV-130M）を選ぶ。
  * 線色（KEYENCE 入出力回路図より）: 茶・青の 2 線。PLC の入力端子と COM の間に直列に入れる
  * （COM が 0V のときは 茶 = +24V 側・青 = 入力、COM が +24V のときは 茶 = 入力・青 = 0V。図の 2 通りの接続例のとおり）。
  * 2線式なので OFF 時も 1mA 以下のもれ電流があり、ON 時は 3.6V 以下の残留電圧がある。
@@ -50,7 +50,7 @@ const def: DeviceDefinition = {
   maker: 'KEYENCE',
   category: 'sensor',
   description:
-    'KEYENCE の近接センサ EV シリーズ（DC 2線式、N.O.、シールドタイプ、IP67、ケーブル 2m）。サイズは params の size（M8: 検出距離 1.5mm / M12: 2.5mm / M18: 5mm / M30: 10mm）。茶・青の 2 線を PLC の入力回路に直列に入れる: PLC の COM が 0V のときは 茶を +24V、青を入力へ、COM が +24V のときは 茶を入力、青を 0V へ。電源電圧 DC12〜24V、開閉容量 5〜80mA（M8）/ 5〜200mA、もれ電流 1mA 以下、残留電圧 3.6V 以下。2 線とも 2 線式センサーの信号線（信号の種類 2wire）で、検出すると茶と青の間が導通する出力として扱う。',
+    'KEYENCE の近接センサ EV シリーズ（DC 2線式、N.O.、シールドタイプ、IP67、ケーブル 2m）。サイズはパラメータの size（M8: 検出距離 1.5mm / M12: 2.5mm / M18: 5mm / M30: 10mm）。茶・青の 2 線を PLC の入力回路に直列に入れる: PLC の COM が 0V のときは 茶を +24V、青を入力へ、COM が +24V のときは 茶を入力、青を 0V へ。電源電圧 DC12〜24V、開閉容量 5〜80mA（M8）/ 5〜200mA、もれ電流 1mA 以下、残留電圧 3.6V 以下。2 線とも 2 線式センサーの信号線（信号の種類 2wire）で、検出すると茶と青の間が導通する出力として扱う。',
   labelPrefix: 'PX',
   width: W,
   height: H,

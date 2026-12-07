@@ -48,7 +48,7 @@ const def: DeviceDefinition = {
   maker: 'KEYENCE',
   category: 'sensor',
   description:
-    'KEYENCE のデジタルファイバセンサ アンプ FS-N41（FS-N40 シリーズ、ケーブルタイプ親機、1 出力、DIN レール取付）。出力形式は params の output で NPN（FS-N41N）/PNP（FS-N41P）を選ぶ。ケーブルは 3 芯で、茶を +24V、青を 0V、黒（制御出力、オープンコレクタ 30V 100mA）を PLC の入力につなぐ。左端にファイバユニット（FU シリーズ、別売）の投光・受光ファイバを差し込む。電源 DC10〜30V、消費電流 24V 時 34mA 以下。子機（FS-N42）を最大 16 台連結でき、子機の電源は親機から供給される。',
+    'KEYENCE のデジタルファイバセンサ アンプ FS-N41（FS-N40 シリーズ、ケーブルタイプ親機、1 出力、DIN レール取付）。出力形式はパラメータの output で NPN（FS-N41N）/PNP（FS-N41P）を選ぶ。ケーブルは 3 芯で、茶を +24V、青を 0V、黒（制御出力、オープンコレクタ 30V 100mA）を PLC の入力につなぐ。左端にファイバユニット（FU シリーズ、別売）の投光・受光ファイバを差し込む。電源 DC10〜30V、消費電流 24V 時 34mA 以下。子機（FS-N42）を最大 16 台連結でき、子機の電源は親機から供給される。',
   labelPrefix: 'FS',
   width: W,
   height: H,
