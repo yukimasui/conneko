@@ -3,7 +3,7 @@
  *
  *   npm run cnk -- check <ファイル.cnk|図面.json|->      構文・名前の解決・電気的なチェックをして、指摘をコンパイラ風に表示する
  *   npm run cnk -- build <ファイル.cnk|図面.json|-> [出力先.json]  図面 JSON（conneko-diagram）にする。アプリの「開く」で読み込める
- *   npm run cnk -- print <図面.json|-> [出力先.cnk]       図面 JSON を配線言語にする（--positions で機器の位置も書く）
+ *   npm run cnk -- print <図面.json|-> [出力先.cnk]       図面 JSON を配線言語にする（--positions で機器の位置も書く。配線言語を渡すと整えて出し直す）
  *   （ファイル名の代わりに - と書くと標準入力から読む。形式は中身で決まる。build - で出力先を省くと、JSON を標準出力へ、指摘は標準エラーへ出す）
  *   npm run cnk -- devices [検索語 …] [--all]             機器カタログから機器種別を探す（画面のパレットと同じ探し方。合う順に、上位だけ。--all で全部）
  *   npm run cnk -- terminals <機器種別> [名前=値 …]        機器の端子・コネクタのピンとパラメータを表示する（`種別(名前=値, …)` とも書ける）
@@ -68,7 +68,7 @@ const [command, ...rest] = args.filter((a) => !a.startsWith('--'));
 const USAGE = `使い方: npm run cnk -- <コマンド> …
   check <ファイル|->          構文・名前・配線を検査して指摘を出す（--strict で警告も失敗扱い）
   build <入力|-> [出力.json]  図面 JSON に書き出す（入力の次が出力。例: build in.cnk out.json）
-  print <図面.json|->         図面 JSON を配線言語にする（--positions で位置も）
+  print <図面.json|->         図面 JSON を配線言語にする（--positions で位置も。配線言語を渡すと整えて出し直す）
   devices [検索語 …] [--all]  機器種別を探す（1 語ずつ探すのが確実。複数の語は「すべてに合う」で絞り込む）
   terminals <機器種別> [名前=値 …]  端子・ピン・パラメータを見る
   values                      電線の色・太さ・種類、端末処理など、書ける値の一覧
@@ -245,7 +245,8 @@ const commands: Record<string, () => void> = {
   /** 図面 JSON を配線言語にする */
   print: () => {
     const file = rest[0] ?? usage();
-    const result = load(file, 'json');
+    // 図面 JSON でも配線言語でも読む（配線言語を渡すと、整えた書き方で出し直す）
+    const result = load(file);
     if (!result.ok) {
       printDiagnostics(file, { ...result, diagnostics: result.diagnostics.filter((d) => d.phase === 'compile') });
       console.error(`${nameOf(file)}: 構文・名前の解決にエラーがあるため、配線言語にしません（${summarize(result.diagnostics)}）`);

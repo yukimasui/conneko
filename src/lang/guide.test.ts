@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { deviceDefinitions, getDeviceDefinition } from '../devices/registry';
 import { checkSource, formatDiagnostic } from './check';
@@ -55,6 +57,13 @@ describe('言語ガイド', () => {
     const n = LANGUAGE_GUIDE.trimEnd().split('\n').length;
     expect(n).toBeGreaterThanOrEqual(60);
     expect(n).toBeLessThanOrEqual(110);
+  });
+
+  it('説明書（docs/wiring-language.md）の「5 分で分かる」は、このガイドと同じ文（食い違わせない）', () => {
+    const doc = new Set(readFileSync(resolve(import.meta.dirname, '../../docs/wiring-language.md'), 'utf8').split('\n'));
+    // 見出しは説明書の中で 1 段下げているので、本文と例の行だけを比べる
+    const missing = LANGUAGE_GUIDE.split('\n').filter((l) => l.trim() && !l.startsWith('#') && !doc.has(l));
+    expect(missing).toEqual([]);
   });
 
   it('コードブロックがある', () => {

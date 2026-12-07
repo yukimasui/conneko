@@ -622,3 +622,26 @@ describe('診断の改善', () => {
     expect(m[0].severity).toBe('info');
   });
 });
+
+describe('構文の誤りは、どう書けばよいかを言う', () => {
+  const first = (line: string) => checkSource(`${HEAD}${line}\n`, options).diagnostics.find((d) => d.severity === 'error')?.message ?? '';
+
+  it('宣言でも電線でもない書き出し（device X: 種別、X 種別）には、宣言と電線の書き方を言う', () => {
+    expect(first('device PL1: generic.pilot-lamp.dc24v')).toContain('機器の宣言は「名前 = 機器種別」、電線は「端子 -- 端子」と書きます');
+    expect(first('PL1 generic.pilot-lamp.dc24v')).toContain('「PL1」で始まる文は書けません');
+    expect(first('PL1: generic.pilot-lamp.dc24v')).toContain('機器の宣言なら「名前 = 機器種別」と書きます');
+  });
+
+  it('空白のない -- は、空白を入れた書き方を見せる', () => {
+    expect(first('ELB1.2--MC1.1/L1')).toBe('-- の前後に空白を入れます（ELB1.2 -- MC1.1/L1 と書きます）');
+  });
+
+  it('-> や - でつないだときは、-- と書くことを言う', () => {
+    expect(first('ELB1.2 -> MC1.1/L1')).toContain('-> や - ではなく、前後を空白で区切った -- でつなぎます');
+    expect(first('ELB1.2 - MC1.1/L1')).toContain('-> や - ではなく、前後を空白で区切った -- でつなぎます');
+  });
+
+  it('端子 1 つだけの行は、相手がないと言う（「行末 があります」とは言わない）', () => {
+    expect(first('ELB1.2')).toBe('電線は「端子 -- 端子」と書きます（-- と相手の端子がありません）');
+  });
+});

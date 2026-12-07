@@ -166,6 +166,11 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
   };
 
   const parseChain = (labels: Text[], start: Span): ChainStmt => {
+    const head = peek();
+    // 「device X: 種別」「X 種別」のように、端子でも宣言でもない書き出しには、書き方を言う
+    if (!labels.length && head.kind === 'word' && head.dot < 0 && !head.text.includes('--') && !isWord(peek(1), '--')) {
+      fail(`「${head.text}」で始まる文は書けません。機器の宣言は「名前 = 機器種別」、電線は「端子 -- 端子」と書きます（例: MC1 = mitsubishi.s-t10.ac200v）`, head.span);
+    }
     const groups = [parseGroup()];
     for (;;) {
       // `--` の前後の改行は続きとして読む
@@ -183,6 +188,15 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
     }
     if (groups.length < 2) {
       const t = peek();
+      // 空白なしの A.1--B.1 は 1 つの語として読まれる。空白を入れた書き方を見せる
+      if (head.kind === 'word' && head.text.includes('--')) {
+        fail(`-- の前後に空白を入れます（${head.text.split('--').join(' -- ')} と書きます）`, head.span);
+      }
+      if (t.kind === 'newline' || t.kind === 'eof') {
+        fail(`電線は「端子 -- 端子」と書きます（-- と相手の端子がありません${labels.length ? '。機器の宣言なら「名前 = 機器種別」と書きます' : ''}）`, groups[0].span);
+      }
+      // A.1 -> B.1、A.1 - B.1 など、別の記号でつないだ
+      if (/^[-=~>]/.test(t.text)) fail(`電線は「端子 -- 端子」と書きます（-> や - ではなく、前後を空白で区切った -- でつなぎます）`, t.span);
       fail(`電線は「端子 -- 端子」と書きます（-- の前後は空白で区切ります。${describe(t)} があります）`, t.span);
     }
     const attrs = parseAttrs();

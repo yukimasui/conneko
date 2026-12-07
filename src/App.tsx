@@ -1547,6 +1547,7 @@ function Editor() {
 
   /**
    * 「開く」（ファイル選択・ドラッグ＆ドロップ）: 図面 JSON・配線言語を読む。
+   * ファイルは別の図面なので、いま開いている図面の配置は引き継がない（引き継ぐのは、貼り付けと「配線言語」の窓）。
    * 読めたファイルはそのまま読み込む（配線チェックの指摘は、読み込んだあと「配線チェック」に出るので、件数だけ知らせる）。
    * 構文・名前の誤りや、読み飛ばした所があるときだけ、読み込みの窓で見せる
    */
@@ -1560,7 +1561,8 @@ function Editor() {
     }
     let r: SourceResult | null = null;
     try {
-      r = readSource(text, { lookup: getDeviceDefinition, defs: deviceDefinitions, base: diagram });
+      // ファイルは別の図面として開く（いま開いている図面から配置を引き継がない。配線言語のファイルの機器は並べて置く）
+      r = readSource(text, { lookup: getDeviceDefinition, defs: deviceDefinitions });
     } catch {
       r = null;
     }
@@ -1576,7 +1578,8 @@ function Editor() {
     loadDiagram(r.diagram);
     // 図面 JSON のファイルは保存済みとみなす（配線言語は配置を含まないので、保存していない変更として扱う）
     if (origin === 'file' && r.format === 'json') markLoaded();
-    const what = r.format === 'cnk' ? '配線言語' : '図面 JSON';
+    // 配線言語のファイルは配置を含まないので、機器を並べて置いたことを知らせる
+    const what = r.format === 'cnk' ? (origin === 'file' ? '配線言語。機器は並べて置きました' : '配線言語') : '図面 JSON';
     // 配線チェックの指摘（エラー・警告）は、右の「配線チェック」に出る。ファイルを開いたときは件数だけ添える
     const found = r.issues.filter((i) => i.severity !== 'info').length;
     const note = found ? `。配線チェックの指摘 ${found} 件` : '';

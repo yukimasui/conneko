@@ -28,7 +28,7 @@ const SEVERITY_LABEL = { error: 'エラー', warning: '警告', info: '注意' }
 const FORMAT_LABEL = { json: '図面 JSON として読みました', cnk: '配線言語として読みました' } as const;
 
 /** 読み込む（例外は内部エラーとして返す） */
-function read(text: string, base: Diagram): { result: SourceResult | null; failure?: string } {
+function read(text: string, base: Diagram | undefined): { result: SourceResult | null; failure?: string } {
   if (!text.trim()) return { result: null };
   try {
     return { result: readSource(text, { lookup: getDeviceDefinition, defs: deviceDefinitions, base }) };
@@ -43,7 +43,9 @@ function read(text: string, base: Diagram): { result: SourceResult | null; failu
  */
 export function ImportDialog({ initialText, origin, fileName, diagram, onReplace, onAppend, onClose }: Props) {
   const [text, setText] = useState(initialText);
-  const [read1, setRead] = useState<{ text: string; result: SourceResult | null; failure?: string }>(() => ({ text: initialText, ...read(initialText, diagram) }));
+  // ファイルは別の図面として開くので、いまの図面から配置を引き継がない（貼り付け・AI の返答は引き継ぐ）
+  const base = origin === 'file' ? undefined : diagram;
+  const [read1, setRead] = useState<{ text: string; result: SourceResult | null; failure?: string }>(() => ({ text: initialText, ...read(initialText, base) }));
   const [copied, setCopied] = useState<'done' | 'failed' | null>(null);
   const [appendError, setAppendError] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -53,7 +55,7 @@ export function ImportDialog({ initialText, origin, fileName, diagram, onReplace
   // 入力が止まってから読み直す
   useEffect(() => {
     if (read1.text === text) return;
-    const t = window.setTimeout(() => setRead({ text, ...read(text, diagram) }), 300);
+    const t = window.setTimeout(() => setRead({ text, ...read(text, base) }), 300);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text]);
@@ -67,7 +69,7 @@ export function ImportDialog({ initialText, origin, fileName, diagram, onReplace
   }, []);
 
   /** いまの文字を読んだ結果（書き換えた直後に押されたら、その場で読み直す） */
-  const current = () => (read1.text === text ? read1 : { text, ...read(text, diagram) });
+  const current = () => (read1.text === text ? read1 : { text, ...read(text, base) });
   const fresh = read1.text === text;
   const result = read1.result;
   const diagnostics = useMemo(() => sortBySeverity(result?.diagnostics ?? []), [result]);
@@ -236,7 +238,11 @@ export function ImportDialog({ initialText, origin, fileName, diagram, onReplace
               図面を置き換える
             </button>
             <small className="muted">
-              {result?.format === 'json' ? '位置・曲がりは JSON に書いたとおり' : '同じ名前の機器の位置・電線の曲がりは引き継ぎます'}
+              {result?.format === 'json'
+                ? '位置・曲がりは JSON に書いたとおり'
+                : origin === 'file'
+                  ? '配線言語のファイルは配置を含みません。機器は並べて置きます'
+                  : '同じ名前の機器の位置・電線の曲がりは引き継ぎます'}
             </small>
           </div>
         </div>
