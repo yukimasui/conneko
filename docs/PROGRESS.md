@@ -1,9 +1,17 @@
 # 進捗
 
-最終更新: 2026-11-16（v0.6.49 候補の Tab での確定）
+最終更新: 2026-12-07（v0.7.0 使い勝手の作り直し。配線言語と図面 JSON を 1 つの検査経路に）
 
 ## 現在地
 
+- v0.7.0: 使い勝手の作り直し（ADR-007・008）。
+  - 読み込みを 1 本に: `readSource`（src/io/source.ts。JSON の位置は src/io/jsonSpans.ts）→ `normalizeDiagram`（src/model/normalize.ts）→ 配線チェック。JSON でも配線言語でも同じ `code`・同じ文
+  - 配線言語を共通の書き方に: 短いガイド `LANGUAGE_GUIDE`（src/lang/guide.ts）、配線の決まり `WIRING_RULES`（src/io/prompt.ts）、AI に渡す文面は配線言語が既定（src/io/aiPrompt.ts）、
+    コピー・貼り付けは断片（src/model/fragment.ts、src/editor/clipboard.ts）、回路テンプレート 9 種（src/templates/）
+  - 画面: クイック追加（src/editor/QuickAddPopup.tsx・paletteSearch.ts、既定の機種は src/devices/familyRules.ts の `default`）、読み込みの窓（ImportDialog.tsx・importText.ts）、
+    「AI に頼む」（AiDialog.tsx）、回路テンプレート（TemplateDialog.tsx）、図面の中を探す（FindPopup.tsx）、線番の自動付け、電線のまとめて編集、上のバーを 1 段に
+  - チェック: `interlock-missing`（src/check/states.ts の `checkInterlocks`）、`device-unwired`・`wire-no-mismatch`・`io-wire-no`、電線の呼び名（src/check/wireName.ts）、原因・直し方を添えた文
+  - コマンド（scripts/cnk.ts）: `guide`・`rules`・`values`・`devices`・`terminals`（接点の組・ピンとネジ端子の対応）・`io`・`nets`・`templates`・`template`・`prompt`、`check -`（標準入力）
 - v0.6.49: 配線言語のエディタで、候補が出ているときの Tab を候補の確定にした（`acceptCompletion` を `indentWithTab` より前に）
 - v0.6.48: 配線言語のエディタを CodeMirror 6 に（src/editor/cnkEditor.ts）。入力候補（src/lang/complete.ts の `complete`）、色分け、誤りの波線と行の印（ADR-006）
 - v0.6.47: 配線言語（試験的。src/lang/ の `compile`・`checkSource`・`printDiagram`・`inheritFromBase`、src/editor/LangDialog.tsx、scripts/cnk.ts、examples/*.cnk、docs/wiring-language.md・wiring-language-survey.md、ADR-005）
@@ -105,6 +113,24 @@
     - 一方が上下・もう一方が左右に出る電線は L 字にする（`lCorner`）。シートをまたぐ電線のリンクは交差しない順に置く
 - 設計判断は [DECISIONS.md](DECISIONS.md) の ADR-001〜004
 
+## 軽いモデルでの試験（v0.7.0）
+
+「説明書を読まなくても使えるか」を、Claude Haiku に実際に書かせて確かめた。ここに書くのは、返ってきたファイルを `npm run -s cnk -- check` に通して自分で確かめた結果。
+
+| 試験 | 渡したもの | 課題 | 結果 |
+| --- | --- | --- | --- |
+| 貼り付け 1 | アプリが出す文面だけ | 自己保持回路（直入れ始動） | 1 回目でエラー 0・警告 0（注意 2） |
+| 貼り付け 2 | 同上 | PLC の入出力（センサー・リレー出力） | 1 回目でエラー 0・警告 0（注意 4。信号線の色を書いていない） |
+| 貼り付け 3 | 同上（機器カタログつき） | 既存の図面に表示灯を足す | 1 回目で指摘なし |
+| コマンド 1 | `cnk --help` から始めるコマンドだけ | 正逆転（インタロックつき） | check 1 回で指摘なし。約 16 コマンド。インタロックは電気的に正しい |
+| コマンド 2 | 同上 | PLC でコンベヤ（入出力ユニット・変換端子台・リレー・電磁接触器） | check 2 回で指摘なし。約 26 コマンド。1 回目は警告 5（PLC の電源・FG の未接続、細い電線） |
+
+- 直す前の同じ試験: 貼り付け 2 は 1 回目に警告 4 件。コマンド 1 は「指摘なし」になったが、インタロックが効いていなかった（サーマルリレーの接点をインタロックのつもりで入れていた）。
+  これを受けて `interlock-missing` と、`terminals` の接点の一覧（何で動く接点か）を足した
+- 試験で直したもの: 出力のコモンの書き方、分岐と線番の決まり、色・太さを書くこと、入出力番号の範囲の案内、未接続の端子の ID、細い電線に必要な太さ、`devices` の 0 件のときの案内、`PLC1.-` が書けない誤り
+- 見ていないもの: 軽いモデルが画面（マウス操作）を使う試験はしていない。画面は Playwright の通し操作で確かめた。機器の多い図面（50 台以上）を書かせる試験もしていない
+- 残っている気付き: 1 つの端子に電線が 3 本以上集まる書き方（電源の +V に 6 本など）をしても指摘しない。概念図としては通すが、実際の盤では端子台で分ける
+
 ## 次にやること（ユーザーの判断待ち）
 
 1. **装着が必要なユニットの扱い**（v0.6.11 で「ゲートウェイも一緒に置いて装着する」に決めて実装）: コネクタの候補で RCON-PC などゲートウェイへの装着が必要なユニットを選ぶと、単独で置いて「装着が必要」のタグを出すだけ。
@@ -113,6 +139,8 @@
    - `hint` がまだない機器への追加（`omron.g7sa-3a1b` など）
    - インスペクタの端子表の行にマウスを乗せたら、キャンバスの端子を強調する
    - `vite.config.ts` の Vite 8 の警告 2 件の修正（下の「既知の落とし穴」）
+   - v0.7.0 の残り: クイック追加で機器と回路テンプレートの並び（いまは機器が先。「PLC」で Enter を押すと CPU が置かれる）、
+     1 つの端子に集まる電線の本数の注意（info）を足すか、図面 JSON の最上位の構造の誤りに場所（パス）を付ける
 
 ## 作業リスト
 
@@ -127,6 +155,9 @@
 
 ## ユーザーの目視確認が必要な項目
 
+- v0.7.0 の画面: クイック追加（ダブルクリック／打ち始め）で最初に出る機種が「いちばんよく使う機種」になっているか、回路テンプレート 9 種の中身と置かれる位置、
+  読み込みの窓（誤りの出方・「指摘をコピー」の文）、「AI に頼む」の手順が分かりやすいか
+- ファイルを開いたとき、配線チェックの指摘があっても窓を出さずに読み込み、件数だけ知らせる動き（構文・名前の誤りがあるときだけ窓を出す）でよいか
 - コネクタの候補: ロボシリンダー（RCP6・RCS4）のモーターコネクタから線を引いて離したときの候補の並び・説明・タグ
   （「ケーブル 2 本」「〜を変更」「装着が必要」）が分かりやすいか
 - インスペクタの「つなぐ機器を選ぶ…」から置いたときの位置（コネクタの外側 160px）

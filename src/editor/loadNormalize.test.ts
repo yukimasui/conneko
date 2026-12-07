@@ -28,4 +28,13 @@ describe('読み込みの正規化', () => {
     expect(r.diagram.devices.map((d) => d.id).sort()).toEqual(app.devices.map((d) => d.id).sort());
     expect(r.diagram.wires.length).toBe(app.wires.length);
   });
+
+  it('保存した JSON は、窓を出さずにそのまま開ける（構文・名前の指摘がなく、配置も電線も変わらない）', () => {
+    const r = readSource(JSON.stringify(toDiagramFile(sampleDiagram), null, 2), opts);
+    expect(r.diagnostics.filter((d) => d.phase === 'compile' && d.severity !== 'info')).toEqual([]);
+    const app = normalizeDiagram(sampleDiagram, getDeviceDefinition);
+    // 機器の位置・パラメータ・コメント、電線の属性・曲がり、シートが、画面で持っている図面と同じ
+    // （保存のときに座標を丸めるので、保存した形どうしで比べる。もう一度保存しても同じファイルになる）
+    expect(toDiagramFile(r.diagram)).toEqual(toDiagramFile(app));
+  });
 });
