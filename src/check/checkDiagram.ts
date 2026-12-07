@@ -35,6 +35,7 @@ import {
   type Severity,
 } from './model';
 import { checkBreakerCapacity, computeProtection, protectionSourceOf } from './protection';
+import { checkBehaviour } from './behaviour';
 import { checkLoadLogic, loadLogic } from './logic';
 import { checkMotorControl } from './motorControl';
 import { checkSafety } from './safety';
@@ -94,6 +95,8 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   // 同時に入ると短絡する組（interlock-missing）には、片側だけの b 接点の注意を重ねない
   const unlocked = issues.filter((i) => i.rule === 'interlock-missing');
   for (let i = issues.length - 1; i >= 0; i--) if (issues[i].rule === 'one-sided-nc' && unlocked.some((u) => issues[i].devices.every((d) => u.devices.includes(d)))) issues.splice(i, 1);
+  // 押しボタンなどを自動で操作して、危ない動き（非常停止を戻しただけで動く、入り切りを繰り返す、など）を探す
+  checkBehaviour(m, push, logic, safetyDriven, issues);
   checkWireColors(m, push);
   checkWireNumbers(m, push);
   checkWireNoMismatch(m, push);

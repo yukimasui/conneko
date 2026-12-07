@@ -390,6 +390,15 @@ export function isManualSwitch(m: Model, info: DeviceInfo | undefined): boolean 
   return !inputCount(m, info.device.id) || (elements.length > 0 && elements.every((e) => e.kind === 'lamp'));
 }
 
+/**
+ * 外のもの（液面・位置・温度など）を検出して接点が動く機器（リミットスイッチ、接点出力のセンサー、フロートなしスイッチなど）。
+ * その b 接点は「検出していない間は閉じている」ので、自動運転の回路では運転の接点になる
+ */
+export function isDetector(info: DeviceInfo | undefined): boolean {
+  if (!info) return false;
+  return !!info.def.detects || info.def.schematic?.actuator === 'limit' || (info.def.category === 'sensor' && info.r.links.some((l) => l.switch === 'NO' || l.switch === 'NC'));
+}
+
 /** 負荷の条件に、たどった先のリレー・接触器の条件を添えたもの */
 export type LoadLogicRow = LoadLogic & { via: { device: string; text: string }[] };
 
@@ -415,6 +424,8 @@ export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLo
   };
   // 主接点のある電磁接触器のコイルが常時励磁されるものは coil-always-on で知らせる
   const contactors = new Set(m.switchLinks.filter(isMainPole).map((s) => s.device));
+  /** 主接点に電線をつないである（主回路を開閉している）電磁接触器。補助接点だけを使う接触器は、リレーと同じ使い方 */
+  const switching = new Set(m.switchLinks.filter((s) => isMainPole(s) && (netIsWired(m, s.a) || netIsWired(m, s.b))).map((s) => s.device));
   const root = (k: string) => m.fixed.find(k);
   // サージキラーの両端のまとまり
   const absorbers = [...m.devices.values()]
@@ -480,9 +491,32 @@ export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLo
       continue;
     }
     const lacks = (t: LogicLiteral[]) => [...stops.values()].filter((st) => !t.some((x) => x.id === st.id));
-    const hold = holds.find((t) => lacks(t).length);
+    // 切り換えスイッチの位置や、検出で動く接点（フロートスイッチなど）を通る自己保持は、そのスイッチ・検出で切れる（自動運転の経路）
+    const otherStop = (t: LogicLiteral[]) => t.some((x) => x.id.startsWith('pos:') || (!!x.contact && !x.actor && !x.timed && !stops.has(x.id) && isDetector(m.devices.get(x.device))));
+    const hold = holds.find((t) => lacks(t).length && !otherStop(t));
     if (hold) {
       const st = lacks(hold).map((x) => x.device);
+      // 停止ボタンの b 接点と並列に、ほかのリレー・電磁接触器の a 接点が入っている（その機器が入っている間は止めさせない: 逆順停止）
+      const missing = lacks(hold);
+      const bridge =
+        missing.length === 1
+          ? hold.find(
+              (q) =>
+                q.contact === 'a' &&
+                q.device !== id &&
+                !q.timed &&
+                !manual(q.device) &&
+                l.terms.some((u) => u.length === hold.length && u.some((y) => y.id === missing[0].id) && !u.some((y) => y.id === q.id) && u.every((y) => y.id === missing[0].id || hold.some((h) => h.id === y.id))),
+            )
+          : undefined;
+      if (bridge) {
+        issue(
+          'info',
+          `${bridge.device} が入っている間は、${st[0]} を押しても切れません（${bridge.text} が、${st[0]} の b 接点と並列に入っています）。${bridge.device} を先に止めてから ${id} を止める順序（逆順停止）にする意図なら、このままでかまいません。そうでなければ、${bridge.device} の a 接点を ${st[0]} と並列にせず、直列に入れるか外します`,
+          [...st, bridge.device],
+        );
+        continue;
+      }
       // その b 接点だけで（何も操作しなくても）励磁される経路があるなら、運転ボタンを b 接点につないだのかもしれない
       const idle = l.terms.find((t) => t.every((x) => x.contact === 'b') && lacks(hold).some((x) => t.some((y) => y.id === x.id)));
       if (idle) {
@@ -568,11 +602,14 @@ export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLo
           .find((x) => !!x && x.contact === 'a' && plain(x) && x.device !== id && selfHeld(x.device) && !dependsOn(x.device, id) && !coilRows.get(x.device)!.terms.flat().some((y) => y.device === starts[0].device));
         if (!q) continue;
         const pb = starts[0].device;
-        const power = contactors.has(id) && contactors.has(q.device);
+        // 相手が主回路を開閉している電磁接触器（隣の電動機の接触器）のときだけ警告。補助接点だけを使う接触器・リレーは、運転指令に使うことがある
+        const power = contactors.has(id) && switching.has(q.device);
+        // 主回路の電磁接触器を、リレー（運転指令）の a 接点と押しボタン（寸動）の並列で動かすのは、よくある形
+        if (!power && switching.has(id)) continue;
         push({
           severity: power ? 'warning' : 'info',
           rule: 'hold-other-device',
-          message: `${id}: 運転ボタン ${pb} と並列に入っているのは ${q.device} の a 接点で、${id} 自身の a 接点ではありません。${id} は自己保持せず（${pb} を離すと切れます）、${q.device} が入っている間は、${pb} を押さなくても入ります。${id} の自己保持なら、${id} の補助 a 接点を ${pb} と並列につなぎます${power ? '' : `（${q.device} が入っている間だけ動かす意図なら、このままでかまいません）`}`,
+          message: `${id}: 押しボタン ${pb} と並列に入っているのは ${q.device} の a 接点で、${id} 自身の a 接点ではありません。${id} は自己保持せず（${pb} を離すと切れます）、${q.device} が入っている間は、${pb} を押さなくても入ります。${id} の自己保持なら、${id} の補助 a 接点を ${pb} と並列につなぎます${power ? '' : `（${q.device} を運転指令にして ${pb} を寸動に使う、${q.device} が入っている間だけ動かす、などの意図なら、このままでかまいません）`}`,
           devices: [id, q.device, pb],
           wires: [],
           key: `hold-other-device:${id}`,

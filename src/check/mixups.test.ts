@@ -69,7 +69,7 @@ describe('自己保持に、別の電磁接触器の a 接点を使った（hold
   it('M1 の運転ボタンと並列に MC2 の a 接点を入れると警告する（MC1 は自己保持せず、MC2 が入ると一緒に入る）', () => {
     const issues = issuesOf(twoMotors(`${circuit1('MC2.13 MC2.14')}\n${circuit2()}`), 'hold-other-device');
     expect(issues.map((i) => i.severity)).toEqual(['warning']);
-    expect(issues[0].message).toContain('MC1: 運転ボタン PB2 と並列に入っているのは MC2 の a 接点');
+    expect(issues[0].message).toContain('MC1: 押しボタン PB2 と並列に入っているのは MC2 の a 接点');
     expect(issues[0].message).toContain('MC1 の補助 a 接点を PB2 と並列につなぎます');
   });
 

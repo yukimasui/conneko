@@ -25,7 +25,7 @@ import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadLogic, loadName, logicReport } from '../src/check/logic';
 import { SETTING_RANGE } from '../src/check/protection';
-import { createSimulator, operate, startSession, type SimAction, type SimControl, type SimSnapshot } from '../src/check/simulate';
+import { createSimulator, operate, safetyHints, startSession, type SimAction, type SimControl, type SimSession } from '../src/check/simulate';
 import { coilSurgeSuppressed, hasInductiveCoil } from '../src/devices/surge';
 import { buildModel, key, UnionFind, type Model } from '../src/check/model';
 import { CABLE_SPECS } from '../src/data/cables';
@@ -766,13 +766,19 @@ const commands: Record<string, () => void> = {
       );
     };
     let shownInputs = '';
-    const now = (snap: SimSnapshot) => {
+    let shownHints = '';
+    const now = (session: SimSession) => {
+      const snap = session.snap;
       const on = snap.loads.filter((l) => l.on);
       console.log(`   いま電圧がかかっているもの: ${on.length ? on.map((l) => `${l.name}${l.note ? `（${l.note}）` : ''}`).join('、') : 'なし'}`);
       // PLC の入力は、変わったときだけ出す
       const ins = snap.inputs.filter((x) => x.on).map((x) => x.name).join('、');
       if (ins !== shownInputs) console.log(`   PLC の入力で ON のもの: ${ins || 'なし'}`);
       shownInputs = ins;
+      // 入っていない安全機器と、そのリセット（変わったときだけ出す）
+      const hints = safetyHints(sim, session).map((h) => h.text).join('。');
+      if (hints && hints !== shownHints) console.log(`   ${hints}`);
+      shownHints = hints;
       if (!snap.stable) console.log(`   ※ 落ち着きません: ${snap.flutter.join('・')} が入り切りを繰り返します（ばたつき。自分の b 接点が自分のコイルの回路に入っていないかなどを確かめます）`);
     };
     let session = startSession(sim);
@@ -790,13 +796,18 @@ const commands: Record<string, () => void> = {
         console.log(`  ${KIND[c.kind]}: ${how}${c.note ? `   … ${c.note}` : ''}`);
       }
       console.log('はじめ（何も操作していない）:');
-      now(session.snap);
+      now(session);
       const first = sim.controls.find((c) => c.kind === 'momentary' && /運転|起動|始動|正転|スタート|START|RUN|ON/i.test(c.note)) ?? sim.controls.find((c) => c.kind === 'momentary') ?? sim.controls.find((c) => c.kind === 'output') ?? sim.controls[0];
-      console.log(`例: npm run cnk -- sim ${shown(file)} ${first.kind === 'momentary' ? first.label : first.kind === 'selector' ? `${first.label}=${first.positions![0]}` : first.kind === 'timer' ? first.label : `+${first.kind === 'trip' ? first.device : first.label}`}`);
+      // 例: リセットが要るならリセット → 運転 → 非常停止（なければサーマル）を動作させて戻す
+      const token = (c: SimControl) => (c.kind === 'momentary' || c.kind === 'timer' ? c.label : c.kind === 'selector' ? `${c.label}=${c.positions![0]}` : `+${c.kind === 'trip' ? c.device : c.label}`);
+      const resets = safetyHints(sim, session).flatMap((h) => h.resets.slice(0, 1));
+      const stop = sim.controls.find((c) => c.guard && c.kind === 'toggle') ?? sim.controls.find((c) => c.kind === 'trip');
+      const example = [...new Set([...resets.map(token), ...(resets.includes(first) ? [] : [token(first)]), ...(stop && stop !== first ? [token(stop), token(stop).replace(/^\+/, '-')] : [])])];
+      console.log(`例: npm run cnk -- sim ${shown(file)} ${example.join(' ')}${example.length > 1 ? '   （左から順に操作します）' : ''}`);
       return;
     }
     console.log('はじめ（何も操作していない）:');
-    now(session.snap);
+    now(session);
     ops.forEach((op, i) => {
       const n = `${i + 1}.`;
       const eq = /^([^=]+)=(.+)$/.exec(op);
@@ -815,7 +826,7 @@ const commands: Record<string, () => void> = {
       const r = operate(sim, session, c, action);
       session = r.session;
       console.log(`${n} ${r.text}`);
-      now(session.snap);
+      now(session);
     });
     console.log(
       '読み方: 操作のたびに、接点の開閉から、電圧がかかる負荷（コイル・表示灯・電磁弁・モーター）を求め直しています（自己保持・インタロックを含む）。\n' +

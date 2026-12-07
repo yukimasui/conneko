@@ -197,14 +197,17 @@ describe('組み合わせて配線チェックにかける', () => {
     });
   }
 
-  it('すべてのテンプレートを 1 つにつなげる: エラー 0 件、警告は使わなかった入出力点のリンクだけ（電動機は 2 台とも非常停止で切れる）', () => {
+  it('すべてのテンプレートを 1 つにつなげる: エラー 0 件、警告は「非常停止の状態を PLC の入力へ」の 1 件だけ（電動機は 2 台とも非常停止で切れる）', () => {
     const source = `${circuitTemplates.map((t) => t.source).join('\n')}\n${AIR_STUB}`;
     const { errors, others } = diagnose(source);
     expect(errors.map((d) => `${d.code}: ${d.message}`)).toEqual([]);
-    // 非常停止と PLC の両方を入れると、非常停止の状態を PLC の入力へつなぐよう注意が出る（どの入力に入れるかは、使う人が決める。テンプレートの説明にも書いてある）
+    // 非常停止と PLC の両方を入れると、非常停止の状態を PLC の入力へつなぐよう警告が出る（どの入力に入れるかは、使う人が決める。テンプレートの説明にも書いてある）。
+    // PLC の出力で動かす電磁弁の電源（P24）は非常停止で切れないので、PLC が出力を入れたままにすると、止めている間も電圧がかかる
     expect(others.filter((d) => !ALLOWED_CODES.has(d.code)).map((d) => d.code)).toEqual(['estop-not-to-plc']);
+    const warnings = others.filter((d) => d.severity === 'warning');
+    expect(warnings.map((d) => d.code)).toEqual(['estop-not-to-plc']);
+    expect(warnings[0].message).toContain('非常停止 EMG1 を動作させている間も、PLC の出力が ON のままなら SOL1 に電圧がかかったままです');
     // 相手のないリンク: PLC の入出力のうち、センサー・リレー・電磁弁などをつないでいない点。予備なので警告にはならず、注意 1 件にまとまる
-    expect(others.filter((d) => d.severity === 'warning').map((d) => d.message)).toEqual([]);
     expect(others).toHaveLength(2);
     expect(others.find((d) => d.code === 'link-alone')!.message).toBe(
       '相手のないリンク 11 個: R003〜R007、R202〜R207（電源の取り出し口や、予備の入出力なら、このままでかまいません。つなぐときは、相手の端子にも同じ名前のリンクを付けます）',

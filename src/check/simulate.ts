@@ -41,6 +41,8 @@ export interface SimControl {
   offText: string;
   /** 動作させている間の、短い状態の名前（例: 押している、ON、トリップ） */
   onLabel: string;
+  /** 戻しただけで機械が動き出してはいけないもの（非常停止・安全センサー・サーマルリレーのトリップ） */
+  guard?: boolean;
 }
 
 /** 人が決める操作の状態 */
@@ -88,10 +90,16 @@ export interface SimSnapshot {
   /** 落ち着いたか（false: 入り切りを繰り返す。flutter に、繰り返しているコイル） */
   stable: boolean;
   flutter: string[];
+  /** 電源が来ていない PLC（電源の端子のあるユニット）。電源が切れた PLC は、出力も切れる */
+  plcOff: string[];
 }
 
 export interface Simulator {
   controls: SimControl[];
+  /** 安全機器（セーフティリレーユニットなど。入っているかは SimState.safety） */
+  safety: string[];
+  /** 電源の端子のある PLC のユニット（電源が来ていないものは SimSnapshot.plcOff） */
+  plcs: string[];
   /** 何も操作していない最初の状態 */
   start(input?: SimInput): SimSnapshot;
   /** 操作を変えたあと、落ち着くまで進める */
@@ -100,16 +108,16 @@ export interface Simulator {
   elapse(timer: string, input: SimInput, prev: SimState): SimSnapshot;
 }
 
-type Words = Pick<SimControl, 'onText' | 'offText' | 'onLabel'>;
+type Words = Pick<SimControl, 'onText' | 'offText' | 'onLabel' | 'guard'>;
 const WORDS = {
   momentary: { onText: 'を押したままにする', offText: 'を離す', onLabel: '押したまま' },
-  emergency: { onText: 'を押す', offText: 'を戻す（解除する）', onLabel: '押している' },
+  emergency: { onText: 'を押す', offText: 'を戻す（解除する）', onLabel: '押している', guard: true },
   selector: { onText: 'を切り換える', offText: 'を戻す', onLabel: '切り換え中' },
   limit: { onText: 'が動作する', offText: 'が戻る', onLabel: '動作中' },
   sensor: { onText: 'が検出する', offText: 'が検出をやめる', onLabel: '検出中' },
-  ossd: { onText: 'を遮る', offText: 'を遮るのをやめる', onLabel: '遮っている' },
+  ossd: { onText: 'を遮る', offText: 'を遮るのをやめる', onLabel: '遮っている', guard: true },
   output: { onText: 'を ON にする', offText: 'を OFF にする', onLabel: 'ON' },
-  trip: { onText: 'がトリップする', offText: 'をリセットする', onLabel: 'トリップ' },
+  trip: { onText: 'がトリップする', offText: 'をリセットする', onLabel: 'トリップ', guard: true },
   other: { onText: 'を動作させる', offText: 'を戻す', onLabel: '動作中' },
   none: { onText: '', offText: '', onLabel: '' },
 } satisfies Record<string, Words>;
@@ -179,6 +187,7 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
     const manual = isManualSwitch(m, info);
     const category = info.def.category;
     if (category === 'safety' && !manual) safetyUnits.add(unit);
+    else if (info.def.detects) controls.set(unit, { id: unit, label: s.device, device: s.device, note: note(s.device), kind: 'toggle', ...WORDS.sensor, onText: `が検出する（${info.def.detects}）` });
     else if (category !== 'sensor' && !manual && inputsOf(s.device).length >= 2) coilUnits.set(unit, inputsOf(s.device));
     else {
       const actuator = info.def.schematic?.actuator;
@@ -211,6 +220,8 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
     .filter((k) => netIsWired(m, k));
 
   const rows = logic.filter((l) => l.actuator);
+  /** 電源の端子のある PLC のユニット */
+  const plcPowered = [...m.devices.values()].filter((d) => d.def.category === 'plc' && inputsOf(d.device.id).length >= 2).map((d) => d.device.id);
 
   /** いまの操作と状態で、接点が閉じているか */
   const closed = (s: SwitchLink, input: SimInput, st: SimState): boolean => {
@@ -279,11 +290,14 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
       inputs: points.map((k) => ({ name: terminalName(m, k).split(/[\s(（]/)[0], device: k.split(':')[0], on: lit(live, k) })),
       stable,
       flutter: stable ? [] : [...new Set(recent.slice(-8))],
+      plcOff: plcPowered.filter((id) => inputsOf(id).filter((k) => lit(live, k)).length < 2),
     };
   };
 
   return {
     controls: controlList,
+    safety: [...safetyUnits].sort(natural),
+    plcs: plcPowered,
     start: (input = { on: new Set() }) => settle(input, emptyState()),
     step: settle,
     elapse: (timer, input, prev) => {
@@ -359,5 +373,36 @@ export function operate(sim: Simulator, session: SimSession, c: SimControl, acti
   if (to) on.add(c.id);
   else on.delete(c.id);
   const snap = sim.step(input(), before.state);
-  return { session: { on, positions, snap }, text: `${c.label} ${to ? c.onText : c.offText} → ${changeText(before, snap)}` };
+  let change = changeText(before, snap);
+  // 非常停止・安全センサー・サーマルリレーを戻したとき: 戻しただけで機械が動き出さないかを言う
+  if (!to && c.guard) {
+    const how = c.kind === 'trip' ? 'リセットした' : '戻した';
+    const was = new Set(before.loads.filter((l) => l.on).map((l) => l.name));
+    const started = snap.loads.filter((l) => l.on && !was.has(l.name) && l.load !== 'lamp' && l.load !== 'buzzer').map((l) => l.name);
+    const outputs = sim.controls.filter((x) => x.kind === 'output' && on.has(x.id) && x.onLabel === 'ON').map((x) => x.label);
+    if (started.length)
+      change += outputs.length
+        ? `（${how}だけで動き出します: ${started.join('・')}。PLC の出力 ${outputs.join('・')} を ON にしたままのときです。PLC のプログラムで、止めている間は出力を切ります）`
+        : `（${how}だけで動き出します: ${started.join('・')}。運転の操作をやり直すまで動かない回路にします）`;
+    else if (change === '変わらない') change = `変わらない（${how}だけでは動き出しません）`;
+  }
+  return { session: { on, positions, snap }, text: `${c.label} ${to ? c.onText : c.offText} → ${change}` };
+}
+
+/**
+ * 入っていない安全機器（セーフティリレーユニットなど）と、押せば入る押しボタン（リセット）。
+ * 最初の状態で何も動かないときに、最初の一手が分かるようにする
+ */
+export function safetyHints(sim: Simulator, session: SimSession): { device: string; resets: SimControl[]; text: string }[] {
+  const out: { device: string; resets: SimControl[]; text: string }[] = [];
+  for (const id of sim.safety) {
+    if (session.snap.state.safety.has(id)) continue;
+    const resets = sim.controls.filter((c) => {
+      if (c.kind !== 'momentary' || session.on.has(c.id)) return false;
+      return sim.step({ on: new Set([...session.on, c.id]), positions: session.positions }, session.snap.state).state.safety.has(id);
+    });
+    const names = resets.map((c) => (c.note ? `${c.label}（${c.note}）` : c.label)).join('・');
+    if (resets.length) out.push({ device: id, resets, text: `${id} は入っていません。${names}${names.endsWith('）') ? '' : ' '}を押すと入ります` });
+  }
+  return out;
 }

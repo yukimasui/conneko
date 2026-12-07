@@ -719,6 +719,12 @@ export interface DeviceDefinition {
    * 省略した機器でも、説明（description）に「サージ電圧保護回路付き」「サージキラー付き」「サージ吸収ダイオード付き」と書いてあれば内蔵とみなす（src/devices/surge.ts）
    */
   coilSurgeSuppressed?: boolean;
+  /**
+   * 電源をもらって、外のもの（液面・温度・圧力など）を検出し、その結果で接点を開閉する機器が、検出するもの（例: '液面が上限に達する'）。
+   * 書いた機器の接点は、コイルで動くリレーの接点ではなく、検出で動く接点として扱う
+   * （「電源を入れると同時に励磁される」と言わない。動かして確かめるときは、検出する・しないを人が切り換える）
+   */
+  detects?: string;
   /** 展開図の記号に切り出すときの補足（自動の切り出しで決めきれない機器だけに書く。src/schematic/elements.ts） */
   schematic?: SchematicHint;
   /**

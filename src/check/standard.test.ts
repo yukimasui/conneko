@@ -1,0 +1,215 @@
+import { describe, expect, it } from 'vitest';
+import { deviceDefinitions, getDeviceDefinition } from '../devices/registry';
+import { readSource } from '../io/source';
+import { buildModel } from './model';
+import { createSimulator, operate, startSession } from './simulate';
+
+/**
+ * 標準回路（メーカーの標準接続・教科書どおりの形）に、警告を出し過ぎないこと。
+ * 4 回目の設計の見直しで、正しい回路に警告が出たものを写した。
+ */
+const options = { lookup: getDeviceDefinition, defs: deviceDefinitions };
+const read = (source: string) => {
+  const r = readSource(source, options);
+  expect(r.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message)).toEqual([]);
+  return r;
+};
+const found = (source: string, rules: string[]) =>
+  read(source)
+    .issues.filter((i) => rules.includes(i.rule))
+    .map((i) => `${i.severity} ${i.rule} ${i.devices[0]}`);
+const run = (source: string, ops: string[]) => {
+  const r = read(source);
+  const sim = createSimulator(buildModel(r.diagram!, getDeviceDefinition, () => {}));
+  let session = startSession(sim);
+  const texts: string[] = [];
+  for (const op of ops) {
+    const sign = op[0] === '+' || op[0] === '-' ? op[0] : '';
+    const eq = /^([^=]+)=(.+)$/.exec(op);
+    const name = eq ? eq[1] : op.slice(sign.length);
+    const c = sim.controls.find((x) => x.label === name || x.device === name)!;
+    const res = operate(sim, session, c, eq ? { position: eq[2] } : sign === '+' ? 'on' : sign === '-' ? 'off' : 'tap');
+    session = res.session;
+    texts.push(res.text);
+  }
+  return { texts, on: session.snap.loads.filter((l) => l.on).map((l) => l.name), sim };
+};
+
+/** 受電・主幹・操作回路のサーキットプロテクタと、モーター 1 台の主回路 */
+const BASE = `PS1  = generic.power-source.3p200v "受電"
+ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20) "主幹"
+CP1  = mitsubishi.cp30-ba.2p(ratedCurrent=3) "操作回路"
+MCCB1 = mitsubishi.nf32-sv.3p(ratedCurrent=10) "M1 分岐"
+MC1  = mitsubishi.s-t21.ac200v "M1"
+THR1 = mitsubishi.th-t25(heater=3.6)
+M1   = generic.motor.3p(ratedCurrent=3.6) "ポンプ"
+wire KIV 3.5sq black {
+  [R, S, T]:    PS1.[R, S, T] -- ELB1.[1, 3, 5]
+  [R1, S1]:     ELB1.[2, 4] -- CP1.[1, 3]
+  [R1, S1, T1]: ELB1.[2, 4, 6] -- MCCB1.[1, 3, 5]
+}
+wire KIV 2sq black {
+  [R5, S5, T5]: MCCB1.[2, 4, 6] -- MC1.[1/L1, 3/L2, 5/L3]
+  [U1, V1, W1]: MC1.[2/T1, 4/T2, 6/T3] -- THR1.[1/L1, 3/L2, 5/L3]
+  [U, V, W]:    THR1.[2/T1, 4/T2, 6/T3] -- M1.[U, V, W]
+}
+E: PS1.PE -- M1.E green 2sq
+`;
+/** 2 台目のモーターの主回路 */
+const MOTOR2 = `MCCB2 = mitsubishi.nf32-sv.3p(ratedCurrent=10) "M2 分岐"
+MC2  = mitsubishi.s-t21.ac200v "M2"
+THR2 = mitsubishi.th-t25(heater=3.6)
+M2   = generic.motor.3p(ratedCurrent=3.6) "コンベア 2"
+wire KIV 3.5sq black {
+  [R1, S1, T1]: MCCB1.[1, 3, 5] -- MCCB2.[1, 3, 5]
+}
+wire KIV 2sq black {
+  [R6, S6, T6]: MCCB2.[2, 4, 6] -- MC2.[1/L1, 3/L2, 5/L3]
+  [U3, V3, W3]: MC2.[2/T1, 4/T2, 6/T3] -- THR2.[1/L1, 3/L2, 5/L3]
+  [U2, V2, W2]: THR2.[2/T1, 4/T2, 6/T3] -- M2.[U, V, W]
+}
+E: M1.E -- M2.E green 2sq
+`;
+
+describe('標準回路に警告を出し過ぎない', () => {
+  it('フロートなしスイッチ 61F-G の自動給水（Tc-Tb → サーマル → コイル）は、常時励磁の警告にしない。動かすと、液面の検出で入り切りする', () => {
+    const source = `${BASE}LV1 = omron.61f-g "給水制御"
+LE1 = omron.ps-3s "受水槽"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- LV1.S0
+  S2: CP1.4 -- LV1.S2
+  R2: LV1.S0 -- LV1.Tc
+  20: LV1.Tb -- THR1.95
+  21: THR1.96 -- MC1.A1
+  S2: LV1.S2 -- MC1.A2
+}
+wire KIV 1.25sq white {
+  E1: LV1.E1 -- LE1.E1
+  E2: LV1.E2 -- LE1.E2
+}
+E: LV1.E3 -- LE1.E3 green 2sq
+E: LE1.E3 -- PS1.PE green 2sq
+`;
+    expect(found(source, ['coil-always-on', 'stop-bypassed'])).toEqual([]);
+    const { texts, on, sim } = run(source, ['+LV1', '-LV1']);
+    expect(sim.controls.map((c) => `${c.label} ${c.kind}`)).toContain('LV1 toggle');
+    expect(texts[0]).toBe('LV1 が検出する（液面が上限（E1）に達する） → 切れる: MC1・M1');
+    expect(texts[1]).toContain('入る: MC1・M1');
+    expect(on.sort()).toEqual(['M1', 'MC1']);
+  });
+
+  it('フロートスイッチの b 接点だけで入り切りするポンプ（自動運転）も、常時励磁の警告にしない', () => {
+    const source = `${BASE}LS1 = generic.float-switch(contact=b) "上限（満水）"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- LS1.BK
+  20: LS1.WH -- THR1.95
+  21: THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2
+}
+`;
+    expect(found(source, ['coil-always-on'])).toEqual([]);
+  });
+
+  it('運転の接点がない（サーマルリレーの b 接点だけ）コイルは、これまでどおり常時励磁の警告', () => {
+    const source = `${BASE}wire KIV 1.25sq red {
+  R2: CP1.2 -- THR1.95
+  21: THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2
+}
+`;
+    expect(found(source, ['coil-always-on'])).toEqual(['warning coil-always-on MC1']);
+  });
+
+  it('手動／自動の切り換え（自動はフロートスイッチで自己保持）: 自動の経路が停止ボタンを通らなくても、警告にしない', () => {
+    const source = `${BASE}PB1 = fuji.ar22f0r-11(color=R) "停止"
+PB2 = fuji.ar22f0r-11(color=G) "運転"
+COS1 = omron.a22ns-3bm-g101 "手動／切／自動"
+LSH = generic.float-switch(contact=b) "上限（満水）"
+LSL = generic.float-switch(contact=b) "下限"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- THR1.95
+  1:  THR1.96 -- COS1.P1-3
+  1:  COS1.P1-3 -- COS1.P3-3
+  2:  COS1.P1-4 -- PB1.1
+  3:  PB1.2 -- PB2.3 -- MC1.13
+  4:  PB2.4 -- MC1.14 -- MC1.A1
+  5:  COS1.P3-4 -- LSH.BK
+  6:  LSH.WH -- LSL.BK -- MC1.43
+  4:  LSL.WH -- MC1.44 -- MC1.14
+  S2: CP1.4 -- MC1.A2
+}
+`;
+    expect(found(source, ['stop-bypassed', 'coil-always-on'])).toEqual([]);
+  });
+
+  it('逆順停止（M2 が入っている間は M1 を止めさせない。停止ボタンと並列に MC2 の a 接点）は、警告でなく注意', () => {
+    const source = `${BASE}${MOTOR2}PB1 = fuji.ar22f0r-11(color=R) "M1 停止"
+PB2 = fuji.ar22f0r-11(color=G) "M1 運転"
+PB3 = fuji.ar22f0r-11(color=R) "M2 停止"
+PB4 = fuji.ar22f0r-11(color=G) "M2 運転"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- THR1.95
+  1:  THR1.96 -- PB1.1
+  1:  PB1.1 -- MC2.43
+  2:  PB1.2 -- MC2.44
+  2:  PB1.2 -- PB2.3
+  2:  PB2.3 -- MC1.13
+  3:  PB2.4 -- MC1.14
+  3:  MC1.14 -- MC1.A1
+  R2: THR1.95 -- THR2.95
+  11: THR2.96 -- MC1.43
+  12: MC1.44 -- PB3.1
+  13: PB3.2 -- PB4.3 -- MC2.13
+  14: PB4.4 -- MC2.14 -- MC2.A1
+  S2: CP1.4 -- MC1.A2 -- MC2.A2
+}
+`;
+    const issues = read(source).issues.filter((i) => i.rule === 'stop-bypassed');
+    expect(issues.map((i) => `${i.severity} ${i.devices.join(',')}`)).toEqual(['info MC1,PB1,MC2']);
+    expect(issues[0].message).toContain('MC2 が入っている間は、PB1 を押しても切れません');
+    expect(issues[0].message).toContain('逆順停止');
+    // 動かすと、そのとおりになる
+    const { texts } = run(source, ['PB2', 'PB4', 'PB1', 'PB3', 'PB1']);
+    expect(texts[2]).toBe('PB1 を押して離す → 押している間 変わらない、離したあと そのまま');
+    expect(texts[4]).toContain('切れる: MC1・M1');
+  });
+
+  it('自己保持の経路が停止ボタンを通らない誤り（a 接点を停止ボタンの手前から取った）は、これまでどおり警告', () => {
+    const source = `${BASE}PB1 = fuji.ar22f0r-11(color=R) "停止"
+PB2 = fuji.ar22f0r-11(color=G) "運転"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- PB1.1
+  R2: PB1.1 -- MC1.13
+  1:  PB1.2 -- PB2.3
+  2:  PB2.4 -- MC1.14 -- THR1.95
+  3:  THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2
+}
+`;
+    expect(found(source, ['stop-bypassed'])).toEqual(['warning stop-bypassed MC1']);
+  });
+
+  it('運転指令のリレーの a 接点と寸動ボタンの並列で電磁接触器を動かす回路に、自己保持の取り違えを言わない', () => {
+    const control = (relay: string) => `${BASE}PB1 = fuji.ar22f0r-11(color=R) "停止"
+PB2 = fuji.ar22f0r-11(color=G) "運転"
+PB3 = fuji.ar22f0r-11(color=W) "寸動"
+CR1 = ${relay} "運転指令"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- PB1.1
+  1:  PB1.2 -- PB2.3 -- CR1.13
+  2:  PB2.4 -- CR1.14 -- CR1.A1
+  R2: PB1.1 -- CR1.23
+  R2: CR1.23 -- PB3.3
+  3:  CR1.24 -- THR1.95
+  3:  THR1.95 -- PB3.4
+  4:  THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2 -- CR1.A2
+}
+`;
+    expect(found(control('mitsubishi.sr-t5.4a1b.ac200v'), ['hold-other-device'])).toEqual([]);
+    const { texts, on } = run(control('mitsubishi.sr-t5.4a1b.ac200v'), ['PB3', 'PB2', 'PB1']);
+    expect(texts[0]).toBe('PB3 を押して離す → 押している間 入る: MC1・M1、離したあと 切れる: MC1・M1');
+    expect(texts[1]).toBe('PB2 を押して離す → 押している間 入る: MC1・M1・CR1、離したあと そのまま');
+    expect(on).toEqual([]);
+  });
+});

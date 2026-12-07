@@ -70,7 +70,7 @@ describe('動かして確かめる（シミュレーション）', () => {
     const { texts, on } = run(starter(selfHold), ['PB2', '+THR1', 'PB2', '-THR1']);
     expect(texts[1]).toBe('THR1 がトリップする → 切れる: MC1・M1');
     expect(texts[2]).toBe('PB2 を押して離す → 押している間 変わらない、離したあと そのまま');
-    expect(texts[3]).toBe('THR1 をリセットする → 変わらない');
+    expect(texts[3]).toBe('THR1 をリセットする → 変わらない（リセットしただけでは動き出しません）');
     expect(on).toEqual([]);
   });
 
@@ -130,7 +130,7 @@ describe('動かして確かめる（シミュレーション）', () => {
     expect(texts[0]).toBe('PB6 を押して離す → 押している間 入る: MC4・MC5、離したあと そのまま');
     expect(texts[1]).toContain('入る: MC1・M1');
     expect(texts[2]).toContain('EMG1 を押す → 切れる: MC4・MC5・MC1・M1');
-    expect(texts[3]).toBe('EMG1 を戻す（解除する） → 変わらない');
+    expect(texts[3]).toBe('EMG1 を戻す（解除する） → 変わらない（戻しただけでは動き出しません）');
     // リセットしていないので、運転を押しても動かない
     expect(on).not.toContain('M1');
     expect(on).not.toContain('MC4');
