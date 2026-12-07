@@ -237,7 +237,10 @@ const commands: Record<string, () => void> = {
     // エラーがなくなったら、動きの読み返しを勧める（チェックは「意図した動きかどうか」までは見ないため）
     if (result.ok && file !== STDIN && !result.diagnostics.some((d) => d.severity === 'error')) {
       const loads = loadLogic(buildModel(result.diagram, lookup, () => {})).filter((l) => l.actuator && l.kind !== 'always');
-      if (loads.length) console.log(`動き（どの接点・出力が閉じたときに、コイル・表示灯・電磁弁・モーターに電圧がかかるか）は、npm run cnk -- logic ${file} で読み返せます。押しボタンなどを操作して動きを確かめるには、npm run cnk -- sim ${file}`);
+      if (loads.length)
+        console.log(
+          `配線チェックは、動きが意図どおりか（自己保持・順序・切り換えの位置ごとの動き）までは判定しません。押しボタン・切り換えスイッチなどを操作して動きを確かめるには npm run cnk -- sim ${file}、どの接点・出力が閉じたときに電圧がかかるかを式で読み返すには npm run cnk -- logic ${file}`,
+        );
     }
     process.exit(exitCode(result));
   },
@@ -528,6 +531,15 @@ const commands: Record<string, () => void> = {
         console.log(`    ${`${l.from} – ${l.to}`.padEnd(14)} ${kind}${by ? `  ${by}` : ''}`);
       }
       if (contacts.length > 40) console.log(`    … ほか ${contacts.length - 40} 組`);
+      // 切り換えスイッチ: 位置の並びと、はじめの位置（sim で選ぶときの書き方も）
+      const all = def.schematic?.positions;
+      if (all?.length && contacts.some((l) => l.positions)) {
+        const open = all.filter((p) => !contacts.some((l) => l.positions?.includes(p)));
+        const home = def.schematic?.home ?? all[0];
+        console.log(
+          `  位置（切り換わる順）: ${all.join(' → ')}（はじめは ${home}${open.length ? `。位置 ${open.join('・')} では、どの接点も閉じません（「切」に使えます）` : ''}）。動かして確かめるとき（sim）は「機器名=位置」と書きます（例: COS1=${all.find((p) => p !== home) ?? home}）`,
+        );
+      }
     }
     // 中で常時つながっている端子の組（遮断器・サーキットプロテクタの極の一次側と二次側、端子台の両側など）
     {
@@ -831,7 +843,10 @@ const commands: Record<string, () => void> = {
       const name = eq ? eq[1] : op.slice(sign.length);
       const c = find(name);
       if (!c) {
-        console.error(`${n} ${op}: 操作できるもの "${name}" が見つかりません（npm run cnk -- sim ${shown(file)} で一覧を出します。コイルで動くリレー・接触器は、直接は操作できません）`);
+        const names = [...new Set(sim.controls.map((x) => (x.kind === 'trip' ? x.device : x.label)))];
+        console.error(
+          `${n} ${op}: 操作できるもの "${name}" が見つかりません。この図面で操作できるもの: ${names.slice(0, 30).join('・')}${names.length > 30 ? ' …' : ''}（書き方の一覧は npm run cnk -- sim ${shown(file)}。コイルで動くリレー・接触器は、直接は操作できません）`,
+        );
         process.exit(1);
       }
       if (c.kind === 'selector' && (!eq || !c.positions!.includes(eq[2]))) {

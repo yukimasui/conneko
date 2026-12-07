@@ -886,7 +886,7 @@ function checkWireNumbers(m: Model, push: Push) {
   }
   for (const [no, gs] of byNo) {
     if (gs.size > 1) {
-      push({ severity: 'warning', rule: 'wire-no-duplicate', message: `線番 ${no} が電位の異なる電線に使われています（線番は、導通している範囲で 1 つです。保護機器・接点・コイルを通った先は別の線番にし、分岐した電線は同じ線番のままにします）`, devices: [], wires: wiresByNo.get(no)!, key: `wire-no:${no}` });
+      push({ severity: 'warning', rule: 'wire-no-duplicate', message: `線番 ${no} が電位の異なる電線に使われています（線番は、導通している範囲で 1 つです。保護機器・接点・コイルを通った先は別の線番にし、分岐した電線は同じ線番のままにします。三相は R1・S1・T1 のように、相ごとに別の線番です）`, devices: [], wires: wiresByNo.get(no)!, key: `wire-no:${no}` });
     }
   }
 }
