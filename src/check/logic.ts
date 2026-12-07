@@ -10,8 +10,11 @@
  *
  * 見ないもの: タイマーの時間、PLC のプログラム（出力は「ON のとき」という条件として書く）、機械的な連動、電源装置そのものが入っているか。
  */
+import { functionsOf } from '../devices/resolve';
 import { coilSurgeSuppressed, hasInductiveCoil } from '../devices/surge';
+import type { TerminalFunction } from '../devices/types';
 import { key, netIsWired, terminalName, type DeviceInfo, type Model, type Push, type SwitchLink } from './model';
+import { isAdjustableOverload } from './protection';
 
 export interface LogicLiteral {
   /** 同じ条件をまとめる ID */
@@ -22,6 +25,12 @@ export interface LogicLiteral {
   device: string;
   /** 反対の条件の ID（a 接点と b 接点。同じ項に両方あれば成り立たない） */
   opposite?: string;
+  /** a 接点・b 接点（出力・セレクタの位置などは undefined） */
+  contact?: 'a' | 'b';
+  /** 機器の中の、別々に動く部分で動く接点（電磁開閉器のサーマルの接点など） */
+  actor?: string;
+  /** 限時接点 */
+  timed?: boolean;
 }
 
 export interface LoadLogic {
@@ -67,17 +76,40 @@ interface Path {
   lits: LogicLiteral[];
 }
 
+/** 機器の中の負荷（internalLoads）。パラメータで変わるものは、その機器の値で求める */
+function internalLoadsOf(info: DeviceInfo | undefined) {
+  if (!info) return [];
+  const { def, r } = info;
+  return typeof def.internalLoads === 'function' ? def.internalLoads(r.params) : (def.internalLoads ?? []);
+}
+
+/**
+ * 電気の負荷でない動作の単位か（電磁開閉器のサーマルリレーのトリップなど）。
+ * 接点の両端をそのまま端子にした internalLoads は、接点を別に動かすための目印で、電圧をかけて動かすコイルではない。
+ */
+function isMechanicalActor(info: DeviceInfo, terminals: readonly string[]): boolean {
+  return info.r.links.some((l) => !!l.switch && terminals.includes(l.from) && terminals.includes(l.to));
+}
+
+/** 条件の語に出す、機器の中の動作の単位の名前（リレーターミナルの K1、電磁開閉器の「サーマルリレー」） */
+function actorName(m: Model, device: string, actor: string): string {
+  const info = m.devices.get(device);
+  const load = internalLoadsOf(info).find((x) => x.id === actor);
+  if (info && load && isMechanicalActor(info, load.terminals)) return (load.label ?? actor).split(/[（(]/)[0];
+  return actor;
+}
+
 /** 接点・出力 1 つを、条件の 1 語にする */
 function literalOf(m: Model, s: SwitchLink): LogicLiteral {
   const l = s.link;
   if (l.switch === 'output') return { id: `out:${s.a}`, text: `${terminalName(m, s.a).split(/[\s(（]/)[0]}(出力)`, device: s.device };
   if (l.positions?.length) return { id: `pos:${s.device}:${l.positions.join('/')}`, text: `${s.device}(位置 ${l.positions.join('・')})`, device: s.device };
   if (l.safetyContact) return { id: `ext:${s.device}:${l.from}-${l.to}`, text: `${s.device}(外部の b 接点 ${l.from}-${l.to})`, device: s.device };
-  const unit = l.actor ? `${s.device}[${l.actor}]` : s.device;
+  const unit = l.actor ? `${s.device}[${actorName(m, s.device, l.actor)}]` : s.device;
   const timed = l.timed ? '限時 ' : '';
   const kind = l.switch === 'NC' ? 'b' : 'a';
   const base = `${unit}:${l.timed ?? ''}`;
-  return { id: `${base}:${kind}`, text: `${unit}(${timed}${kind})`, device: s.device, opposite: `${base}:${kind === 'a' ? 'b' : 'a'}` };
+  return { id: `${base}:${kind}`, text: `${unit}(${timed}${kind})`, device: s.device, opposite: `${base}:${kind === 'a' ? 'b' : 'a'}`, contact: kind, ...(l.actor ? { actor: l.actor } : {}), ...(l.timed ? { timed: true } : {}) };
 }
 
 /** 項をまとめる: 同じ語の重複・成り立たない項（a と b の両方）・ほかの項を含む項を除く */
@@ -108,9 +140,57 @@ export function logicText(terms: LogicLiteral[][]): string {
   const parts = common.map((l) => l.text);
   if (rest.length > 1 && rest.every((t) => t.length > 0)) {
     const alts = rest.map((t) => (t.length > 1 ? `（${t.map((l) => l.text).join(' かつ ')}）` : t[0].text));
-    parts.push(`（${alts.join(' または ')}）`);
+    // 共通の条件がなければ、外側の括弧は付けない（「A または B」だけで読める）
+    parts.push(common.length ? `（${alts.join(' または ')}）` : alts.join(' または '));
   }
-  return parts.join(' かつ ').replaceAll('かつ （', 'かつ（');
+  // 全角の括弧の前後には空白を入れない（括弧そのものに余白がある）
+  return parts.join(' かつ ').replace(/ ?（/g, '（').replace(/） /g, '）');
+}
+
+/** 接点・出力を辺、常時導通のまとまり（m.fixed）を点とするグラフ */
+function switchEdges(m: Model): Map<string, Edge[]> {
+  const edges = new Map<string, Edge[]>();
+  for (const s of m.switchLinks) {
+    const a = m.fixed.find(s.a);
+    const b = m.fixed.find(s.b);
+    if (a === b) continue;
+    const lit = literalOf(m, s);
+    edges.set(a, [...(edges.get(a) ?? []), { to: b, lit }]);
+    edges.set(b, [...(edges.get(b) ?? []), { to: a, lit }]);
+  }
+  return edges;
+}
+
+/**
+ * start から、hit が値を返すまとまりまでの経路をすべて求める（接点の並びは、届いた先に近い順）。多すぎるときは undefined。
+ * start 自身は届いた先として数えない（呼ぶ側で先に確かめる）。
+ */
+function searchPaths(edges: Map<string, Edge[]>, start: string, hit: (node: string) => { pole: string; extra?: LogicLiteral } | undefined, includeStart = true): Path[] | undefined {
+  const out: Path[] = [];
+  let steps = 0;
+  let over = false;
+  const visit = (node: string, lits: LogicLiteral[], seen: Set<string>) => {
+    if (over) return;
+    const at = node !== start || includeStart ? hit(node) : undefined;
+    if (at) {
+      out.push({ pole: at.pole, lits: at.extra ? [at.extra, ...lits] : lits });
+      if (out.length > MAX_PATHS) over = true;
+      return;
+    }
+    if (lits.length >= MAX_DEPTH) return;
+    for (const e of edges.get(node) ?? []) {
+      if (seen.has(e.to)) continue;
+      if (++steps > MAX_STEPS) {
+        over = true;
+        return;
+      }
+      seen.add(e.to);
+      visit(e.to, [e.lit, ...lits], seen);
+      seen.delete(e.to);
+    }
+  };
+  visit(start, [], new Set([start]));
+  return over ? undefined : out;
 }
 
 /** 図面の負荷ごとの、電圧のかかる条件 */
@@ -133,45 +213,13 @@ export function loadLogic(m: Model): LoadLogic[] {
     ossd.delete(g);
   }
 
-  const edges = new Map<string, Edge[]>();
-  for (const s of m.switchLinks) {
-    const a = root(s.a);
-    const b = root(s.b);
-    if (a === b) continue;
-    const lit = literalOf(m, s);
-    edges.set(a, [...(edges.get(a) ?? []), { to: b, lit }]);
-    edges.set(b, [...(edges.get(b) ?? []), { to: a, lit }]);
-  }
-
+  const edges = switchEdges(m);
   /** 端子から電源までの経路（接点の並びは、電源に近い順）。多すぎるときは undefined */
-  const pathsFrom = (start: string): Path[] | undefined => {
-    const out: Path[] = [];
-    let steps = 0;
-    let over = false;
-    const visit = (node: string, lits: LogicLiteral[], seen: Set<string>) => {
-      if (over) return;
+  const pathsFrom = (start: string): Path[] | undefined =>
+    searchPaths(edges, start, (node) => {
       const pole = poles.get(node);
-      if (pole) {
-        const extra = ossd.get(node);
-        out.push({ pole, lits: extra ? [extra, ...lits] : lits });
-        if (out.length > MAX_PATHS) over = true;
-        return;
-      }
-      if (lits.length >= MAX_DEPTH) return;
-      for (const e of edges.get(node) ?? []) {
-        if (seen.has(e.to)) continue;
-        if (++steps > MAX_STEPS) {
-          over = true;
-          return;
-        }
-        seen.add(e.to);
-        visit(e.to, [e.lit, ...lits], seen);
-        seen.delete(e.to);
-      }
-    };
-    visit(start, [], new Set([start]));
-    return over ? undefined : out;
-  };
+      return pole ? { pole, extra: ossd.get(node) } : undefined;
+    });
 
   const result: LoadLogic[] = [];
   const add = (info: DeviceInfo, part: string | undefined, terminals: string[], load: LoadKind) => {
@@ -183,7 +231,10 @@ export function loadLogic(m: Model): LoadLogic[] {
     const paths = sets as Path[][];
     const pole = paths.flat()[0]?.pole;
     if (pole) base.system = pole.startsWith('DC') ? 'DC' : 'AC';
-    if (paths.some((p) => !p.length)) return void result.push({ ...base, kind: 'never', terms: [], text: 'どの接点を閉じても、電源に届きません' });
+    // 電源入力（動かす・表示する負荷でないもの）の「電圧がかからない」は出さない。
+    // 未給電は配線チェックの no-power が言う。出力ユニットのコモンなどを、負荷と読み違えないため
+    const never = (text: string) => void (base.actuator && result.push({ ...base, kind: 'never', terms: [], text }));
+    if (paths.some((p) => !p.length)) return never('どの接点を閉じても、電源に届きません');
     // 端子ごとの経路の組み合わせ。届く極が 2 つ以上ある組だけ（両端が同じ極では電圧がかからない）
     let combos: { poles: Set<string>; lits: LogicLiteral[] }[] = [{ poles: new Set(), lits: [] }];
     for (const [i, p] of paths.entries()) {
@@ -194,7 +245,7 @@ export function loadLogic(m: Model): LoadLogic[] {
       if (combos.length > MAX_TERMS * 8) return void result.push({ ...base, kind: 'complex', terms: [], text: '経路が多く、まとめられません' });
     }
     const terms = simplify(combos.filter((c) => c.poles.size >= 2).map((c) => c.lits));
-    if (!terms.length) return void result.push({ ...base, kind: 'never', terms: [], text: 'どの接点を閉じても、電圧がかかりません（両端が同じ極につながります）' });
+    if (!terms.length) return never('どの接点を閉じても、電圧がかかりません（両端が同じ極につながります）');
     if (terms.length > MAX_TERMS) return void result.push({ ...base, kind: 'complex', terms: [], text: '経路が多く、まとめられません' });
     if (terms.some((t) => !t.length)) return void result.push({ ...base, kind: 'always', terms: [], text: '常時（接点を通らずに、電源につながっています）' });
     result.push({ ...base, kind: 'when', terms, text: logicText(terms) });
@@ -209,7 +260,8 @@ export function loadLogic(m: Model): LoadLogic[] {
     // サージキラーは負荷として読み返さない（コイルと同じ条件になるだけ）
     if (def.surgeAbsorber) continue;
     const elements = (def.schematic?.elements ?? []).filter((e) => e.terminals.length >= 2 && e.terminals.every(has));
-    const internal = typeof def.internalLoads === 'function' ? def.internalLoads(r.params) : (def.internalLoads ?? []);
+    // 電磁開閉器のサーマルリレーのトリップは、電圧で動く負荷ではないので除く（コイルは、下の受電端子から読む）
+    const internal = internalLoadsOf(info).filter((l) => !isMechanicalActor(info, l.terminals));
     if (internal.length) {
       for (const l of internal) add(info, l.label ?? l.id, l.terminals.map((t) => key(id, t)), 'coil');
       continue;
@@ -228,6 +280,120 @@ export function loadLogic(m: Model): LoadLogic[] {
   return result;
 }
 
+/** 安全機器の入力・フィードバック（EDM）・リセットの端子が、どの接点が閉じたときに入るか */
+export interface InputLogic {
+  device: string;
+  /** 端子と役割（例: 安全入力 T12（チャンネル 1）、T31–T32（フィードバック・リセット）） */
+  label: string;
+  kind: 'always' | 'never' | 'when' | 'complex';
+  terms: LogicLiteral[][];
+  text: string;
+}
+
+const INPUT_FUNCTIONS: TerminalFunction[] = ['safety-input', 'edm', 'reset'];
+const FUNCTION_NAMES: Partial<Record<TerminalFunction, string>> = { 'safety-input': '安全入力', edm: 'フィードバック（EDM）', reset: 'リセット' };
+/** 端子の、入力としての機能（安全入力・フィードバック・リセットのうち最初のもの） */
+const inputFunction = (t: { function?: TerminalFunction | TerminalFunction[] }) => INPUT_FUNCTIONS.find((f) => functionsOf(t).includes(f));
+
+/**
+ * 安全機器（セーフティリレーユニットなど）の入力の読み返し。
+ * 安全入力・フィードバック・リセットの端子から、電源・テスト出力、または同じ機器の相手の端子（T31–T32 のループなど）まで、
+ * どの接点を通ってつながるかを書き出す（2 チャンネルが別々の接点を通っているか、フィードバックに接触器の b 接点が入っているかを読んで確かめる）。
+ */
+export function safetyInputLogic(m: Model): InputLogic[] {
+  const root = (k: string) => m.fixed.find(k);
+  const edges = switchEdges(m);
+  const supplyNets = new Set<string>();
+  for (const [k, s] of m.supplies) if (s.conductor !== 'PE') supplyNets.add(root(k));
+  const out: InputLogic[] = [];
+  for (const { device, r } of m.devices.values()) {
+    const id = device.id;
+    const inputs = r.terminals.filter((t) => inputFunction(t) && netIsWired(m, key(id, t.id)));
+    if (!inputs.length) continue;
+    // 同じ機器の、相手になる端子（フィードバック・リセットのループの反対側）
+    const peers = new Map<string, string>();
+    for (const t of r.terminals) if (functionsOf(t).some((f) => f === 'edm' || f === 'reset')) peers.set(root(key(id, t.id)), t.id);
+    const loops = new Set<string>();
+    for (const t of inputs) {
+      const start = root(key(id, t.id));
+      const fn = inputFunction(t)!;
+      const name = `${FUNCTION_NAMES[fn]} ${t.id}${t.channel ? `（チャンネル ${t.channel}）` : ''}`;
+      if (supplyNets.has(start)) {
+        out.push({ device: id, label: name, kind: 'always', terms: [], text: '常時（接点を通らずに、電源・テスト出力につながっています）' });
+        continue;
+      }
+      const reached = new Set<string>();
+      const paths = searchPaths(
+        edges,
+        start,
+        (node) => {
+          const peer = peers.get(node);
+          if (peer && peer !== t.id) return (reached.add(peer), { pole: peer });
+          return supplyNets.has(node) ? { pole: '' } : undefined;
+        },
+        false,
+      );
+      // 相手の端子とのループは、片側から 1 回だけ出す
+      const loop = [...reached].sort()[0];
+      const loopFn = loop ? inputFunction(r.terminals.find((x) => x.id === loop) ?? {}) : undefined;
+      const label = loop
+        ? `${[t.id, loop].sort().join('–')}（${[...new Set([fn, loopFn ?? fn])].sort().map((f) => (FUNCTION_NAMES[f] ?? '').replace('（EDM）', '')).join('・')}のループ）`
+        : name;
+      if (loop) {
+        if (loops.has(label)) continue;
+        loops.add(label);
+      }
+      if (!paths) {
+        out.push({ device: id, label, kind: 'complex', terms: [], text: '経路が多く、まとめられません' });
+        continue;
+      }
+      // 端子から先へ向かう順に並べる
+      const terms = simplify(paths.map((p) => [...p.lits].reverse()));
+      if (!terms.length) out.push({ device: id, label, kind: 'never', terms: [], text: 'どの接点を閉じても、電源・テスト出力に届きません' });
+      else if (terms.some((x) => !x.length)) out.push({ device: id, label, kind: 'always', terms: [], text: '常時（接点を通らずに、つながっています）' });
+      else out.push({ device: id, label, kind: 'when', terms, text: logicText(terms) });
+    }
+  }
+  return out;
+}
+
+/**
+ * 条件に出てくるリレー・電磁接触器が、どの条件で動くか（1 段だけたどる）。
+ * 「PL2: CR1(a)」のとき、CR1 のコイルの条件（OUT1.R200(出力)）を添えて、2 行を見比べなくても読めるようにする。
+ */
+export function viaOf(l: LoadLogic, all: LoadLogic[]): { device: string; text: string }[] {
+  if (l.kind !== 'when') return [];
+  const out: { device: string; text: string }[] = [];
+  for (const d of new Set(l.terms.flat().map((x) => x.device))) {
+    if (d === l.device) continue;
+    const coils = all.filter((x) => x.device === d && x.load === 'coil');
+    // コイルと並列の表示灯など、自分と同じ条件のものは添えない（同じ式を繰り返すだけになる）
+    if (coils.length === 1 && coils[0].kind === 'when' && coils[0].text !== l.text) out.push({ device: d, text: coils[0].text });
+  }
+  return out;
+}
+
+/** 受電端子（コイル・電源入力）の数 */
+const inputCount = (m: Model, id: string) => (m.devices.get(id)?.r.terminals ?? []).filter((t) => t.role === 'input' && (m.terminals.get(key(id, t.id))?.accepts.length ?? 0) > 0).length;
+
+/** 人が操作する開閉器（押しボタン・非常停止・セレクタなど。コイルで動くもの・安全リレーなどを除く。照光式のランプは受電端子があってもよい） */
+export function isManualSwitch(m: Model, info: DeviceInfo | undefined): boolean {
+  if (!info || (info.def.category !== 'control' && info.def.category !== 'safety')) return false;
+  const elements = info.def.schematic?.elements ?? [];
+  return !inputCount(m, info.device.id) || (elements.length > 0 && elements.every((e) => e.kind === 'lamp'));
+}
+
+/** 負荷の条件に、たどった先のリレー・接触器の条件を添えたもの */
+export type LoadLogicRow = LoadLogic & { via: { device: string; text: string }[] };
+
+/** 動きの読み返しの全体（負荷ごとの条件と、安全機器の入力の条件）。コマンド logic・画面の「動きの確認」・右のパネルが同じものを出す */
+export function logicReport(m: Model): { loads: LoadLogicRow[]; inputs: InputLogic[] } {
+  const loads = loadLogic(m);
+  const rank = (x: InputLogic) => (x.label.startsWith('安全入力') ? 0 : 1);
+  const inputs = safetyInputLogic(m);
+  return { loads: loads.map((l) => ({ ...l, via: viaOf(l, loads) })), inputs: inputs.map((x, i) => ({ x, i })).sort((a, b) => a.x.device.localeCompare(b.x.device) || rank(a.x) - rank(b.x) || a.i - b.i).map(({ x }) => x) };
+}
+
 /** 負荷の名前（機器名と、機器の中の負荷） */
 export const loadName = (l: LoadLogic) => (l.part ? `${l.device}（${l.part}）` : l.device);
 
@@ -235,7 +401,7 @@ export const loadName = (l: LoadLogic) => (l.part ? `${l.device}（${l.part}）`
  * 接点の端子につないだのに、その接点に関係なく電圧がかかる負荷（表示灯を、接点の電源側の端子につないだ、など）。
  * 渡り配線で端子を借りているだけのこともあるので、注意にとどめる。
  */
-export function checkLoadLogic(m: Model, push: Push) {
+export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLogic(m)) {
   const isMainPole = (s: SwitchLink) => {
     const role = m.terminals.get(s.a)?.terminal.role;
     return s.link.switch === 'NO' && (role === 'line' || role === 'load');
@@ -247,7 +413,6 @@ export function checkLoadLogic(m: Model, push: Push) {
   const absorbers = [...m.devices.values()]
     .filter((d) => d.def.surgeAbsorber)
     .map((d) => new Set(d.r.terminals.map((t) => root(key(d.device.id, t.id)))));
-  const logic = loadLogic(m);
   const noted = new Set<string>();
   for (const l of logic) {
     // 接点・出力で切る DC のコイルに、並列のサージキラーがない
@@ -257,14 +422,77 @@ export function checkLoadLogic(m: Model, push: Push) {
     const ends = l.terminals.map(root);
     if (absorbers.some((a) => ends.every((g) => a.has(g)))) continue;
     noted.add(l.device);
+    // 切れるまでの時間が問題になる負荷（電磁接触器・ブレーキ）には、ダイオードだけを勧めない（開放が遅れる）
+    const slow = info.def.category === 'load' || contactors.has(l.device);
+    const how = slow
+      ? `${info.def.category === 'load' ? 'ブレーキなど、' : '電磁接触器は、'}ダイオードだけを並列に入れると切れるのが遅くなるので、機種の指定するサージ吸収素子（バリスタ形、ダイオードとツェナーの組み合わせなど）をコイルと並列につなぎます`
+      : 'ダイオード形のサージキラー generic.surge-killer.diode を、+ をコイルの + 側、− を − 側にして並列につなぎます';
     push({
       severity: 'info',
       rule: 'surge-missing',
-      message: `${l.device}: DC のコイルを接点・出力で切りますが、コイルと並列のサージキラーがありません（ダイオード形のサージキラー generic.surge-killer.diode を、+ をコイルの + 側、− を − 側にして並列につなぎます${info.def.coilSurgeSuppressed === false ? '' : '。サージ吸収素子を内蔵した機種なら不要です。機種の仕様を確かめてください'}）`,
+      message: `${loadName(l)}: DC のコイルを接点・出力で切りますが、コイルと並列のサージキラー（サージ吸収素子）がありません（${how}${info.def.coilSurgeSuppressed === false ? '' : '。サージ吸収素子を内蔵した機種なら不要です。機種の仕様を確かめてください'}）`,
       devices: [l.device],
       wires: [],
       key: `surge-missing:${l.device}`,
     });
+  }
+
+  // --- 停止ボタンを通らずに励磁される経路・自分の b 接点 ---
+  const manual = (id: string) => isManualSwitch(m, m.devices.get(id));
+  // 運転などに a 接点を使っている押しボタン（b 接点は、相手の回路のインタロックに使うことがある）
+  const usedAsStart = new Set(logic.flatMap((l) => l.terms.flat()).filter((x) => x.contact === 'a' && manual(x.device)).map((x) => x.device));
+  const thermal = (x: LogicLiteral) => {
+    const def = m.devices.get(x.device)?.def;
+    return !!def && isAdjustableOverload(def) && (!!x.actor || !inputCount(m, x.device));
+  };
+  for (const l of logic) {
+    if (l.load !== 'coil' || l.kind !== 'when' || l.part) continue;
+    const id = l.device;
+    const mine = (x: LogicLiteral, kind: 'a' | 'b') => x.device === id && x.contact === kind && !x.actor && !x.timed;
+    const text = (t: LogicLiteral[]) => t.map((x) => x.text).join(' かつ ');
+    // 自分の b 接点が、すべての経路に入っている
+    if (l.terms.every((t) => t.some((x) => mine(x, 'b')))) {
+      push({
+        severity: 'warning',
+        rule: 'coil-own-nc',
+        message: `${id}: 自分の b 接点が、自分のコイルの回路に直列に入っています。励磁されると自分で回路を切るので、入り切りを繰り返します（ばたつき）。インタロックなら、相手の電磁接触器・リレーの b 接点を入れます`,
+        devices: [id],
+        wires: [],
+        key: `coil-own-nc:${id}`,
+      });
+      continue;
+    }
+    const holds = l.terms.filter((t) => t.some((x) => mine(x, 'a')));
+    const stops = new Map<string, LogicLiteral>();
+    for (const x of l.terms.flat()) if (x.contact === 'b' && !x.timed && manual(x.device) && !usedAsStart.has(x.device)) stops.set(x.id, x);
+    const issue = (severity: 'warning' | 'info', message: string, devices: string[]) => push({ severity, rule: 'stop-bypassed', message: `${id}: ${message}`, devices: [id, ...devices], wires: [], key: `stop-bypassed:${id}` });
+    if (!stops.size) {
+      // 止める接点がない自己保持（主接点のある電磁接触器だけ。サーマルリレーの b 接点は、止める操作ではない）
+      const bare = holds.find((t) => t.every((x) => mine(x, 'a') || (x.contact === 'b' && thermal(x))));
+      if (bare && contactors.has(id)) issue('warning', `自己保持の経路（${text(bare)}）に、止める接点がありません。いったん入ると、電源を切るまで止まりません（停止ボタンの b 接点を、運転の a 接点と自己保持の並列より電源側に、直列に入れます）`, []);
+      continue;
+    }
+    const lacks = (t: LogicLiteral[]) => [...stops.values()].filter((st) => !t.some((x) => x.id === st.id));
+    const hold = holds.find((t) => lacks(t).length);
+    if (hold) {
+      const st = lacks(hold).map((x) => x.device);
+      issue('warning', `自己保持の経路（${text(hold)}）が、${st.join('・')} の b 接点を通っていません。自己保持したあとは、${st.join('・')} を押しても切れません（${st.join('・')} の b 接点を、運転の a 接点と自己保持の並列より電源側に、直列に入れます）`, st);
+      continue;
+    }
+    // 自己保持でない経路が停止ボタンを通らない: サーマルリレーの a 接点で励磁されるなら回り込み。押しボタンの a 接点だけなら、寸動かもしれないので注意
+    const side = l.terms.filter((t) => lacks(t).length && !t.some((x) => mine(x, 'a')));
+    const sneak = side.find((t) => t.some((x) => x.contact === 'a' && thermal(x)));
+    if (sneak) {
+      const th = sneak.find((x) => x.contact === 'a' && thermal(x))!.device;
+      const st = lacks(sneak).map((x) => x.device);
+      issue('warning', `サーマルリレー ${th} の a 接点（過負荷で閉じる警報用の接点）が閉じると、コイルが励磁される経路があります（${text(sneak)}）。${st.join('・')} を押しても切れません（表示灯・ランプテストの共通線などを通って、コイルへ回り込む経路がないか確かめます）`, [th, ...st]);
+      continue;
+    }
+    const jog = side.find((t) => t.every((x) => x.contact === 'a' && manual(x.device)));
+    if (jog) {
+      const st = lacks(jog).map((x) => x.device);
+      issue('info', `${text(jog)} で、${st.join('・')} の b 接点を通らずにコイルが励磁されます（寸動（インチング）などで意図したものなら、このままでかまいません。そうでなければ、表示灯・ランプテストの共通線などを通って、コイルへ回り込む経路がないか確かめます）`, st);
+    }
   }
   for (const l of logic) {
     if (!l.actuator || (l.kind !== 'always' && l.kind !== 'when')) continue;

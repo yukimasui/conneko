@@ -3,6 +3,7 @@
  * 機器の検索はパレットと同じ searchEntries（通称・略号の言い換えつき）を使う。
  */
 import type { DeviceFamily } from '../devices/families';
+import { resolveDevice } from '../devices/resolve';
 import type { DeviceDefinition } from '../devices/types';
 import { norm, score, searchEntries, type Entry } from './paletteSearch';
 
@@ -66,10 +67,26 @@ export const DEVICES_BEFORE_EXTRAS = 4;
 /** 検索語に分ける（空白区切り） */
 export const splitWords = (q: string) => q.trim().split(/\s+/).filter(Boolean);
 
-/** ファミリーを置くときの機種（前に選んだ機種 → 既定 → 先頭） */
-export function placeDefault(family: DeviceFamily, last: Record<string, string>): DeviceDefinition {
-  const prev = last[family.id];
-  return family.members.find((d) => d.type === prev) ?? family.members.find((d) => d.type === family.defaultType) ?? family.members[0];
+/** ファミリーを置くときの機種（前に選んだ機種 → 図面に合わせた既定 → 既定 → 先頭） */
+export function placeDefault(family: DeviceFamily, last: Record<string, string>, hint: Record<string, string> = {}): DeviceDefinition {
+  const find = (type: string | undefined) => (type ? family.members.find((d) => d.type === type) : undefined);
+  return find(last[family.id]) ?? find(hint[family.id]) ?? find(family.defaultType) ?? family.members[0];
+}
+
+/**
+ * 図面に合わせた既定の機種（ファミリー ID → 機種）。前に選んだ機種がないファミリーで、ファミリーの既定より先に使う。
+ * - DC の電源がなく AC の電源だけがある図面（AC200V の操作回路だけの始動盤など）では、表示灯は AC のもの
+ */
+export function contextDefaults(defs: Iterable<DeviceDefinition>): Record<string, string> {
+  let ac = false;
+  let dc = false;
+  for (const def of defs) {
+    for (const t of resolveDevice(def, {}).terminals) {
+      if (t.supply?.system === 'DC') dc = true;
+      else if (t.supply?.system === 'AC') ac = true;
+    }
+  }
+  return ac && !dc ? { lamp: 'generic.pilot-lamp.ac' } : {};
 }
 
 /** 追加の候補を検索語で探す（すべての語が名前・別名・説明・見出しのどれかに含まれるもの。名前に合うものを先に） */
@@ -98,6 +115,8 @@ interface RowsOptions {
   families: DeviceFamily[];
   /** ファミリーごとに前に選んだ機種 */
   last: Record<string, string>;
+  /** 図面に合わせた既定の機種（contextDefaults） */
+  hint?: Record<string, string>;
   /** 最近置いた機種（新しい順） */
   recent: string[];
   extras?: QuickExtra[];
@@ -111,7 +130,7 @@ interface RowsOptions {
  * - 打ったとき: 合う機器（パレットの一覧に出さない装着用の部品は後ろ）と、合う追加の候補（見出しごと）。
  *   機器が多いときは、先頭の数件 → 追加の候補 → 残りの機器の順にする（先頭は機器のままなので、Enter で置くものは変わらない）
  */
-export function quickAddRows({ query, families, last, recent, extras = [], limit = 30 }: RowsOptions): QuickRow[] {
+export function quickAddRows({ query, families, last, hint = {}, recent, extras = [], limit = 30 }: RowsOptions): QuickRow[] {
   const words = splitWords(query);
   if (!words.length) {
     const rows: QuickRow[] = [];
@@ -127,11 +146,11 @@ export function quickAddRows({ query, families, last, recent, extras = [], limit
       const family = families.find((f) => f.id === id);
       if (!family || seen.has(id)) continue;
       seen.add(id);
-      rows.push({ kind: 'device', key: `p:${id}`, section: POPULAR_SECTION, family, def: placeDefault(family, last) });
+      rows.push({ kind: 'device', key: `p:${id}`, section: POPULAR_SECTION, family, def: placeDefault(family, last, hint) });
     }
     return rows;
   }
-  const entries: Entry[] = families.map((family) => ({ family, members: family.members, def: placeDefault(family, last) }));
+  const entries: Entry[] = families.map((family) => ({ family, members: family.members, def: placeDefault(family, last, hint) }));
   const found = searchEntries(entries, words);
   // 装着用の部品（PLC の増設ユニットなど）は、単独で置くことが少ないので後ろに回す
   const ordered = [...found.filter((e) => !e.family.hidden), ...found.filter((e) => e.family.hidden)].slice(0, limit);

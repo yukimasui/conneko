@@ -98,7 +98,7 @@ export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, on
         </ul>
       )}
       {open && tab === 'connections' && <ConnectionList diagram={diagram} onSelectWire={onSelectWire} onJump={onJump} />}
-      {open && tab === 'logic' && <LogicList diagram={diagram} onJump={onJump} />}
+      {open && tab === 'logic' && <LogicList diagram={diagram} errors={count('error')} onJump={onJump} />}
     </section>
   );
 }

@@ -6,8 +6,25 @@
  * - checkBreakerCapacity: 工程ごとの電流の合計を遮断器の定格と比べる（breaker-capacity）
  */
 import type { Diagram, OperationStep } from '../model/diagram';
-import { resolveNum } from '../devices/types';
+import { resolveNum, type DeviceDefinition, type ParamValues } from '../devices/types';
 import { buildModel, key, loadCurrentOf, type DefLookup, type Model, type Push } from './model';
+
+/**
+ * サーマルリレーの整定範囲（ヒーター呼びに対する倍率。メーカーの表ではなく概算）。
+ * ダイヤルで呼びの 0.8〜1.2 倍に整定できるので、保護電流は整定できる上限（呼びの 1.2 倍）で比べる
+ * （呼び 3.4A のサーマルリレーに定格 3.6A の電動機をつないでも、整定の範囲に入っていれば「保護電流を超える」とは言わない）。
+ */
+export const SETTING_RANGE = { min: 0.8, max: 1.2, margin: 0.05 };
+
+/** 整定できる過負荷保護（サーマルリレー・電磁開閉器）か */
+export const isAdjustableOverload = (def: DeviceDefinition): boolean => def.category === 'contactor' && def.protectionCurrent !== undefined;
+
+/** 保護機器の保護電流[A]（整定できるものは、整定の上限） */
+export function protectionRating(def: DeviceDefinition, params: ParamValues | undefined): number | undefined {
+  const rating = resolveNum(def.protectionCurrent, def, params);
+  if (rating === undefined || !isAdjustableOverload(def)) return rating;
+  return Math.round(rating * SETTING_RANGE.max * 100) / 100;
+}
 
 /**
  * 電源から links の向きに沿ってたどり、各端子の保護電流[A]を求める（接点・出力は閉とみなす）。
@@ -28,7 +45,7 @@ export function computeProtection(m: Model): Map<string, number> {
     add(b, { to: a });
   }
   for (const { device, def, r } of m.devices.values()) {
-    const rating = resolveNum(def.protectionCurrent, def, device.params);
+    const rating = protectionRating(def, device.params);
     for (const l of r.links) {
       const a = key(device.id, l.from);
       const b = key(device.id, l.to);

@@ -8,7 +8,14 @@ import { ioName, parseIoName, resolveDevice } from '../devices/resolve';
 import { familyOf } from '../devices/families';
 import { deviceModel, paramOptions, paramsWithDefaults, type DeviceDefinition, type ParamValues, type SafetyRating, type Termination } from '../devices/types';
 import type { CheckIssue } from '../check/checkDiagram';
-import type { LoadLogic } from '../check/logic';
+import type { InputLogic, LoadLogicRow } from '../check/logic';
+
+/** 選んだ機器の動きの読み返し（負荷の条件と、安全機器の入力の条件） */
+export interface SelectedLogic {
+  loads: LoadLogicRow[];
+  inputs: InputLogic[];
+}
+const NO_LOGIC: SelectedLogic = { loads: [], inputs: [] };
 import { busAccepts, plugInPinOf, serialOutputOf, type BusLayout } from '../model/bus';
 import { CABLE_WIRE_TYPE, type Sheet } from '../model/diagram';
 import { hasEstimates } from '../devices/estimates';
@@ -30,7 +37,7 @@ interface Props {
   bus: BusLayout;
   issues: CheckIssue[];
   /** 選んだ機器の、電圧がかかる条件（動きの読み返し） */
-  logic?: LoadLogic[];
+  logic?: SelectedLogic;
   wireDefaults: WireDefaults;
   onWireDefaultsChange: (d: WireDefaults) => void;
   /** 引いた電線の色・太さを、回路に合わせて自動で直すか */
@@ -221,17 +228,29 @@ function WireFields({ value, onChange }: { value: WireDefaults; onChange: (patch
 }
 
 /** 動きの読み返し: 選んだ機器（コイル・表示灯・電磁弁・電動機など）に、電圧がかかる条件 */
-function LogicInfo({ logic }: { logic: LoadLogic[] }) {
+function LogicInfo({ logic }: { logic: SelectedLogic }) {
   // 電源装置・PLC などの「常時」は出さない（動かす・表示する負荷と、接点で入り切りされるものだけ）
-  const shown = logic.filter((l) => l.actuator || l.kind === 'when');
-  if (!shown.length) return null;
+  const shown = logic.loads.filter((l) => l.actuator || l.kind === 'when');
+  if (!shown.length && !logic.inputs.length) return null;
   return (
     <div className="device-logic" title="接点・出力の開閉だけから求めた条件です。タイマーの時間、PLC のプログラム、機械的な連動は見ていません">
-      <div className="device-logic__title">電圧がかかる条件</div>
+      {shown.length > 0 && <div className="device-logic__title">電圧がかかる条件</div>}
       {shown.map((l) => (
         <div key={l.part ?? ''} className={`device-logic__row${l.kind === 'always' || l.kind === 'never' ? ' is-fixed' : ''}`}>
           {l.part ? `${l.part}: ` : ''}
           {l.text}
+          {l.via.slice(0, 4).map((v) => (
+            <div key={v.device} className="device-logic__via">
+              └ {v.device} が動く条件: {v.text}
+            </div>
+          ))}
+        </div>
+      ))}
+      {logic.inputs.length > 0 && <div className="device-logic__title">入力が入る条件</div>}
+      {logic.inputs.map((x) => (
+        <div key={x.label} className={`device-logic__row${x.kind === 'always' || x.kind === 'never' ? ' is-fixed' : ''}`}>
+          <span className="device-logic__label">{x.label}: </span>
+          {x.text}
         </div>
       ))}
       <div className="device-logic__note">(a) は a 接点（動作・押したときに閉じる）、(b) は b 接点（動作していない間は閉じている）。意図した動きと合っているかを確かめます</div>
@@ -462,7 +481,7 @@ export function Inspector(props: Props) {
               )}
               {def.description && <p className="muted small">{def.description}</p>}
             </div>
-            <LogicInfo logic={props.logic ?? []} />
+            <LogicInfo logic={props.logic ?? NO_LOGIC} />
             {def.bus && !def.bus.host && <MountInfo node={node} def={def} props={props} />}
             {def.bus?.host && !props.valveDevices?.has(node.id) && <BusHostInfo id={node.id} bus={props.bus} />}
             {props.valveDevices?.has(node.id) && !node.data.mount && (

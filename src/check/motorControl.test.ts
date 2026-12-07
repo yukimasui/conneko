@@ -60,6 +60,22 @@ describe('電磁接触器のコイルが、電源を入れると同時に励磁�
   it('停止（b 接点）→ 運転（a 接点）と自己保持の回路には出ない', () => {
     expect(rulesOf(`${main()}${control}`)).toEqual([]);
   });
+
+  it('停止の b 接点を運転の a 接点と並列にすると、b 接点だけを通る経路を原因として示す', () => {
+    // PB1（b 接点 1-2）を、PB2（a 接点 3-4）・自己保持と並列にした
+    const src = `${main()}wire KIV 1.25sq red {
+  CP1.2 -- PB1.1 -- PB2.3 -- MC1.13
+  PB1.2 -- PB2.4 -- MC1.14 -- THR1.95
+  THR1.96 -- MC1.A1
+  CP1.4 -- MC1.A2
+}
+`;
+    const issues = issuesOf(src).filter((i) => i.rule === 'coil-always-on');
+    expect(issues.length).toBe(1);
+    expect(issues[0].message).toContain('b 接点だけを通る経路があり、何も操作しなくても励磁されます');
+    expect(issues[0].message).toContain('PB1(b)');
+    expect(issues[0].message).toContain('b 接点は、運転の a 接点と自己保持の並列に対して、直列に入れます');
+  });
 });
 
 describe('停止ボタンの b 接点の迂回', () => {
@@ -127,7 +143,7 @@ describe('サーマルリレーの接点', () => {
     expect(rulesOf(`PL1 = generic.pilot-lamp.ac(voltage=200)\n${none}`)).toEqual(['overload-contact-bypass']);
   });
 
-  it('95-96 を配線していても、コイルの回路に直列でなければ注意する', () => {
+  it('95-96 を配線していても、コイルの回路に直列でなければ警告する（PLC の入力へ入れていれば注意）', () => {
     // 95-96 を表示灯の回路に使い、コイルは 95-96 を通らない
     const src = `${main()}PL1 = generic.pilot-lamp.ac(voltage=200)
 wire KIV 1.25sq red {
@@ -142,8 +158,42 @@ wire KIV 1.25sq red {
 `;
     const issues = issuesOf(src);
     expect(issues.map((i) => i.rule)).toEqual(['overload-contact-bypass']);
-    expect(issues[0].severity).toBe('info');
+    expect(issues[0].severity).toBe('warning');
     expect(issues[0].message).toContain('MC1 のコイルの回路に直列に入っていません');
+    expect(issues[0].message).not.toContain('PLC');
+    // 95-96 を PLC の入力に入れてあれば、プログラムで止める構成かもしれないので注意にとどめる
+    const plc = `${main()}PLC1 = keyence.kv-8000.cpu {
+  IN1 = keyence.kv-b16xc
+}
+wire KIV 1.25sq red {
+  CP1.2 -- PB1.1
+  PB1.2 -- PB2.3 -- MC1.13
+  PB2.4 -- MC1.14 -- MC1.A1
+  CP1.4 -- MC1.A2
+}
+THR1.95 -- IN1.R000  blue 0.75sq
+THR1.96 -- IN1.COM0  blue 0.75sq
+`;
+    const viaPlc = issuesOf(plc).filter((i) => i.rule === 'overload-contact-bypass');
+    expect(viaPlc.map((i) => i.severity)).toEqual(['info']);
+    expect(viaPlc[0].message).toContain('PLC の入力に入れてプログラムで止める構成なら');
+  });
+
+  it('電磁接触器のない主回路では、サーマルリレーの接点の入れ先がないことを言う', () => {
+    const src = `PS1 = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20)
+THR1 = mitsubishi.th-t18(heater=3.6)
+M1 = generic.motor.3p(ratedCurrent=3.6)
+wire KIV 3.5sq black {
+  PS1.[R, S, T] -- ELB1.[1, 3, 5]
+  ELB1.[2, 4, 6] -- THR1.[1/L1, 3/L2, 5/L3]
+  THR1.[2/T1, 4/T2, 6/T3] -- M1.[U, V, W]
+}
+PS1.PE -- M1.E  green 3.5sq
+`;
+    const issues = issuesOf(src).filter((i) => i.rule === 'overload-contact-unused');
+    expect(issues.map((i) => i.severity)).toEqual(['warning']);
+    expect(issues[0].message).toContain('この主回路には電磁接触器がないので、サーマルリレーが動作しても電動機は止まりません');
   });
 
   it('電磁開閉器（接触器とサーマルリレーの一体形）でも同じに見る', () => {
@@ -187,6 +237,17 @@ describe('サーマルリレーのヒーター呼びと、電動機の定格電�
   it('整定の範囲に入る呼びには出ない', () => {
     expect(rulesOf(`${main(3.6)}${control}`)).toEqual([]);
   });
+
+  it('呼びが定格電流より小さくても、整定の範囲（呼びの 0.8〜1.2 倍）に入っていれば、過負荷の保護の警告（overload）を出さない', () => {
+    // 富士 TR-0N/3 には 3.6A の呼びがなく、3.6A の電動機には 3.4A（整定 2.72〜4.08A）を選ぶ
+    const src = `${main(3.6).replace('mitsubishi.th-t18(heater=3.6)', 'fuji.tr-0n3(heater=3.4)')}${control}`;
+    const r = readSource(src, options);
+    expect(r.diagnostics.filter((d) => d.severity === 'error').map((d) => d.message)).toEqual([]);
+    expect(r.issues.filter((i) => i.rule === 'overload' || i.rule === 'overload-setting')).toEqual([]);
+    // 範囲から外れる呼び（2.2A: 整定 1.76〜2.64A）は、ヒーター呼びの警告になる
+    const small = readSource(src.replace('heater=3.4', 'heater=2.2'), options);
+    expect(small.issues.map((i) => i.rule)).toContain('overload-setting');
+  });
 });
 
 describe('安全出力（非常停止）で電動機が切れるか', () => {
@@ -205,7 +266,7 @@ describe('安全出力（非常停止）で電動機が切れるか', () => {
     expect(issues[0].message).toContain('MC4・MC5');
   });
 
-  it('安全出力で切る接触器の先に電動機を直接つなぐと、リセットしただけで回ることを注意する（運転用の接触器を入れると出ない）', () => {
+  it('安全出力で切る接触器の先に電動機を直接つなぐと、リセットしただけで回ることを警告する（運転用の接触器を入れると出ない）', () => {
     // 接触器 2 台（MC4・MC5）の二次側 R3/S3/T3 に、サーマルリレーと電動機を直接つなぐ
     const direct = `THR9 = mitsubishi.th-t18(heater=3.6)
 M9 = generic.motor.3p(ratedCurrent=3.6)
@@ -218,19 +279,33 @@ wire KIV 2sq black {
 <E> -- M9.E  green 2sq
 `;
     const issues = issuesOf(`${base}\n${direct}`).filter((i) => i.rule === 'estop-reset-start');
-    expect(issues.map((i) => i.severity)).toEqual(['info']);
+    expect(issues.map((i) => i.severity)).toEqual(['warning']);
     expect(issues[0].message).toContain('M9: SR1 の安全出力が入っただけで（リセットしただけで）、電源がつながって回ります');
     expect(issues[0].message).toContain('MC4・MC5 の二次側に運転用の電磁接触器を入れ');
     // 運転ボタンと自己保持で動かす接触器を通した電動機（直入れ始動のテンプレート）には出ない
     expect(rulesOf(`${base}\n${template('dol-starter')}`)).toEqual([]);
   });
 
-  it('主回路は切れても、操作回路を切れない電源（R2/S2）から取ると、解除したときの再始動を注意する', () => {
+  it('主回路は切れても、操作回路を切れない電源（R2/S2）から取ると、解除したときの再始動を警告する（自己保持が残る）', () => {
     const starter = template('dol-starter').replace('<R4>', '<R2>').replace('<S4>', '<S2>');
     const issues = issuesOf(`${base}\n${starter}`);
     expect(issues.map((i) => i.rule)).toEqual(['estop-restart']);
-    expect(issues[0].severity).toBe('info');
-    expect(issues[0].message).toContain('MC1: SR1 の安全出力が切れても、コイルの回路には電圧が残ります');
+    expect(issues[0].severity).toBe('warning');
+    expect(issues[0].message).toContain('MC1: SR1 の安全出力が切れても、コイルは自己保持で入ったままになります');
+    expect(issues[0].message).toContain('非常停止を解除・リセットすると、電動機が再び動きます');
+  });
+
+  it('自己保持でなく、リレーの接点でコイルを動かす操作回路（切れない電源）は、プログラムしだいなので注意にとどめる', () => {
+    // 直入れ始動のテンプレートの運転ボタンと自己保持を、リレー CR9 の a 接点（9-5）に置き換える（電源は切れない側の R2/S2）
+    const starter = template('dol-starter')
+      .replace('<R4>', '<R2>')
+      .replace('<S4>', '<S2>')
+      .replace('101: PB1.2 -- PB2.3 -- MC1.13', '101: PB1.2 -- CR9.9')
+      .replace('102: PB2.4 -- MC1.14 -- THR1.95', '102: CR9.5 -- THR1.95');
+    expect(starter).toContain('CR9.5 -- THR1.95');
+    const issues = issuesOf(`${base}\nCR9 = omron.my2n.dc24\n${starter}`).filter((i) => i.rule === 'estop-restart');
+    expect(issues.map((i) => i.severity)).toEqual(['info']);
+    expect(issues[0].message).toContain('コイルの回路には電圧が残ります');
   });
 
   it('安全出力で切る接触器の下流から受電する DC 電源でコイルを動かす回路は、切れるものとして扱う', () => {

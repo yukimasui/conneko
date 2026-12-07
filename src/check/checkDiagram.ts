@@ -35,7 +35,7 @@ import {
   type Severity,
 } from './model';
 import { checkBreakerCapacity, computeProtection } from './protection';
-import { checkLoadLogic } from './logic';
+import { checkLoadLogic, loadLogic } from './logic';
 import { checkMotorControl } from './motorControl';
 import { checkSafety } from './safety';
 import { checkSignals } from './signals';
@@ -84,8 +84,10 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   checkSupplyCapacity(m, push);
   checkSignals(m, push);
   const safetyDriven = checkSafety(m, push);
-  checkMotorControl(m, push, safetyDriven);
-  checkLoadLogic(m, push);
+  // 動きの読み返し（負荷ごとの、電圧のかかる条件）。操作回路のチェックの文と、条件から分かる注意に使う
+  const logic = loadLogic(m);
+  checkMotorControl(m, push, safetyDriven, logic);
+  checkLoadLogic(m, push, logic);
   checkWireColors(m, push);
   checkWireNumbers(m, push);
   checkWireNoMismatch(m, push);

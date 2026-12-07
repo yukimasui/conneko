@@ -23,7 +23,8 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadLogic, loadName } from '../src/check/logic';
+import { loadLogic, loadName, logicReport } from '../src/check/logic';
+import { SETTING_RANGE } from '../src/check/protection';
 import { coilSurgeSuppressed, hasInductiveCoil } from '../src/devices/surge';
 import { buildModel, key, UnionFind, type Model } from '../src/check/model';
 import { CABLE_SPECS } from '../src/data/cables';
@@ -446,8 +447,19 @@ const commands: Record<string, () => void> = {
       console.log(`  書き方: ${def.labelPrefix}1 = ${def.type}${ps.length ? `(${ps.join(', ')})` : ''}${(def.params?.length ?? 0) > 3 ? '  ← ほかのパラメータも同じ括弧の中に書けます' : ''}`);
     }
     // サーマルリレーのヒーター呼びの選び方（選択肢だけでは、どれを選ぶか分からない）
-    if (def.params?.some((p) => p.key === 'heater')) {
-      console.log('  ※ heater（ヒーター呼び）は、つなぐ電動機の定格電流にいちばん近い呼びを選びます（定格電流が、呼びのおおよそ 0.8〜1.2 倍に入ること。例: 定格 3.6A なら 3.6。合わないと警告 overload-setting）');
+    const heaterParam = def.params?.find((p) => p.key === 'heater');
+    if (heaterParam) {
+      // 例は、この機種の選択肢から作る（選択肢にない値を例に出さない）
+      const values = (heaterParam.options ?? []).map((o) => Number(typeof o === 'object' ? o.value : o)).filter((v) => Number.isFinite(v));
+      const range = (v: number) => `${Math.round(v * SETTING_RANGE.min * 100) / 100}〜${Math.round(v * SETTING_RANGE.max * 100) / 100}A`;
+      const sample = 3.6;
+      const fits = values.filter((v) => sample >= v * SETTING_RANGE.min && sample <= v * SETTING_RANGE.max).sort((x, y) => Math.abs(x - sample) - Math.abs(y - sample));
+      const example = fits.length
+        ? `例: 定格 ${sample}A の電動機なら ${fits[0]}（整定できる範囲 ${range(fits[0])}）`
+        : values.length
+          ? `例: ${values[Math.floor(values.length / 2)]} なら、定格 ${range(values[Math.floor(values.length / 2)])} の電動機`
+          : '';
+      console.log(`  ※ heater（ヒーター呼び）は、つなぐ電動機の定格電流が「呼びのおおよそ 0.8〜1.2 倍」に入るものを選びます（定格電流にいちばん近い呼び。${example}${example ? '。' : ''}合わないと警告 overload-setting）`);
     }
     // DC のコイルのサージ吸収素子（内蔵かどうか。内蔵でなければ、接点・出力で切るときに外付けのサージキラーが要る）
     {
@@ -628,7 +640,12 @@ const commands: Record<string, () => void> = {
       }
       list = list.filter((n) => n.keys.includes(k));
       if (!list.length) {
-        console.log(`${target} は、どの電線にもつながっていません`);
+        // エアのポートは、チューブのつながりを出す（nets は電気のつながりだけを見る）
+        const tubes = m.tubes.filter((w) => key(w.from.device, w.from.terminal) === k || key(w.to.device, w.to.terminal) === k);
+        if (tubes.length) {
+          const other = (w: (typeof tubes)[number]) => (key(w.from.device, w.from.terminal) === k ? w.to : w.from);
+          console.log(`${target} はエアのポートです。チューブで ${tubes.map((w) => `${other(w).device}.${other(w).terminal}${w.tubeOD ? `（φ${w.tubeOD}）` : ''}`).join('、')} につながっています（nets が出すのは電気のつながりだけです）`);
+        } else console.log(`${target} は、どの電線にもつながっていません`);
         return;
       }
     }
@@ -639,7 +656,7 @@ const commands: Record<string, () => void> = {
     console.log(
       `${list.length} 件${
         closed
-          ? '（接点・開閉器をすべて閉じたとして、つながる範囲。直列に入れた接点の先まで出ます。コイル・ランプなどの負荷は通りません）'
+          ? '（接点・開閉器をすべて閉じ、PLC・センサーの出力もすべて ON としたときに、つながる範囲。直列に入れた接点の先まで出ます。出力のコモンを通じて、同じユニットの出力点もまとめて出ます。コイル・ランプなどの負荷は通りません）'
           : flags.has('--through')
             ? '（機器の中の常時導通も通した範囲。接点・開閉器は通りません。接点を閉じたとして先までたどるには --closed）'
             : '（電線・リンク・ケーブル・端子台でつながる範囲。遮断器の極なども通すには --through、接点も閉じたとして通すには --closed）'
@@ -660,21 +677,31 @@ const commands: Record<string, () => void> = {
       console.error(`機器 ${only} が見つかりません（宣言した機器名を指定します）`);
       process.exit(1);
     }
-    const all = loadLogic(m).filter((l) => !only || l.device === only);
+    const report = logicReport(m);
+    const all = report.loads.filter((l) => !only || l.device === only);
+    const inputs = report.inputs.filter((x) => !only || x.device === only);
     const label = (l: (typeof all)[number]) => {
       const info = m.devices.get(l.device)!;
       return `${loadName(l)}（${info.device.note ?? info.def.name}）`;
     };
+    // 読み返しは接点のつながりだけを見る。電圧・極性・短絡などの誤りがあるときは、先に言う
+    const errors = result.issues.filter((i) => i.severity === 'error').length;
+    if (errors && (all.length || inputs.length))
+      console.log(`※ 配線チェックにエラーが ${errors} 件あります（npm run cnk -- check ${shown(file)}）。読み返しは接点のつながりだけを見るので、極性・電圧・短絡などの誤りは、ここには出ません。先にエラーを直してから、動きを確かめます。\n`);
     const when = all.filter((l) => l.kind === 'when' || l.kind === 'complex');
     // 動かす・表示する負荷を先に、名前の順で
     when.sort((a, b) => Number(b.actuator) - Number(a.actuator) || a.device.localeCompare(b.device, 'ja', { numeric: true }));
     if (when.length) console.log('電圧がかかる条件（接点・出力の組み合わせ）:');
-    for (const l of when) console.log(`  ${label(l)}: ${l.text}`);
+    for (const l of when) {
+      console.log(`  ${label(l)}: ${l.text}`);
+      // 条件に出てくるリレー・接触器が、どの条件で動くか（1 段だけ）
+      for (const v of l.via.slice(0, 4)) console.log(`      └ ${v.device} が動く条件: ${v.text}`);
+    }
     const always = all.filter((l) => l.kind === 'always');
-    const shown = always.filter((l) => l.actuator);
-    if (shown.length) {
+    const visible = always.filter((l) => l.actuator);
+    if (visible.length) {
       console.log('常時（接点を通らずに、電源につながっている。電源表示灯などでなければ、つなぐ端子を確かめる）:');
-      for (const l of shown) console.log(`  ${label(l)}`);
+      for (const l of visible) console.log(`  ${label(l)}`);
     }
     const quiet = always.filter((l) => !l.actuator);
     if (quiet.length) console.log(`常時（電源装置・PLC・センサーなどの電源）: ${[...new Set(quiet.map((l) => l.device))].join('、')}`);
@@ -683,11 +710,15 @@ const commands: Record<string, () => void> = {
       console.log('電圧がかからない:');
       for (const l of never) console.log(`  ${label(l)}: ${l.text}`);
     }
-    if (!all.length) console.log(only ? `${only} には、電線をつないだ負荷（コイル・表示灯など）がありません` : '電線をつないだ負荷（コイル・表示灯・電磁弁・モーターなど）がありません');
+    if (inputs.length) {
+      console.log('安全機器の入力（どの接点が閉じているときに、入力が入る・ループがつながるか）:');
+      for (const x of inputs) console.log(`  ${x.device} ${x.label}: ${x.text}`);
+    }
+    if (!all.length && !inputs.length) console.log(only ? `${only} には、電線をつないだ負荷（コイル・表示灯など）がありません` : '電線をつないだ負荷（コイル・表示灯・電磁弁・モーターなど）がありません');
     else
       console.log(
         '読み方: (a) は a 接点（その機器が動作したとき・押したときに閉じる）、(b) は b 接点（動作していない間・押していない間は閉じている）、(出力) は PLC・センサーの出力が ON のとき。\n' +
-          '意図した動きと合っているかを確かめます（例: 運転表示灯は、接触器の (a) が条件に入っているか。自己保持は「（運転ボタン(a) または 接触器(a)）」になっているか）。\n' +
+          '意図した動きと合っているかを確かめます（例: 運転表示灯は、接触器の (a) が条件に入っているか。自己保持は「（運転ボタン(a) または 接触器(a)）」になっているか。安全入力の 2 チャンネルは、非常停止の b 接点を 1 つずつ通っているか）。\n' +
           'タイマーの時間、PLC のプログラム、機械的な連動は見ていません。',
       );
   },

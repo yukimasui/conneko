@@ -19,7 +19,7 @@ import '@xyflow/react/dist/style.css';
 import './styles.css';
 import iconUrl from './assets/conneko-face.png?inline';
 import { checkDiagram, type CheckIssue, type Severity } from './check/checkDiagram';
-import { loadLogic } from './check/logic';
+import { logicReport } from './check/logic';
 import { buildModel } from './check/model';
 import { wirePatches } from './check/fixes';
 import { DEFAULT_WIRE, WIRE_TYPES } from './data/wires';
@@ -54,7 +54,7 @@ import { useHistory } from './editor/useHistory';
 import { IssuePanel } from './editor/IssuePanel';
 import { DEVICE_DRAG_TYPE, Palette } from './editor/Palette';
 import { QuickAdd } from './editor/QuickAddPopup';
-import type { QuickExtra } from './editor/quickAdd';
+import { contextDefaults, type QuickExtra } from './editor/quickAdd';
 import { hiddenGuide } from './editor/paletteSearch';
 import { usePlaceMemory } from './editor/placeMemory';
 import { KeyHelp } from './editor/KeyHelp';
@@ -1109,14 +1109,41 @@ function Editor() {
     applyWireFixes(issues, ids);
   }, [issues, edges, applyWireFixes]);
 
+  // コネクタは同じ種類（または変換ケーブルのある種類）のコネクタとだけ（ケーブルで）つなげる
+  const isValidConnection = useCallback(
+    (c: Connection | WireFlowEdge) => {
+      if (c.source === c.target && c.sourceHandle === c.targetHandle) return false;
+      // エアのポートはエアのポートとだけ（チューブで）つなぐ
+      if (isAirPort(terminalOf(c.source, c.sourceHandle)) !== isAirPort(terminalOf(c.target, c.targetHandle))) return false;
+      const a = terminalOf(c.source, c.sourceHandle)?.connector;
+      const b = terminalOf(c.target, c.targetHandle)?.connector;
+      return a || b ? !!a && !!b && connectorsMate(a, b) : true;
+    },
+    [terminalOf],
+  );
+
   // 端子から引いた電線を何もないところで離したら、接続先の候補（電源・PLC の空き入出力・リンク）を出す
   const onConnectEnd = useCallback(
     (event: MouseEvent | TouchEvent, state: FinalConnectionState) => {
       setConnecting(false);
       if (state.isValid || state.toHandle || !state.fromNode || !state.fromHandle?.id) return;
       const target = event.target as Element | null;
-      if (!target?.closest('.react-flow__pane')) return;
       const from = { device: state.fromNode.id, terminal: state.fromHandle.id };
+      // 端子が 1 つだけの機器（リンクなど）は、箱の上で離してもその端子につなぐ（小さな端子を狙わなくてよい）
+      const over = target?.closest('.react-flow__node')?.getAttribute('data-id');
+      const node = over && over !== from.device ? nodes.find((n) => n.id === over) : undefined;
+      const only = node ? resolvedOf(node.id, node.data.deviceType)?.terminals : undefined;
+      if (node && only?.length === 1) {
+        const c: Connection = { source: from.device, sourceHandle: from.terminal, target: node.id, targetHandle: only[0].id };
+        const exists = edgesRef.current.some(
+          (e) =>
+            (e.source === c.source && e.sourceHandle === c.sourceHandle && e.target === c.target && e.targetHandle === c.targetHandle) ||
+            (e.source === c.target && e.sourceHandle === c.targetHandle && e.target === c.source && e.targetHandle === c.sourceHandle),
+        );
+        if (!exists && isValidConnection(c)) onConnect(c);
+        return;
+      }
+      if (!target?.closest('.react-flow__pane')) return;
       // エアのポートは、流れの向きが合うエア機器の候補を出す（電気の接続先は出さない）
       if (isAirPort(terminalOf(from.device, from.terminal))) {
         const cands = airCandidates(diagram, from, deviceDefinitions, getDeviceDefinition);
@@ -1147,7 +1174,7 @@ function Editor() {
         findable: !conn,
       });
     },
-    [terminalOf, screenToFlowPosition, diagram],
+    [terminalOf, screenToFlowPosition, diagram, nodes, resolvedOf, isValidConnection, onConnect],
   );
 
   // インスペクタの「つなぐ機器を選ぶ」: 候補はコネクタの外側（電線が出る向きへ少し離した位置）に置く
@@ -1176,29 +1203,24 @@ function Editor() {
     [diagram, notify],
   );
 
-  // コネクタは同じ種類（または変換ケーブルのある種類）のコネクタとだけ（ケーブルで）つなげる
-  const isValidConnection = useCallback(
-    (c: Connection | WireFlowEdge) => {
-      if (c.source === c.target && c.sourceHandle === c.targetHandle) return false;
-      // エアのポートはエアのポートとだけ（チューブで）つなぐ
-      if (isAirPort(terminalOf(c.source, c.sourceHandle)) !== isAirPort(terminalOf(c.target, c.targetHandle))) return false;
-      const a = terminalOf(c.source, c.sourceHandle)?.connector;
-      const b = terminalOf(c.target, c.targetHandle)?.connector;
-      return a || b ? !!a && !!b && connectorsMate(a, b) : true;
-    },
-    [terminalOf],
-  );
-
   // --- 編集 ---
   // 電線を 2 本以上選んでいて、機器を選んでいない（または範囲選択で機器も 2 台以上選んだ）ときは、電線をまとめて編集する
   const selectedNodes = nodes.filter((n) => n.selected);
   const selectedEdges = edges.filter((e) => e.selected);
   const multiWire = selectedEdges.length > 1 && selectedNodes.length !== 1;
   const selectedNode = multiWire ? undefined : selectedNodes[0];
+  // 図面に合わせた既定の機種（AC の電源だけの図面なら、表示灯は AC のもの）。置いてある機種の組み合わせが変わったときだけ求める
+  const placedTypes = [...new Set(diagram.devices.map((d) => d.type))].sort().join('\n');
+  const placeHint = useMemo(() => contextDefaults(placedTypes.split('\n').flatMap((t) => getDeviceDefinition(t) ?? [])), [placedTypes]);
+
   // 選んだ機器の「電圧がかかる条件」（動きの読み返し。機器を選んでいる間だけ求める）
   const selectedId = selectedNode?.id;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const selectedLogic = useMemo(() => (selectedId ? loadLogic(buildModel(diagram, getDeviceDefinition, () => {})).filter((l) => l.device === selectedId) : []), [topo, selectedId]);
+  const selectedLogic = useMemo(() => {
+    if (!selectedId) return undefined;
+    const report = logicReport(buildModel(diagram, getDeviceDefinition, () => {}));
+    return { loads: report.loads.filter((l) => l.device === selectedId), inputs: report.inputs.filter((x) => x.device === selectedId) };
+  }, [topo, selectedId]);
   const selectedEdge = selectedNode ? undefined : selectedEdges[0];
 
   const renameDevice = useCallback(
@@ -2001,6 +2023,7 @@ function Editor() {
         <>
         <Palette
           memory={placeMemory.mem}
+          hint={placeHint}
           onMemory={placeMemory.update}
           onAdd={(type) => placeType(type)}
           onDragType={placeMemory.remember}
@@ -2323,6 +2346,7 @@ function Editor() {
           y={quickAdd.y}
           at={quickAdd.at}
           last={placeMemory.mem.last}
+          hint={placeHint}
           recent={placeMemory.mem.recent}
           extras={quickExtras}
           heading={quickAdd.connectFrom ? `${quickAdd.connectFrom.device}.${quickAdd.connectFrom.terminal} につなぐ機器を置く` : undefined}

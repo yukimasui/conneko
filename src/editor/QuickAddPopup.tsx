@@ -12,6 +12,8 @@ interface Props {
   at: { x: number; y: number };
   /** ファミリーごとに前に選んだ機種と、最近置いた機種 */
   last: Record<string, string>;
+  /** 図面に合わせた既定の機種（前に選んだ機種がないファミリーで使う） */
+  hint?: Record<string, string>;
   recent: string[];
   /** 機器のほかに出す候補（回路テンプレートなど）。検索に合えば見出しの下に出す */
   extras: QuickExtra[];
@@ -36,7 +38,7 @@ interface VariantMode {
  * クイック追加: キャンバスの上に出す小さな検索窓。打って ↑↓ で選び、Enter でその位置に置く。
  * 機種が複数あるファミリーは、→ でその場で機種の一覧に切り替える（← か、空のときの Backspace で戻る）
  */
-export function QuickAdd({ x, y, at, last, recent, extras, heading, onPlace, onPickExtra, onClose }: Props) {
+export function QuickAdd({ x, y, at, last, hint, recent, extras, heading, onPlace, onPickExtra, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -45,7 +47,7 @@ export function QuickAdd({ x, y, at, last, recent, extras, heading, onPlace, onP
   const [active, setActive] = useState(0);
   const [variant, setVariant] = useState<VariantMode | null>(null);
 
-  const rows = useMemo(() => (variant ? [] : quickAddRows({ query, families: deviceFamilies, last, recent, extras })), [variant, query, last, recent, extras]);
+  const rows = useMemo(() => (variant ? [] : quickAddRows({ query, families: deviceFamilies, last, hint, recent, extras })), [variant, query, last, hint, recent, extras]);
   const variants = useMemo(() => (variant ? variantRows(variant.family, query) : []), [variant, query]);
   const count = variant ? variants.length : rows.length;
 
@@ -74,7 +76,7 @@ export function QuickAdd({ x, y, at, last, recent, extras, heading, onPlace, onP
 
   const openVariants = (family: DeviceFamily, index: number) => {
     const list = family.members;
-    const cur = placeDefault(family, last);
+    const cur = placeDefault(family, last, hint);
     setVariant({ family, prevQuery: query, prevActive: index });
     setQuery('');
     setActive(Math.max(0, list.findIndex((d) => d.type === cur.type)));
@@ -165,7 +167,7 @@ export function QuickAdd({ x, y, at, last, recent, extras, heading, onPlace, onP
         {variant ? (
           variants.length ? (
             variants.map((d, i) => {
-              const mark = d.type === last[variant.family.id] ? '前回' : d.type === variant.family.defaultType ? '既定' : '';
+              const mark = d.type === last[variant.family.id] ? '前回' : d.type === hint?.[variant.family.id] ? '図面に合う' : d.type === variant.family.defaultType ? '既定' : '';
               return (
                 <div
                   key={d.type}

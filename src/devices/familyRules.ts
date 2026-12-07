@@ -81,7 +81,7 @@ export const FAMILY_RULES: FamilyRule[] = [
   {
     id: 'elb',
     name: '漏電ブレーカー',
-    keywords: ['漏電遮断器', 'ELB', 'NV'],
+    keywords: ['漏電遮断器', 'ELB', 'NV', 'ELCB', 'earth leakage breaker', 'RCD'],
     test: named(/^漏電遮断器/),
     default: 'mitsubishi.nv32-sv.3p',
     facets: [{ label: '用途', value: (d) => paren(d) ?? '一般' }, { label: '極数', value: poles }, { label: 'シリーズ', value: series }],
@@ -89,12 +89,12 @@ export const FAMILY_RULES: FamilyRule[] = [
   {
     id: 'mccb',
     name: 'ノーヒューズブレーカー',
-    keywords: ['ノーヒューズ遮断器', '配線用遮断器', 'MCCB', 'NFB', 'NF'],
+    keywords: ['ノーヒューズ遮断器', '配線用遮断器', 'MCCB', 'NFB', 'NF', 'circuit breaker', 'molded case'],
     test: named(/^ノーヒューズ遮断器/),
     default: 'mitsubishi.nf32-sv.3p',
     facets: [{ label: '用途', value: (d) => paren(d) ?? '一般' }, { label: '極数', value: poles }, { label: 'シリーズ', value: series }],
   },
-  { id: 'cp', name: 'サーキットプロテクタ', keywords: ['CP'], test: named(/^サーキットプロテクタ/), default: 'mitsubishi.cp30-ba.2p', facets: [{ label: '極数', value: poles }] },
+  { id: 'cp', name: 'サーキットプロテクタ', keywords: ['CP', 'circuit protector'], test: named(/^サーキットプロテクタ/), default: 'mitsubishi.cp30-ba.2p', facets: [{ label: '極数', value: poles }] },
   { id: 'fuse', name: 'ヒューズホルダ', keywords: ['ヒューズ', '筒形ヒューズ', 'FUSE'], test: named(/^ヒューズホルダ/), default: 'generic.fuse-holder.2p', facets: [{ label: '極数', value: poles }] },
   { id: 'spd', name: 'サージ保護デバイス', keywords: ['SPD', '避雷器', 'サージプロテクタ', 'サージアブソーバ'], test: named(/^サージ保護デバイス/), default: 'generic.spd.1p', facets: [{ label: '相', value: paren }] },
   { id: 'surge-killer', name: 'サージキラー', keywords: ['サージ吸収器', 'スパークキラー', 'CR', 'ダイオード', 'コイルサージ'], test: named(/^サージキラー/), default: 'generic.surge-killer.cr', facets: [{ label: '種類', value: paren }] },
@@ -104,7 +104,7 @@ export const FAMILY_RULES: FamilyRule[] = [
   {
     id: 'mc',
     name: '電磁接触器',
-    keywords: ['マグネットスイッチ', 'マグネット', 'MC', 'コンタクタ', 'MSO', '電磁開閉器'],
+    keywords: ['マグネットスイッチ', 'マグネット', 'MC', 'コンタクタ', 'MSO', '電磁開閉器', 'magnetic contactor', 'magnet switch', 'starter'],
     // 電磁開閉器（電磁接触器にサーマルリレーを直結した MSO-T）も同じファミリーに入れ、「サーマルリレー」の観点で分ける
     test: named(/^電磁(接触器|開閉器)/),
     default: 'mitsubishi.s-t21.ac200v',
@@ -114,12 +114,12 @@ export const FAMILY_RULES: FamilyRule[] = [
       { label: 'フレーム', value: series },
     ],
   },
-  { id: 'thr', name: 'サーマルリレー', keywords: ['THR', '過負荷'], test: named(/^サーマルリレー/), default: 'mitsubishi.th-t18' },
+  { id: 'thr', name: 'サーマルリレー', keywords: ['THR', '過負荷', 'thermal overload relay'], test: named(/^サーマルリレー/), default: 'mitsubishi.th-t18' },
   { id: 'contactor-relay', name: 'コンタクタリレー', keywords: ['電磁継電器'], test: named(/^電磁継電器/), facets: [{ label: '操作コイル', value: coil }] },
   {
     id: 'relay',
     name: 'リレー',
-    keywords: ['CR', 'ミニチュアリレー'],
+    keywords: ['CR', 'ミニチュアリレー', 'relay'],
     test: named(/^(リレー|スリムリレー)/),
     default: 'omron.my2n.dc24',
     facets: [{ label: '接点', value: paren }, { label: '操作コイル', value: coil }],
@@ -134,10 +134,10 @@ export const FAMILY_RULES: FamilyRule[] = [
     facets: [{ label: '取付け', value: (d) => (/DIN/.test(d.name) ? 'DIN レール' : /ソケット/.test(d.name) ? 'ソケット' : undefined) }],
   },
   // --- 電源ユニット ---
-  { id: 'dc-psu', name: 'DC24V 電源', keywords: ['スイッチング電源', '直流電源', 'パワーサプライ'], test: named(/スイッチング電源|^DC24V 電源/), default: 'generic.psu.dc24v' },
+  { id: 'dc-psu', name: 'DC24V 電源', keywords: ['スイッチング電源', '直流電源', 'パワーサプライ', 'power supply', 'PSU'], test: named(/スイッチング電源|^DC24V 電源/), default: 'generic.psu.dc24v' },
   { id: 'plc-psu', name: 'PLC 電源ユニット', test: named(/^PLC 電源ユニット/), hidden: true },
   // --- 端子台・ケーブル ---
-  { id: 'terminal-block', name: '端子台', test: named(/^端子台/), default: 'generic.terminal-block.6p' },
+  { id: 'terminal-block', name: '端子台', keywords: ['terminal block', 'TB'], test: named(/^端子台/), default: 'generic.terminal-block.6p' },
   {
     id: 'mil-terminal',
     name: 'MIL 変換端子台',
@@ -155,7 +155,7 @@ export const FAMILY_RULES: FamilyRule[] = [
     test: (d) => d.category === 'terminal' && /ケーブル/.test(d.name),
   },
   // --- 負荷 ---
-  { id: 'motor', name: 'モーター', keywords: ['電動機', '誘導電動機'], test: named(/電動機/), default: 'generic.motor.3p' },
+  { id: 'motor', name: 'モーター', keywords: ['電動機', '誘導電動機', 'motor'], test: named(/電動機/), default: 'generic.motor.3p' },
   {
     id: 'inverter',
     name: 'インバーター',
@@ -191,9 +191,9 @@ export const FAMILY_RULES: FamilyRule[] = [
   },
   { id: 'robot-controller', name: 'ロボットコントローラー', keywords: ['ロボット制御装置', 'コントローラ'], test: named(/^ロボットコントローラー/) },
   // --- 操作・表示 ---
-  { id: 'pushbutton', name: '押しボタンスイッチ', keywords: ['PB', '押釦'], test: named(/押しボタンスイッチ/, 'control'), default: 'fuji.ar22f0r-11' },
+  { id: 'pushbutton', name: '押しボタンスイッチ', keywords: ['PB', '押釦', 'push button', 'pushbutton'], test: named(/押しボタンスイッチ/, 'control'), default: 'fuji.ar22f0r-11' },
   { id: 'selector', name: 'セレクタスイッチ', keywords: ['切替スイッチ', 'COS'], test: named(/^セレクタスイッチ/) },
-  { id: 'lamp', name: '表示灯', keywords: ['パイロットランプ', 'PL'], test: named(/^表示灯/), default: 'generic.pilot-lamp.dc24v' },
+  { id: 'lamp', name: '表示灯', keywords: ['パイロットランプ', 'PL', 'pilot lamp', 'indicator'], test: named(/^表示灯/), default: 'generic.pilot-lamp.dc24v' },
   { id: 'buzzer', name: 'ブザー', test: named(/^ブザー/) },
   {
     id: 'signal-tower',
@@ -305,7 +305,7 @@ export const FAMILY_RULES: FamilyRule[] = [
   { id: 'flow-sensor', name: '流量センサ', test: named(/^流量センサ/) },
   { id: 'sensor-cable', name: 'センサーケーブル', keywords: ['M8', 'M12', 'コネクタケーブル'], test: named(/センサー用コネクタケーブル/) },
   // --- 安全機器 ---
-  { id: 'estop', name: '非常停止スイッチ', keywords: ['非常停止', 'EMG', '非停'], test: named(/非常停止/) },
+  { id: 'estop', name: '非常停止スイッチ', keywords: ['非常停止', 'EMG', '非停', 'emergency stop', 'e-stop', 'estop'], test: named(/非常停止/) },
   {
     id: 'interlock',
     name: 'セーフティインタロックスイッチ',

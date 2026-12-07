@@ -63,6 +63,8 @@ interface PaletteProps {
   /** 置いたときの記憶（最近使った機器・前に選んだ機種・折りたたみ） */
   memory: PlaceMemory;
   onMemory: (m: PlaceMemory) => void;
+  /** 図面に合わせた既定の機種（前に選んだ機種がないファミリーで使う） */
+  hint?: Record<string, string>;
   /** 機器を（表示中の中央付近に）置く。置いた機種は呼び出し側で覚える */
   onAdd: (type: string) => void;
   /** ドラッグを始めた機種を覚える（置くのはキャンバスへのドロップ） */
@@ -71,7 +73,7 @@ interface PaletteProps {
   onPick: (familyId: string, initial: string, onChosen: (type: string) => void) => void;
 }
 
-export function Palette({ memory, onMemory, onAdd, onDragType, onPick }: PaletteProps) {
+export function Palette({ memory, hint, onMemory, onAdd, onDragType, onPick }: PaletteProps) {
   const [query, setQuery] = useState('');
   const [maker, setMaker] = useState<string>('');
 
@@ -108,8 +110,8 @@ export function Palette({ memory, onMemory, onAdd, onDragType, onPick }: Palette
   const entries: Entry[] = deviceFamilies.flatMap((family) => {
     const members = family.members.filter((d) => !maker || makerOf(d) === maker);
     if (!members.length) return [];
-    const last = memory.last[family.id];
-    const def = members.find((d) => d.type === last) ?? members.find((d) => d.type === family.defaultType) ?? members[0];
+    const find = (type: string | undefined) => (type ? members.find((d) => d.type === type) : undefined);
+    const def = find(memory.last[family.id]) ?? find(hint?.[family.id]) ?? find(family.defaultType) ?? members[0];
     return [{ family, members, def }];
   });
 

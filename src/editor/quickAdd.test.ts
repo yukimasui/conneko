@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { deviceFamilies } from '../devices/families';
-import { DEVICES_BEFORE_EXTRAS, MORE_SECTION, POPULAR_FAMILIES, POPULAR_SECTION, RECENT_SECTION, RESULT_SECTION, groupRows, placeDefault, quickAddRows, searchExtras, variantRows, type QuickExtra } from './quickAdd';
+import { getDeviceDefinition } from '../devices/registry';
+import { DEVICES_BEFORE_EXTRAS, MORE_SECTION, POPULAR_FAMILIES, POPULAR_SECTION, RECENT_SECTION, RESULT_SECTION, contextDefaults, groupRows, placeDefault, quickAddRows, searchExtras, variantRows, type QuickExtra } from './quickAdd';
 import { rememberType, type PlaceMemory } from './placeMemory';
 
-const base = { families: deviceFamilies, last: {}, recent: [] as string[] };
+const base = { families: deviceFamilies, last: {}, recent: [] as string[], hint: {} as Record<string, string> };
 const first = (query: string, opt: Partial<typeof base> = {}) => {
   const r = quickAddRows({ ...base, ...opt, query })[0];
   return r?.kind === 'device' ? r : undefined;
@@ -49,6 +50,20 @@ describe('クイック追加の候補', () => {
     expect(first('電磁接触器', { last: { mc: prev } })?.def.type).toBe(prev);
     // 前に選んだ機種がなくなっていれば既定
     expect(placeDefault(mc, { mc: 'nothing' }).type).toBe(mc.defaultType);
+  });
+
+  it('AC の電源だけの図面では、表示灯の既定を AC のものにする（DC 電源があれば DC24V。前に選んだ機種があればそれ）', () => {
+    const defs = (...types: string[]) => types.map((t) => getDeviceDefinition(t)!);
+    const lamp = deviceFamilies.find((f) => f.id === 'lamp')!;
+    expect(placeDefault(lamp, {}).type).toBe('generic.pilot-lamp.dc24v');
+    const acOnly = contextDefaults(defs('generic.power-source.3p200v', 'mitsubishi.s-t10.ac200v'));
+    expect(placeDefault(lamp, {}, acOnly).type).toBe('generic.pilot-lamp.ac');
+    expect(first('表示灯', { hint: acOnly })?.def.type).toBe('generic.pilot-lamp.ac');
+    // DC24V 電源がある図面・何も置いていない図面では、そのまま
+    expect(contextDefaults(defs('generic.power-source.3p200v', 'generic.psu.dc24v'))).toEqual({});
+    expect(contextDefaults([])).toEqual({});
+    // 前に選んだ機種が先
+    expect(placeDefault(lamp, { lamp: 'generic.pilot-lamp.dc24v' }, acOnly).type).toBe('generic.pilot-lamp.dc24v');
   });
 
   it('装着用の部品（PLC の入出力ユニット）は、ほかの機器より後ろに出す', () => {

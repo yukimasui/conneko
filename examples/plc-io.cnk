@@ -23,9 +23,17 @@ wire KIV 1.25sq black {
 }
 E: PS1.PE -- PSU1.PE -- PLC1.FG  green 2sq
 
+// DC24V は、電源の端子からリンク <P24>・<N24> にして配る（センサーのリード線は中継点にしない。1 本ずつリンクから取る）
 wire KIV 0.75sq blue {
-  P24: PSU1.+V1 -- PLC1.24V+ -- IN1.COM0 -- PH1.BN -- PH2.BN
-  N24: PSU1.-V1 -- PLC1.24V- -- PH1.BU -- PH2.BU
+  P24: PSU1.+V1 -- <P24>
+  N24: PSU1.-V1 -- <N24>
+  P24: <P24> -- PLC1.24V+
+  N24: <N24> -- PLC1.24V-
+  P24: <P24> -- IN1.COM0
+  P24: <P24> -- PH1.BN
+  N24: <N24> -- PH1.BU
+  P24: <P24> -- PH2.BN
+  N24: <N24> -- PH2.BU
   R000: PH1.BK -- IN1.R000
   R001: PH2.BK -- PLC1.R001
 }
