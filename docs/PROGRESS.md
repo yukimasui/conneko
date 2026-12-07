@@ -12,6 +12,8 @@
     「AI に頼む」（AiDialog.tsx）、回路テンプレート（TemplateDialog.tsx）、図面の中を探す（FindPopup.tsx）、線番の自動付け、電線のまとめて編集、上のバーを 1 段に
   - チェック: `interlock-missing`（src/check/states.ts の `checkInterlocks`）、`device-unwired`・`wire-no-mismatch`・`io-wire-no`、電線の呼び名（src/check/wireName.ts）、原因・直し方を添えた文
   - コマンド（scripts/cnk.ts）: `guide`・`rules`・`values`・`devices`・`terminals`（接点の組・ピンとネジ端子の対応）・`io`・`nets`・`templates`・`template`・`prompt`、`check -`（標準入力）
+  - 動きの読み返し（src/check/logic.ts の `loadLogic`）: 負荷ごとの「電圧がかかる条件」を、接点・出力の経路から式にする。コマンド `logic`、画面下の「動きの確認」（src/editor/LogicList.tsx）、
+    右のパネルの「電圧がかかる条件」（Inspector.tsx の `LogicInfo`）。同じ結果から、注意 `contact-not-switching`・`surge-missing`（`checkLoadLogic`。サージ吸収素子の内蔵は src/devices/surge.ts）
 - v0.6.49: 配線言語のエディタで、候補が出ているときの Tab を候補の確定にした（`acceptCompletion` を `indentWithTab` より前に）
 - v0.6.48: 配線言語のエディタを CodeMirror 6 に（src/editor/cnkEditor.ts）。入力候補（src/lang/complete.ts の `complete`）、色分け、誤りの波線と行の印（ADR-006）
 - v0.6.47: 配線言語（試験的。src/lang/ の `compile`・`checkSource`・`printDiagram`・`inheritFromBase`、src/editor/LangDialog.tsx、scripts/cnk.ts、examples/*.cnk、docs/wiring-language.md・wiring-language-survey.md、ADR-005）
@@ -199,7 +201,13 @@
 これを受けて、`src/check/motorControl.ts` に操作回路のチェック（`coil-always-on`・`overload-contact-unused`・`overload-contact-bypass`・`overload-setting`・`estop-bypass`・`estop-restart`・`estop-reset-start`・`nc-contact-bypass`）を足し、
 見本と回路テンプレートを、セーフティリレーで切る接触器 2 台の二次側（R3/S3/T3・R4/S4）から受電する形に直した。
 
-- 残っていること: チェックは回路の動き（シーケンス）を確かめない。サージキラーの有無・機械的インタロック・DC24V の分岐ごとの保護は、決まりとして文に書いてあるだけ（[known-limitations.md](known-limitations.md) の「モーターの操作回路・回路の動き」）
+- 5 回目の試験のあとに足したもの（試験で残った「動きを見ない」「サージキラーを見ない」への対応）:
+  - 動きの読み返し。チェックが正誤を決めるのではなく、配線から読み返した条件（`PB1(b) かつ THR1(b) かつ（MC1(a) または PB2(a)）`）を見せて、書いた人が意図と比べる。
+    4 回目の画面 F の図面（表示灯を補助 a 接点の電源側につないだ）には、注意 `contact-not-switching` が出る
+  - DC のコイルのサージキラーの注意 `surge-missing`（5 回目のあとの非常停止の課題で、運転用の接触器に付いていなかったもの。MY リレーは内蔵しない、SD-T・SRD-T は内蔵とみなす＝推定）
+  - セーフティリレー G9SA-301 の端子の説明にリセットの配線、サーマルリレーの `terminals` にヒーター呼びの選び方、`check` の最後に `logic` の案内
+  - まとめて選んだ機器の 1 台をクリックすると、その 1 台だけを選ぶ（テンプレートを入れた直後にクリックしても、右のパネルに別の機器が出ていた）
+- 残っていること: 動きの読み返しは条件を並べるだけで、正しい動きかどうかは判定しない（タイマー・PLC のプログラム・機械的な連動は見ない）。AC のコイルのサージキラー・機械的インタロック・DC24V の分岐ごとの保護は、決まりとして文に書いてあるだけ（[known-limitations.md](known-limitations.md) の「モーターの操作回路・回路の動き」）
 - 確かめられていないこと: 実際の盤・実機での確認はしていない。チェックの結果は、出典のある値と設計の慣例にもとづく参考の指摘
 
 ## 次にやること（ユーザーの判断待ち）

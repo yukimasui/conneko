@@ -8,6 +8,7 @@ import { ioName, parseIoName, resolveDevice } from '../devices/resolve';
 import { familyOf } from '../devices/families';
 import { deviceModel, paramOptions, paramsWithDefaults, type DeviceDefinition, type ParamValues, type SafetyRating, type Termination } from '../devices/types';
 import type { CheckIssue } from '../check/checkDiagram';
+import type { LoadLogic } from '../check/logic';
 import { busAccepts, plugInPinOf, serialOutputOf, type BusLayout } from '../model/bus';
 import { CABLE_WIRE_TYPE, type Sheet } from '../model/diagram';
 import { hasEstimates } from '../devices/estimates';
@@ -28,6 +29,8 @@ interface Props {
   params: Map<string, ParamValues | undefined>;
   bus: BusLayout;
   issues: CheckIssue[];
+  /** 選んだ機器の、電圧がかかる条件（動きの読み返し） */
+  logic?: LoadLogic[];
   wireDefaults: WireDefaults;
   onWireDefaultsChange: (d: WireDefaults) => void;
   /** 引いた電線の色・太さを、回路に合わせて自動で直すか */
@@ -214,6 +217,25 @@ function WireFields({ value, onChange }: { value: WireDefaults; onChange: (patch
         </div>
       </label>
     </>
+  );
+}
+
+/** 動きの読み返し: 選んだ機器（コイル・表示灯・電磁弁・電動機など）に、電圧がかかる条件 */
+function LogicInfo({ logic }: { logic: LoadLogic[] }) {
+  // 電源装置・PLC などの「常時」は出さない（動かす・表示する負荷と、接点で入り切りされるものだけ）
+  const shown = logic.filter((l) => l.actuator || l.kind === 'when');
+  if (!shown.length) return null;
+  return (
+    <div className="device-logic" title="接点・出力の開閉だけから求めた条件です。タイマーの時間、PLC のプログラム、機械的な連動は見ていません">
+      <div className="device-logic__title">電圧がかかる条件</div>
+      {shown.map((l) => (
+        <div key={l.part ?? ''} className={`device-logic__row${l.kind === 'always' || l.kind === 'never' ? ' is-fixed' : ''}`}>
+          {l.part ? `${l.part}: ` : ''}
+          {l.text}
+        </div>
+      ))}
+      <div className="device-logic__note">(a) は a 接点（動作・押したときに閉じる）、(b) は b 接点（動作していない間は閉じている）。意図した動きと合っているかを確かめます</div>
+    </div>
   );
 }
 
@@ -440,6 +462,7 @@ export function Inspector(props: Props) {
               )}
               {def.description && <p className="muted small">{def.description}</p>}
             </div>
+            <LogicInfo logic={props.logic ?? []} />
             {def.bus && !def.bus.host && <MountInfo node={node} def={def} props={props} />}
             {def.bus?.host && !props.valveDevices?.has(node.id) && <BusHostInfo id={node.id} bus={props.bus} />}
             {props.valveDevices?.has(node.id) && !node.data.mount && (

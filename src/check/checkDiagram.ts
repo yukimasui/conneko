@@ -35,6 +35,7 @@ import {
   type Severity,
 } from './model';
 import { checkBreakerCapacity, computeProtection } from './protection';
+import { checkLoadLogic } from './logic';
 import { checkMotorControl } from './motorControl';
 import { checkSafety } from './safety';
 import { checkSignals } from './signals';
@@ -84,6 +85,7 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   checkSignals(m, push);
   const safetyDriven = checkSafety(m, push);
   checkMotorControl(m, push, safetyDriven);
+  checkLoadLogic(m, push);
   checkWireColors(m, push);
   checkWireNumbers(m, push);
   checkWireNoMismatch(m, push);

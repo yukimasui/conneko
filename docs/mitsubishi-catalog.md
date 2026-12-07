@@ -75,6 +75,8 @@ PLC は [mitsubishi-plc-catalog.md](mitsubishi-plc-catalog.md)、安全コント
 - **電磁接触器**: 盤でよく使う T20・T21・T25・T32 フレームを追加（AC200V コイル）。T20 は T12 と、T25 は T21 と外形・端子配列が同じなので、
   `buildMsT20Frame`（`mitsubishi-s-t20.ts`）・`buildMsT21Frame`（`mitsubishi-s-t21.ts`）で作る。直流操作品は SD-T20 DC24V を追加（SD-T12・SD-T21 は収録済み）。
   共通の描画部品・コイルの受電条件は `src/devices/mitsubishi/ms-t.ts`。
+  直流操作形（SD-T12・SD-T20・SD-T21、SRD-T5）は、コイルのサージ吸収素子を内蔵するものとして扱う（`coilSurgeSuppressed: true`。外付けのサージキラーがなくても注意 `surge-missing` を出さない）。
+  これは「PLC のトランジスタ出力で直接駆動できる」という資料の記述からの推定で、内蔵と明記した箇所は確かめられていない（機器定義の `estimated` に書いてある）。
 - **補助継電器**: 電磁継電器 SR-T5 の 3 種類の接点配列（5a / 4a1b / 3a2b）と、PLC のトランジスタ出力で直接駆動できる直流操作形 SRD-T5 4a1b DC24V。
   接点配列で端子番号が変わる（a 接点 13-14 と b 接点 11-12 など）ので、配列ごとに別の type にした（`buildSrT5`）。
 - **サーマルリレー**: S-T21 / S-T25 と組み合わせる TH-T25 を追加。

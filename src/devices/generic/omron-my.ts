@@ -126,7 +126,7 @@ export function buildMy(poles: 2 | 4, coil: Coil): DeviceDefinition {
     led: { x: W - 10, y: 53, color: dc ? '#3ad45a' : '#ff4a3a' },
   };
   const rating = poles === 2 ? 'AC220V 5A / DC24V 5A（抵抗負荷）' : 'AC220V 3A / DC24V 3A（抵抗負荷）';
-  return buildRelaySocket({
+  const def = buildRelaySocket({
     type: `omron.my${poles}n.${coil}`,
     name: `リレー（${poles}c、ソケット付き）`,
     model: `${name} ${c.model} + ${socket}`,
@@ -152,6 +152,8 @@ export function buildMy(poles: 2 | 4, coil: Coil): DeviceDefinition {
     loadCurrent: c.current,
     socketName: socket,
   });
+  // MY2N・MY4N（型式に D2 の付かないもの）は、動作表示 LED だけで、コイルのサージ吸収用ダイオードは内蔵していない
+  return dc ? { ...def, coilSurgeSuppressed: false } : def;
 }
 
 /** PYF08A-E の端子番号の印字位置（1・2 段目は下、3・4 段目は上） */

@@ -709,6 +709,16 @@ export interface DeviceDefinition {
    * 書いた機器（または説明・端子の説明に「推定」とある機器）は、画面・部品表・チェック結果に「推定を含む」と表示する
    */
   estimated?: string;
+  /**
+   * サージ吸収素子（サージキラー。コイルに並列につないで、切ったときのサージ電圧を吸収する部品）。
+   * チェックは、コイルの両端につないであれば「サージキラーあり」とみなす
+   */
+  surgeAbsorber?: boolean;
+  /**
+   * コイルのサージ吸収素子を内蔵している（外付けのサージキラーが要らない）。メーカーの資料で確かめた機器だけに書く。
+   * 省略した機器でも、説明（description）に「サージ電圧保護回路付き」「サージキラー付き」「サージ吸収ダイオード付き」と書いてあれば内蔵とみなす（src/devices/surge.ts）
+   */
+  coilSurgeSuppressed?: boolean;
   /** 展開図の記号に切り出すときの補足（自動の切り出しで決めきれない機器だけに書く。src/schematic/elements.ts） */
   schematic?: SchematicHint;
   /**

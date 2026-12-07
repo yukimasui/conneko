@@ -139,10 +139,10 @@ const SPEC: Record<string, Partial<TerminalDef>> = {
   T21: { role: 'supply', supply: TEST, function: 'test-output', channel: 2 },
   T22: { function: 'safety-input', channel: 2 },
   // T31-T32 間にリセットボタンと接触器の b 接点（フィードバックループ）を直列に入れる
-  T31: { function: 'edm' },
-  T32: { function: 'reset' },
+  T31: { function: 'edm', note: 'T31–T32 の間に、接触器の b 接点（ミラー接点）と、手動リセットならリセットボタン（a 接点）を直列に入れる' },
+  T32: { function: 'reset', note: 'T31 から、接触器の b 接点・リセットボタンを通って戻る側' },
   // A-B を短絡すると自動リセットになる
-  A: { function: 'reset-auto' },
+  A: { function: 'reset-auto', note: '手動リセット（リセットボタンを使う）なら、A・B はつながない' },
   B: { function: 'reset-auto' },
 };
 

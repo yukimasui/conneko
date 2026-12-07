@@ -2,10 +2,11 @@ import { useState } from 'react';
 import type { CheckIssue, Severity } from '../check/checkDiagram';
 import type { Diagram } from '../model/diagram';
 import { ConnectionList } from './ConnectionList';
+import { LogicList } from './LogicList';
 
 const SEVERITY_NAMES: Record<Severity, string> = { error: 'エラー', warning: '警告', info: '情報' };
 
-type Tab = 'issues' | 'connections';
+type Tab = 'issues' | 'connections' | 'logic';
 
 interface Props {
   issues: CheckIssue[];
@@ -17,7 +18,7 @@ interface Props {
   onFix: (issues: CheckIssue[]) => void;
 }
 
-/** 画面下のパネル（配線チェックの結果と、接続リスト） */
+/** 画面下のパネル（配線チェックの結果、接続リスト、動きの確認） */
 export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, onFix }: Props) {
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<Tab>('issues');
@@ -51,6 +52,14 @@ export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, on
         <button type="button" className={`issues__tab${tab === 'connections' && open ? ' is-active' : ''}`} onClick={() => show('connections')}>
           <span className="panel-title">接続リスト</span>
           <span className="badge">{diagram.wires.length}</span>
+        </button>
+        <button
+          type="button"
+          className={`issues__tab${tab === 'logic' && open ? ' is-active' : ''}`}
+          title="コイル・表示灯・電磁弁・モーターごとに、どの接点・出力が閉じたときに電圧がかかるかを並べます（意図した動きかどうかを読んで確かめる）"
+          onClick={() => show('logic')}
+        >
+          <span className="panel-title">動きの確認</span>
         </button>
         {fixable.length > 1 && (
           <button
@@ -89,6 +98,7 @@ export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, on
         </ul>
       )}
       {open && tab === 'connections' && <ConnectionList diagram={diagram} onSelectWire={onSelectWire} onJump={onJump} />}
+      {open && tab === 'logic' && <LogicList diagram={diagram} onJump={onJump} />}
     </section>
   );
 }

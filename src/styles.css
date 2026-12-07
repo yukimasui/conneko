@@ -1044,6 +1044,34 @@ textarea {
 .io-head small {
   grid-column: 2;
 }
+/* 動きの読み返し（選んだ機器に電圧がかかる条件） */
+.device-logic {
+  margin: 8px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid #2563eb;
+  border-radius: 4px;
+  background: #f8fafc;
+  font-size: 12px;
+}
+.device-logic__title {
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+.device-logic__row {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.device-logic__row.is-fixed {
+  font-family: inherit;
+  color: #92400e;
+}
+.device-logic__note {
+  margin-top: 4px;
+  color: #64748b;
+  font-size: 11px;
+}
 .safety-badge {
   display: inline-block;
   margin-top: 4px;
@@ -1479,6 +1507,19 @@ textarea {
   margin-right: 5px;
   vertical-align: -1px;
   border: 1px solid rgba(0, 0, 0, 0.25);
+}
+/* --- 動きの確認（負荷ごとの、電圧がかかる条件） --- */
+.logic-list .conn-table td.logic-list__when {
+  white-space: normal;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #1e3a8a;
+}
+.logic-list .conn-table tr.is-fixed td.logic-list__when {
+  font-family: inherit;
+  color: var(--muted);
+}
+.logic-list__note {
+  line-height: 1.5;
 }
 .conn-links {
   display: flex;

@@ -23,6 +23,8 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { loadLogic, loadName } from '../src/check/logic';
+import { coilSurgeSuppressed, hasInductiveCoil } from '../src/devices/surge';
 import { buildModel, key, UnionFind, type Model } from '../src/check/model';
 import { CABLE_SPECS } from '../src/data/cables';
 import { TERMINATIONS } from '../src/data/terminations';
@@ -82,6 +84,7 @@ const USAGE = `使い方: npm run cnk -- <コマンド> …
   prompt <ファイル> [--json] [--catalog] [--task "依頼文"]  生成AIに貼るプロンプト
   io <ファイル> [--all]       PLC の入出力の表
   nets <ファイル> [機器名.端子] [--through] [--closed] [--pins]  同じ電位でつながる端子のまとまり（--closed は接点を閉じたとして、直列の先まで）
+  logic <ファイル> [機器名]   動きの読み返し（コイル・表示灯・電磁弁・モーターごとに、どの接点・出力が閉じたときに電圧がかかるか）
   templates / template <id>   回路テンプレート（よくある回路の見本）の一覧 / ソース。書き方の手本になる
 ファイル名の代わりに - と書くと標準入力から読む（check・build・print）。詳しくは scripts/cnk.ts の先頭と docs/wiring-language.md`;
 
@@ -227,6 +230,11 @@ const commands: Record<string, () => void> = {
     console.log(summaryLine(file, result));
     const fixable = result.issues.filter((i) => i.fix).length;
     if (fixable && result.format === 'cnk' && file !== STDIN) console.log(`色・太さの指摘 ${fixable} 件は、npm run cnk -- fix ${file} で自動で直せます（電線を書いた行の色・太さだけを書き換えます）`);
+    // エラーがなくなったら、動きの読み返しを勧める（チェックは「意図した動きかどうか」までは見ないため）
+    if (result.ok && file !== STDIN && !result.diagnostics.some((d) => d.severity === 'error')) {
+      const loads = loadLogic(buildModel(result.diagram, lookup, () => {})).filter((l) => l.actuator && l.kind !== 'always');
+      if (loads.length) console.log(`動き（どの接点・出力が閉じたときに、コイル・表示灯・電磁弁・モーターに電圧がかかるか）は、npm run cnk -- logic ${file} で読み返せます`);
+    }
     process.exit(exitCode(result));
   },
   /** 色・太さの指摘を、ソースに書き込んで直す。直したあとの検査の結果も出す */
@@ -437,6 +445,21 @@ const commands: Record<string, () => void> = {
       const ps = (def.params ?? []).slice(0, 3).map((p) => `${p.key}=${params[p.key] ?? p.default}`);
       console.log(`  書き方: ${def.labelPrefix}1 = ${def.type}${ps.length ? `(${ps.join(', ')})` : ''}${(def.params?.length ?? 0) > 3 ? '  ← ほかのパラメータも同じ括弧の中に書けます' : ''}`);
     }
+    // サーマルリレーのヒーター呼びの選び方（選択肢だけでは、どれを選ぶか分からない）
+    if (def.params?.some((p) => p.key === 'heater')) {
+      console.log('  ※ heater（ヒーター呼び）は、つなぐ電動機の定格電流にいちばん近い呼びを選びます（定格電流が、呼びのおおよそ 0.8〜1.2 倍に入ること。例: 定格 3.6A なら 3.6。合わないと警告 overload-setting）');
+    }
+    // DC のコイルのサージ吸収素子（内蔵かどうか。内蔵でなければ、接点・出力で切るときに外付けのサージキラーが要る）
+    {
+      const dcCoil = (def.category === 'contactor' || def.category === 'valve') && hasInductiveCoil(def, r.links) && r.terminals.some((t) => t.role === 'input' && [t.accepts ?? []].flat().some((a) => a.system === 'DC'));
+      if (dcCoil) {
+        console.log(
+          coilSurgeSuppressed(def)
+            ? `  コイルのサージ吸収素子: 内蔵${def.estimated?.includes('サージ') ? '（推定）' : ''}。外付けのサージキラーは要りません`
+            : `  コイルのサージ吸収素子: ${def.coilSurgeSuppressed === false ? '内蔵していません' : '内蔵かどうか分かりません'}。DC のコイルを接点・PLC の出力で切るときは、ダイオード形のサージキラー（generic.surge-killer.diode）をコイルと並列に付けます（付けないと注意 surge-missing${def.coilSurgeSuppressed === false ? '' : '。内蔵の機種なら不要'}）`,
+        );
+      }
+    }
     // エアのポート: 種類と、つなぐチューブの外径（合わないチューブをつなぐと tube-od-mismatch になる）
     const airText = (id: string) => {
       const a = r.air.get(id);
@@ -518,7 +541,7 @@ const commands: Record<string, () => void> = {
     process.stdout.write(`\n${WIRING_RULES}`);
     // ガイドの末尾に、コマンドの案内を足す（プロンプトに入れるガイド本体には含めない）
     console.log(
-      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`。書いたあと、PLC の入出力番号の割り付けは `io <ファイル>`、ある端子がどこへつながっているかは `nets <ファイル> <機器.端子>`（直列に入れた接点の先までたどるなら `--closed` を付ける）で確かめられる）',
+      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`。書いたあと、PLC の入出力番号の割り付けは `io <ファイル>`、ある端子がどこへつながっているかは `nets <ファイル> <機器.端子>`（直列に入れた接点の先までたどるなら `--closed` を付ける）で確かめられる。コイル・表示灯・電磁弁・モーターが、どの接点・出力が閉じたときに動くかは `logic <ファイル>` で読み返せる（意図した動きかどうかは、チェックではなくこれで確かめる））',
     );
   },
   /** 配線の決まり（生成AI に渡す文面と同じもの） */
@@ -622,6 +645,51 @@ const commands: Record<string, () => void> = {
             : '（電線・リンク・ケーブル・端子台でつながる範囲。遮断器の極なども通すには --through、接点も閉じたとして通すには --closed）'
       }`,
     );
+  },
+  /** 動きの読み返し: 負荷ごとの、電圧のかかる条件 */
+  logic: () => {
+    const file = rest[0] ?? usage();
+    const result = load(file);
+    if (!result.ok) {
+      printDiagnostics(file, { ...result, diagnostics: result.diagnostics.filter((d) => d.phase === 'compile') });
+      process.exit(1);
+    }
+    const m = buildModel(result.diagram, lookup, () => {});
+    const only = rest[1];
+    if (only && !m.devices.has(only)) {
+      console.error(`機器 ${only} が見つかりません（宣言した機器名を指定します）`);
+      process.exit(1);
+    }
+    const all = loadLogic(m).filter((l) => !only || l.device === only);
+    const label = (l: (typeof all)[number]) => {
+      const info = m.devices.get(l.device)!;
+      return `${loadName(l)}（${info.device.note ?? info.def.name}）`;
+    };
+    const when = all.filter((l) => l.kind === 'when' || l.kind === 'complex');
+    // 動かす・表示する負荷を先に、名前の順で
+    when.sort((a, b) => Number(b.actuator) - Number(a.actuator) || a.device.localeCompare(b.device, 'ja', { numeric: true }));
+    if (when.length) console.log('電圧がかかる条件（接点・出力の組み合わせ）:');
+    for (const l of when) console.log(`  ${label(l)}: ${l.text}`);
+    const always = all.filter((l) => l.kind === 'always');
+    const shown = always.filter((l) => l.actuator);
+    if (shown.length) {
+      console.log('常時（接点を通らずに、電源につながっている。電源表示灯などでなければ、つなぐ端子を確かめる）:');
+      for (const l of shown) console.log(`  ${label(l)}`);
+    }
+    const quiet = always.filter((l) => !l.actuator);
+    if (quiet.length) console.log(`常時（電源装置・PLC・センサーなどの電源）: ${[...new Set(quiet.map((l) => l.device))].join('、')}`);
+    const never = all.filter((l) => l.kind === 'never');
+    if (never.length) {
+      console.log('電圧がかからない:');
+      for (const l of never) console.log(`  ${label(l)}: ${l.text}`);
+    }
+    if (!all.length) console.log(only ? `${only} には、電線をつないだ負荷（コイル・表示灯など）がありません` : '電線をつないだ負荷（コイル・表示灯・電磁弁・モーターなど）がありません');
+    else
+      console.log(
+        '読み方: (a) は a 接点（その機器が動作したとき・押したときに閉じる）、(b) は b 接点（動作していない間・押していない間は閉じている）、(出力) は PLC・センサーの出力が ON のとき。\n' +
+          '意図した動きと合っているかを確かめます（例: 運転表示灯は、接触器の (a) が条件に入っているか。自己保持は「（運転ボタン(a) または 接触器(a)）」になっているか）。\n' +
+          'タイマーの時間、PLC のプログラム、機械的な連動は見ていません。',
+      );
   },
   /** 回路テンプレートの一覧 */
   templates: () => {

@@ -145,6 +145,6 @@ src/
   lang/           配線言語（.cnk）のコンパイラ（字句・構文解析、図面データへの変換、行番号つきの診断、図面からの逆変換、入力候補、書き方ガイド）
 scripts/
   render-device.ts  機器定義のプレビュー画像出力・整合性検査
-  cnk.ts            配線言語のコマンドライン（check / build / print / devices / terminals / values / guide / rules / prompt / io / nets / templates / template）
+  cnk.ts            配線言語のコマンドライン（check / build / print / devices / terminals / values / guide / rules / prompt / io / nets / logic / templates / template）
 examples/           配線言語の見本（.cnk）
 ```

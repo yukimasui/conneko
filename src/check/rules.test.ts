@@ -91,6 +91,8 @@ const mcDc: DeviceDefinition = {
   ...base,
   type: 't.mcdc',
   category: 'contactor',
+  // サージ吸収素子を内蔵した接触器（外付けのサージキラーの注意 surge-missing を出さない）
+  coilSurgeSuppressed: true,
   terminals: [t('A1', 'input', { accepts: dcPlus }), t('A2', 'input', { accepts: dcMinus }), t('13', 'signal', { optional: true }), t('14', 'signal', { optional: true }), t('21', 'signal', { optional: true }), t('22', 'signal', { optional: true })],
   links: [
     { from: '13', to: '14', switch: 'NO' },

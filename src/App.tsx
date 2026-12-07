@@ -19,6 +19,8 @@ import '@xyflow/react/dist/style.css';
 import './styles.css';
 import iconUrl from './assets/conneko-face.png?inline';
 import { checkDiagram, type CheckIssue, type Severity } from './check/checkDiagram';
+import { loadLogic } from './check/logic';
+import { buildModel } from './check/model';
 import { wirePatches } from './check/fixes';
 import { DEFAULT_WIRE, WIRE_TYPES } from './data/wires';
 import { linkShape, withLinkParam } from './devices/link';
@@ -1193,6 +1195,10 @@ function Editor() {
   const selectedEdges = edges.filter((e) => e.selected);
   const multiWire = selectedEdges.length > 1 && selectedNodes.length !== 1;
   const selectedNode = multiWire ? undefined : selectedNodes[0];
+  // 選んだ機器の「電圧がかかる条件」（動きの読み返し。機器を選んでいる間だけ求める）
+  const selectedId = selectedNode?.id;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const selectedLogic = useMemo(() => (selectedId ? loadLogic(buildModel(diagram, getDeviceDefinition, () => {})).filter((l) => l.device === selectedId) : []), [topo, selectedId]);
   const selectedEdge = selectedNode ? undefined : selectedEdges[0];
 
   const renameDevice = useCallback(
@@ -2044,7 +2050,14 @@ function Editor() {
             onConnectEnd={onConnectEnd}
             isValidConnection={isValidConnection}
             onNodeContextMenu={onNodeContextMenu}
-            onNodeClick={(_, node) => {
+            onNodeClick={(ev, node) => {
+              // まとめて選んだ中の 1 台を（Ctrl・Shift なしで）クリックしたら、その 1 台だけを選ぶ。
+              // テンプレートを入れた直後は入れた機器がまとめて選ばれているので、クリックした機器を右のパネルに出すため
+              if (bulkFrom === null && node.selected && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && nodes.filter((n) => n.selected).length > 1) {
+                setNodes((ns) => ns.map((n) => (n.selected !== (n.id === node.id) ? { ...n, selected: n.id === node.id } : n)));
+                setEdges((es) => es.map((e) => (e.selected ? { ...e, selected: false } : e)));
+                return;
+              }
               if (bulkFrom === null || node.id === bulkFrom) return;
               if (bulkFrom === '') {
                 setBulkFrom(node.id);
@@ -2169,6 +2182,7 @@ function Editor() {
           params={params}
           bus={bus}
           issues={issues}
+          logic={selectedLogic}
           wireDefaults={wireDefaults}
           onWireDefaultsChange={setWireDefaults}
           wireAuto={wireAuto}
