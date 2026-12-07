@@ -625,8 +625,21 @@ describe('診断の改善', () => {
   });
 
   it('相手のないリンクの文言は、画面と配線言語での直し方を示す', () => {
-    const r = checkSource('PSU1 = generic.psu.dc24v\nPSU1.+V1 -- <I0>', options);
+    // 相手を待つ側（負荷）に付けたリンクは、名前の書き違いのおそれがあるので警告
+    const r = checkSource('PL1 = generic.pilot-lamp.dc24v\nPL1.X1 -- <I0>', options);
     expect(r.diagnostics.find((d) => d.code === 'link-alone')?.message).toBe('LK1: リンク「I0」の相手がありません（同じ名前のリンクを、つなぐ相手の端子にも付けます。画面では、端子から電線を引いて何もないところで離すと選べます。配線言語では、相手の側にも <I0> と書きます）');
+    expect(r.diagnostics.find((d) => d.code === 'link-alone')?.severity).toBe('warning');
+  });
+
+  it('電源の取り出し口・予備の入出力に付けた、相手のないリンクは、注意 1 件にまとめる', () => {
+    const r = checkSource(
+      'PSU1 = generic.psu.dc24v\nTB1 = generic.terminal-block.6p\nPSU1.+V1 -- <P24>\nPSU1.-V1 -- <N24>\nTB1.1a -- <X1>\nTB1.2a -- <X2>\nTB1.3a -- <X3>',
+      options,
+    );
+    const alone = r.diagnostics.filter((d) => d.code === 'link-alone');
+    expect(alone.map((d) => `${d.severity}: ${d.message}`)).toEqual([
+      'info: 相手のないリンク 5 個: N24、P24、X1〜X3（電源の取り出し口や、予備の入出力なら、このままでかまいません。つなぐときは、相手の端子にも同じ名前のリンクを付けます）',
+    ]);
   });
 
   it('電線が 1 本もつながっていない機器は警告（device-unwired）。未接続の指摘が出ている機器には重ねない', () => {

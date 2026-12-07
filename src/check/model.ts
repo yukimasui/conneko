@@ -145,6 +145,32 @@ export interface Model {
   bus: BusLayout;
 }
 
+/**
+ * 名前の並びを短く書く。末尾の数字が続くもの（R002・R003・R004）は「R002〜R004」にまとめる。並びは、名前の順
+ */
+export function runsOf(names: string[]): string[] {
+  const sorted = [...names].sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
+  const out: string[] = [];
+  let run: string[] = [];
+  // 3 個以上続いたら「〜」でまとめる（2 個は、そのまま並べる）
+  const flush = () => {
+    if (run.length >= 3) out.push(`${run[0]}〜${run[run.length - 1]}`);
+    else out.push(...run);
+    run = [];
+  };
+  const next = (a: string, b: string) => {
+    const ma = /^(.*?)(\d+)$/.exec(a);
+    const mb = /^(.*?)(\d+)$/.exec(b);
+    return !!ma && !!mb && ma[1] === mb[1] && ma[2].length === mb[2].length && Number(mb[2]) === Number(ma[2]) + 1;
+  };
+  for (const n of sorted) {
+    if (run.length && !next(run[run.length - 1], n)) flush();
+    run.push(n);
+  }
+  flush();
+  return out;
+}
+
 /** 通信方式の表示名（チェック結果に出す） */
 const PROTOCOL_NAMES: Record<string, string> = {
   ethernet: 'Ethernet',
@@ -428,17 +454,10 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
       push({ severity: 'warning', rule: 'link-unwired', message: `${device.id}: ${def.name}「${name}」に${what}がつながっていません`, devices: [device.id], wires: [] });
     }
   }
+  // 相手のないリンク（名前が 1 か所だけ）。警告にするか注意にまとめるかは、電路ができてから決める（下）
+  const lone: { id: string; name: string; kind: string; key: string }[] = [];
   for (const { name, kind, keys: ks } of linkNets.values()) {
-    if (ks.length === 1) {
-      const id = ks[0].split(':')[0];
-      push({
-        severity: 'warning',
-        rule: 'link-alone',
-        message: `${id}: ${kind}「${name}」の相手がありません（同じ名前の${kind}を、つなぐ相手の端子にも付けます。画面では、端子から電線を引いて何もないところで離すと選べます。配線言語では、相手の側にも <${name}> と書きます）`,
-        devices: [id],
-        wires: [],
-      });
-    }
+    if (ks.length === 1) lone.push({ id: ks[0].split(':')[0], name, kind, key: ks[0] });
     // 通信ポートのネットワーク: 同じ名前のリンクにケーブルでつないだポートどうしの通信方式を確かめる
     const ports = ks.flatMap((lk) =>
       cables
@@ -492,6 +511,55 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
 
   const fixedMembers = groupMembers(fixed, terminals.keys());
   const allMembers = groupMembers(all, terminals.keys());
+
+  // 相手のないリンク: つないだ先が「出す側」なら、予備として注意 1 件にまとめる。出す側とは、電源が来ている線（ほかの回路へ渡す取り出し口）と、
+  // 端子台・PLC の入出力点だけにつないだもの（予備の入出力）。それ以外（つながる相手を待つ負荷・センサーなどが先にある）は、
+  // 名前の書き違いのおそれがあるので 1 件ずつ警告する
+  // 電源が来ているかは、常時導通と、開閉する接点（接触器の主接点・リレーの接点など）を閉じた電路でたどる。
+  // 信号の端子（センサー・PLC の出力のトランジスタなど）は通らない（NPN 出力の先を「0V の取り出し口」とはみなさない）
+  let powered: { uf: UnionFind; members: Map<string, string[]> } | undefined;
+  const poweredGroups = () => {
+    if (powered) return powered;
+    const uf = new UnionFind();
+    for (const k of terminals.keys()) uf.union(k, fixed.find(k));
+    const isSignal = (k: string) => terminals.get(k)?.terminal.role === 'signal';
+    for (const s of switchLinks) if (!isSignal(s.a) && !isSignal(s.b)) uf.union(s.a, s.b);
+    powered = { uf, members: groupMembers(uf, terminals.keys()) };
+    return powered;
+  };
+  const isSpare = (k: string) => {
+    const { uf, members: groups } = poweredGroups();
+    const members = (groups.get(uf.find(k)) ?? []).filter((x) => x !== k);
+    if (members.some((x) => supplies.get(x)?.kind === 'power')) return true;
+    return (
+      members.length > 0 &&
+      members.every((x) => {
+        const info = terminals.get(x);
+        return !!info && (info.terminal.role === 'pass' || info.def.category === 'plc');
+      })
+    );
+  };
+  const spares = lone.filter((l) => isSpare(l.key));
+  for (const l of lone) {
+    if (spares.includes(l)) continue;
+    push({
+      severity: 'warning',
+      rule: 'link-alone',
+      message: `${l.id}: ${l.kind}「${l.name}」の相手がありません（同じ名前の${l.kind}を、つなぐ相手の端子にも付けます。画面では、端子から電線を引いて何もないところで離すと選べます。配線言語では、相手の側にも <${l.name}> と書きます）`,
+      devices: [l.id],
+      wires: [],
+    });
+  }
+  if (spares.length) {
+    push({
+      severity: 'info',
+      rule: 'link-alone',
+      message: `相手のないリンク ${spares.length} 個: ${runsOf(spares.map((l) => l.name)).join('、')}（電源の取り出し口や、予備の入出力なら、このままでかまいません。つなぐときは、相手の端子にも同じ名前のリンクを付けます）`,
+      devices: spares.map((l) => l.id),
+      wires: [],
+      key: 'link-alone:spare',
+    });
+  }
   const name = (k: string) => terminalName(model, k);
   const potentials = new Map<string, Potential>();
   const model: Model = {

@@ -39,8 +39,32 @@ function diagnose(source: string) {
   };
 }
 
-/** 「リンク「R1」の相手がありません」の指摘が指すリンク名 */
+/** 「リンク「R1」の相手がありません」の警告が指すリンク名 */
 const aloneName = (message: string) => /「(.+?)」/.exec(message)![1];
+
+/**
+ * 注意「相手のないリンク 3 個: R003〜R005（…）」が指すリンク名（「〜」でまとめた番号は、1 つずつに戻す）。
+ * 電源の取り出し口・予備の入出力のリンクは、警告ではなく、この注意 1 件にまとまる
+ */
+function spareNames(message: string): string[] {
+  const list = /^相手のないリンク \d+ 個: (.+?)（/.exec(message)![1].split('、');
+  return list.flatMap((item) => {
+    const m = /^(.*?)(\d+)〜\1(\d+)$/.exec(item);
+    if (!m) return [item];
+    const out: string[] = [];
+    for (let n = Number(m[2]); n <= Number(m[3]); n++) out.push(`${m[1]}${String(n).padStart(m[2].length, '0')}`);
+    return out;
+  });
+}
+
+/** 相手のないリンクの指摘を、警告（相手を待つ側）と注意（出す側・予備）に分けて、リンク名で返す */
+function aloneOf(others: { code: string; severity: string; message: string }[]) {
+  const alone = others.filter((d) => d.code === 'link-alone');
+  return {
+    warned: alone.filter((d) => d.severity === 'warning').map((d) => aloneName(d.message)).sort(),
+    spare: alone.filter((d) => d.severity !== 'warning').flatMap((d) => spareNames(d.message)).sort(),
+  };
+}
 
 describe('回路テンプレートの定義', () => {
   it('9 つあり、ID が重複せず、必須の項目がそろっている', () => {
@@ -166,8 +190,10 @@ describe('組み合わせて配線チェックにかける', () => {
       expect(others.filter((d) => !allowed.has(d.code)).map((d) => `${d.code}: ${d.message}`)).toEqual([]);
       // 相手のないリンクと指摘が一致する（リンクの名前が 1 か所だけのもの）
       const lonely = [...linkNames(source)].filter(([, n]) => n === 1).map(([name]) => name).sort();
-      const reported = others.filter((d) => d.code === 'link-alone').map((d) => aloneName(d.message)).sort();
-      expect(reported).toEqual(lonely);
+      const { warned, spare } = aloneOf(others);
+      expect([...warned, ...spare].sort()).toEqual(lonely);
+      // 警告になるのは、相手を待つ側（PLC のないセンサーの信号、エア源のない給気）だけ。電源の取り出し口と、PLC の予備の入出力は注意 1 件
+      expect(warned).toEqual(t.id === 'sensor-npn-input' ? ['R000'] : t.id === 'solenoid-cylinder' ? ['SUP'] : []);
     });
   }
 
@@ -176,9 +202,13 @@ describe('組み合わせて配線チェックにかける', () => {
     const { errors, others } = diagnose(source);
     expect(errors.map((d) => `${d.code}: ${d.message}`)).toEqual([]);
     expect(others.filter((d) => !ALLOWED_CODES.has(d.code)).map((d) => `${d.code}: ${d.message}`)).toEqual([]);
-    // 相手のないリンク: PLC の入出力のうち、センサー・リレー・電磁弁などをつないでいない点
-    const reported = others.map((d) => aloneName(d.message)).sort();
-    expect(reported).toEqual(['R003', 'R004', 'R005', 'R006', 'R007', 'R202', 'R203', 'R204', 'R205', 'R206', 'R207'].sort());
+    // 相手のないリンク: PLC の入出力のうち、センサー・リレー・電磁弁などをつないでいない点。予備なので警告にはならず、注意 1 件にまとまる
+    expect(others.filter((d) => d.severity === 'warning').map((d) => d.message)).toEqual([]);
+    expect(others).toHaveLength(1);
+    expect(others[0].message).toBe(
+      '相手のないリンク 11 個: R003〜R007、R202〜R207（電源の取り出し口や、予備の入出力なら、このままでかまいません。つなぐときは、相手の端子にも同じ名前のリンクを付けます）',
+    );
+    expect(aloneOf(others).spare).toEqual(['R003', 'R004', 'R005', 'R006', 'R007', 'R202', 'R203', 'R204', 'R205', 'R206', 'R207'].sort());
   });
 
   it('組み合わせると、PLC の入出力（R000・R001・R002・R200・R201）とエア・電源のリンクがつながる', () => {
