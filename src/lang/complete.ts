@@ -70,6 +70,8 @@ const KEYWORDS: CompletionItem[] = [
   { label: 'author', detail: '作成者', kind: 'keyword', apply: 'author "' },
   { label: 'revision', detail: '版', kind: 'keyword', apply: 'revision "' },
   { label: 'requiredPL', detail: '要求パフォーマンスレベル（a〜e）', kind: 'keyword', apply: 'requiredPL ', retrigger: true },
+  { label: 'tubeRoll', detail: '部品表のチューブの巻（20 か 100 [m]）', kind: 'keyword', apply: 'tubeRoll ', retrigger: true },
+  { label: 'operation', detail: '運転の工程（operation "搬送" 10s off M2, M3）', kind: 'keyword', apply: 'operation "' },
 ];
 
 /** 補完に使う解析の結果。打っている行だけが変わるあいだは使い回す（キーを押すたびにコンパイルし直さない） */
@@ -246,6 +248,8 @@ export function complete(source: string, offset: number, options: CompletionOpti
   // ---- 設定 ----
   const pl = /^\s*requiredPL\s+(\S*)$/.exec(prefix);
   if (pl) return result(pl[1], ['a', 'b', 'c', 'd', 'e'].filter((x) => x.startsWith(pl[1])).map((x) => ({ label: x, detail: `PL ${x}`, kind: 'value' as const })));
+  const roll = /^\s*tubeRoll\s+(\S*)$/.exec(prefix);
+  if (roll) return result(roll[1], ['20', '100'].filter((x) => x.startsWith(roll[1])).map((x) => ({ label: x, detail: `${x}m 巻`, kind: 'value' as const })));
   if (/^\s*(title|author|revision|sheet)\s/.test(prefix)) return null;
 
   // ---- 同じ機器の端子の並び 機器名.[…, ▮ ----

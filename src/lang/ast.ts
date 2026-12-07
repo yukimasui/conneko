@@ -1,13 +1,14 @@
 /**
  * 配線言語（.cnk）の構文木。
  *
- * 文は 6 種類:
+ * 文は 7 種類:
  * - 機器の宣言      `ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20) "コメント"`
  * - 配線            `R1: ELB1.2 -- MC1.1/L1 black 3.5sq`
  * - 電線の既定      `wire KIV 3.5sq black { … }`
  * - シート          `sheet S1 "主回路" { … }`
  * - 端子のコメント  `comment IN1.CN1#1 "PH1 ワーク検出"`
- * - 図面の設定      `title "コンベア制御盤"`
+ * - 図面の設定      `title "コンベア制御盤"`、`tubeRoll 100`
+ * - 運転の工程      `operation "搬送" 10s off M2, M3`
  */
 import type { Span } from './lexer';
 
@@ -79,11 +80,22 @@ export interface SettingStmt {
   span: Span;
 }
 
-export type Stmt = ChainStmt | DeviceStmt | WireBlock | SheetBlock | CommentStmt | SettingStmt;
+/** 運転の工程（図面の settings.operation の 1 つ）。秒と off は省ける */
+export interface OperationStmt {
+  type: 'operation';
+  name: Text;
+  /** 工程の時間（`10s` のように書いた語） */
+  seconds?: Text;
+  /** この工程で止まっている機器 */
+  off: Text[];
+  span: Span;
+}
+
+export type Stmt = ChainStmt | DeviceStmt | WireBlock | SheetBlock | CommentStmt | SettingStmt | OperationStmt;
 
 export interface Program {
   body: Stmt[];
 }
 
 /** 図面の設定に書けるキー */
-export const SETTING_KEYS = ['title', 'author', 'revision', 'requiredPL'] as const;
+export const SETTING_KEYS = ['title', 'author', 'revision', 'requiredPL', 'tubeRoll'] as const;

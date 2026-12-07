@@ -10,22 +10,53 @@
  * 機器カタログは引数（lookup / defs）で受け取る（アプリの外の CLI からも使えるようにするため）。
  */
 import { computeBus, effectiveParams, mountedPositions } from '../model/bus';
-import { normalizeTubes } from '../model/air';
-import { CABLE_WIRE_TYPE, nextDeviceId, type Diagram, type DiagramDevice, type DiagramSettings, type DiagramWire, type Sheet, type TerminalRef } from '../model/diagram';
-import { AIR_LINK_TYPE, LINK_TYPE, NET_LINK_TYPE, splitCrossSheetWires } from '../model/ops';
+import { CABLE_WIRE_TYPE, nextDeviceId, type Diagram, type DiagramDevice, type DiagramSettings, type DiagramWire, type OperationStep, type Sheet, type TerminalRef } from '../model/diagram';
+import { normalizeDiagram } from '../model/normalize';
+import { AIR_LINK_TYPE, LINK_TYPE, NET_LINK_TYPE } from '../model/ops';
 import { isLanPort, resolveDevice, type ResolvedDevice } from '../devices/resolve';
-import { deviceSize, type DeviceDefinition, type ParamValues, type Termination, type TerminalDef, type TerminalSide } from '../devices/types';
-import { CABLE_SPECS, getCableSpec } from '../data/cables';
-import { TERMINATIONS } from '../data/terminations';
-import { DEFAULT_TUBE, TUBE_COLORS, TUBE_ODS, TUBE_TYPES, isTubeType } from '../data/tubes';
-import { DEFAULT_WIRE, WIRE_COLORS, WIRE_TYPES } from '../data/wires';
-import type { Attr, ChainStmt, DeviceStmt, Endpoint, Stmt, Text } from './ast';
+import { deviceSize, type DeviceDefinition, type ParamValues, type Termination, type TerminalSide } from '../devices/types';
+import { DEFAULT_TUBE, TUBE_COLORS, isTubeType } from '../data/tubes';
+import { DEFAULT_WIRE, WIRE_COLORS } from '../data/wires';
+import type { Attr, ChainStmt, DeviceStmt, Endpoint, OperationStmt, Stmt, Text } from './ast';
 import type { Span } from './lexer';
 import { inheritFromBase } from './merge';
+import {
+  COLOR_IDS,
+  colorMessage,
+  duplicateDeviceMessage,
+  duplicateWireMessage,
+  invalidNameMessage,
+  isBadTubeSize,
+  isBadWireSize,
+  isUnknownCable,
+  isValidDeviceName,
+  mountHostMessage,
+  operationDeviceMessage,
+  operationNameMessage,
+  operationSecondsMessage,
+  portOf,
+  requiredPLMessage,
+  resolveParam,
+  resolveTerminal,
+  selfWireMessage,
+  suggestOr,
+  TERMINATION_IDS,
+  terminationMessage,
+  tubeRollMessage,
+  tubeSizeMessage,
+  TYPE_IDS,
+  unknownCableMessage,
+  unknownTypeMessage,
+  wireSizeMessage,
+  wireTypeMessage,
+  type DefLookup,
+  type NameScope,
+  type Port,
+} from './names';
 import { parse } from './parser';
 import { suggest } from './suggest';
 
-export type DefLookup = (type: string) => DeviceDefinition | undefined;
+export type { DefLookup } from './names';
 
 export interface Diagnostic {
   severity: 'error' | 'warning' | 'info';
@@ -38,6 +69,8 @@ export interface Diagnostic {
   phase: 'compile' | 'check';
   /** 関係するほかの位置（指摘に出てくるほかの電線・機器） */
   related?: { label: string; span: Span }[];
+  /** 図面 JSON の中の場所（`wires[3].to` など。JSON を読んだときだけ） */
+  path?: string;
   /** 推定の値を含む機器定義が関わる指摘 */
   estimated?: boolean;
 }
@@ -78,16 +111,7 @@ interface WireProps {
   to?: Termination;
 }
 
-const COLOR_IDS = new Map<string, string>();
-for (const c of [...WIRE_COLORS, ...TUBE_COLORS]) {
-  COLOR_IDS.set(c.id, c.id);
-  if (!COLOR_IDS.has(c.name)) COLOR_IDS.set(c.name, c.id);
-}
-const TYPE_IDS = [...WIRE_TYPES.map((t) => t.id), ...TUBE_TYPES.map((t) => t.id), CABLE_WIRE_TYPE];
-const TERMINATION_IDS = TERMINATIONS.map((t) => t.id) as string[];
 const ATTR_KEYS = ['no', 'color', 'size', 'type', 'od', 'cable', 'from', 'to', 'end'];
-/** 定義の params にないが、図面に書けるパラメータ（装着していない I/O ユニットの先頭番号） */
-const EXTRA_PARAMS = ['ioIn', 'ioOut'];
 const NUMBER = /^-?\d+(\.\d+)?$/;
 
 /** 自動で並べるときの間隔[px]（電線とリンクを引く余白を見込む） */
@@ -117,6 +141,7 @@ export function compile(source: string, options: CompileOptions): CompileResult 
   /** 配線の文と、その文を囲む電線の既定・シート */
   const chains: { stmt: ChainStmt; props: WireProps; sheet?: string }[] = [];
   const comments: { target: Endpoint; text: Text }[] = [];
+  const operations: OperationStmt[] = [];
 
   const sheetFor = (id: Text | undefined, name: Text | undefined): string => {
     const found = id ? sheets.find((s) => s.id === id.value) : sheets.find((s) => s.name === name!.value);
@@ -136,50 +161,22 @@ export function compile(source: string, options: CompileOptions): CompileResult 
 
   const declare = (stmt: DeviceStmt, sheet: string | undefined) => {
     const id = stmt.id.value;
-    if (!id || /[\s.]/.test(id)) {
-      error('invalid-name', `機器名「${id}」には空白と . を使えません`, stmt.id.span);
+    if (!isValidDeviceName(id)) {
+      error('invalid-name', invalidNameMessage(id), stmt.id.span);
       return;
     }
     const first = map.devices.get(id);
     if (first) {
-      error('duplicate-device', `機器名 ${id} は ${first.start.line} 行目で宣言済みです`, stmt.id.span);
+      error('duplicate-device', duplicateDeviceMessage(id, `${first.start.line} 行目`), stmt.id.span);
       return;
     }
     const def = lookup(stmt.deviceType.value);
-    if (!def) {
-      const near = suggest(stmt.deviceType.value, defs.map((d) => d.type));
-      const byModel = defs.filter((d) => d.model.toLowerCase() === stmt.deviceType.value.toLowerCase()).map((d) => d.type);
-      const hints = [...new Set([...byModel, ...near])].slice(0, 3);
-      error('unknown-device', `機器種別 "${stmt.deviceType.value}" は機器カタログにありません${hints.length ? `（もしかして: ${hints.join('、')}）` : ''}`, stmt.deviceType.span);
-    }
+    if (!def) error('unknown-device', unknownTypeMessage(stmt.deviceType.value, defs), stmt.deviceType.span);
     const params: ParamValues = {};
     for (const p of stmt.params) {
-      const raw = p.value.value;
-      const pd = def?.params?.find((x) => x.key === p.key.value);
-      if (!def) {
-        params[p.key.value] = !p.quoted && NUMBER.test(raw) ? Number(raw) : raw;
-      } else if (!pd) {
-        params[p.key.value] = !p.quoted && NUMBER.test(raw) ? Number(raw) : raw;
-        if (!EXTRA_PARAMS.includes(p.key.value) && !def.netLabel) {
-          const keys = (def.params ?? []).map((x) => x.key);
-          const near = suggest(p.key.value, keys);
-          report(
-            'warning',
-            'unknown-param',
-            `${id}: ${def.type} にパラメータ ${p.key.value} はありません（${near.length ? `もしかして: ${near.join('、')}` : keys.length ? `あるのは ${keys.join('、')}` : 'パラメータのない機器です'}）`,
-            p.key.span,
-          );
-        }
-      } else if (pd.input === 'text') {
-        params[pd.key] = raw;
-      } else {
-        const opt = pd.options.find((o) => String(o.value) === raw) ?? (NUMBER.test(raw) ? pd.options.find((o) => o.value === Number(raw)) : undefined);
-        if (opt) {
-          params[pd.key] = opt.value;
-        } else {
-          error('invalid-param', `${id}: ${pd.label}（${pd.key}）に ${raw} は選べません（選べるのは ${pd.options.map((o) => String(o.value)).join('、')}）`, p.value.span);
-        }
-      }
+      const r = resolveParam(id, def, p.key.value, p.value.value, p.quoted);
+      if (r.value !== undefined) params[p.key.value] = r.value;
+      if (r.issue) report(r.issue.severity, r.issue.code, r.issue.message, r.issue.at === 'key' ? p.key.span : p.value.span);
     }
     const device: DiagramDevice = {
       id,
@@ -212,9 +209,15 @@ export function compile(source: string, options: CompileOptions): CompileResult 
         walk(s.body, props, sheetFor(s.id, s.name));
       } else if (s.type === 'comment') {
         comments.push({ target: s.target, text: s.text });
+      } else if (s.type === 'operation') {
+        operations.push(s);
       } else if (s.key.value === 'requiredPL') {
         if (/^[a-e]$/.test(s.value.value)) settings.requiredPL = s.value.value as DiagramSettings['requiredPL'];
-        else error('invalid-setting', 'requiredPL は a〜e のいずれかです', s.value.span);
+        else error('invalid-setting', requiredPLMessage, s.value.span);
+      } else if (s.key.value === 'tubeRoll') {
+        const v = s.value.value.replace(/m$/i, '');
+        if (v === '20' || v === '100') settings.tubeRoll = Number(v) as 20 | 100;
+        else error('invalid-setting', tubeRollMessage(s.value.value), s.value.span);
       } else {
         settings[s.key.value as 'title' | 'author' | 'revision'] = s.value.value;
       }
@@ -226,7 +229,7 @@ export function compile(source: string, options: CompileOptions): CompileResult 
     const out = { ...props };
     const termination = (a: Attr): Termination | undefined => {
       if (TERMINATION_IDS.includes(a.value.value)) return a.value.value as Termination;
-      error('invalid-attr', `端末処理 ${a.value.value} はありません（${TERMINATION_IDS.join('、')}）`, a.value.span);
+      error('invalid-attr', terminationMessage(a.value.value), a.value.span);
       return undefined;
     };
     const size = (a: Attr, text: string): number | undefined => {
@@ -245,7 +248,7 @@ export function compile(source: string, options: CompileOptions): CompileResult 
           case 'color': {
             const c = COLOR_IDS.get(v);
             if (c) out.color = c;
-            else error('invalid-attr', `電線色 ${v} はありません（${suggestOr(v, [...COLOR_IDS.keys()])}）`, a.value.span);
+            else error('invalid-attr', colorMessage(v), a.value.span);
             break;
           }
           case 'size':
@@ -253,14 +256,14 @@ export function compile(source: string, options: CompileOptions): CompileResult 
             break;
           case 'type':
             if (TYPE_IDS.includes(v)) out.type = v;
-            else error('invalid-attr', `電線の種類 ${v} はありません（${suggestOr(v, TYPE_IDS)}）`, a.value.span);
+            else error('invalid-attr', wireTypeMessage(v), a.value.span);
             break;
           case 'od':
             out.od = size(a, v.replace(/mm$/i, '')) ?? out.od;
             break;
           case 'cable':
             out.cable = v;
-            if (!getCableSpec(v)) report('warning', 'unknown-cable', `変換ケーブル ${v} はありません（${suggestOr(v, CABLE_SPECS.map((c) => c.id))}）`, a.value.span);
+            if (isUnknownCable(v)) report('warning', 'unknown-cable', unknownCableMessage(v), a.value.span);
             break;
           case 'from':
             out.from = termination(a) ?? out.from;
@@ -295,19 +298,16 @@ export function compile(source: string, options: CompileOptions): CompileResult 
     return out;
   }
 
-  function suggestOr(word: string, candidates: string[]): string {
-    const near = suggest(word, candidates);
-    return near.length ? `もしかして: ${near.join('、')}` : `書けるのは ${candidates.slice(0, 16).join('、')}${candidates.length > 16 ? ' など' : ''}`;
-  }
-
   walk(program.body, {}, undefined);
+  /** 配線の文ごとの、囲んでいる既定と文の属性を重ねた属性（誤りは 1 回だけ出す） */
+  const chainProps = new Map(chains.map((c) => [c.stmt, applyAttrs(c.props, c.stmt.attrs)]));
 
   // ---- 装着（mount）の解決 ----
   for (const d of devices) {
     if (!d.mount) continue;
     const span = map.devices.get(d.id)!;
     if (!byId.has(d.mount.device)) {
-      error('unknown-device', `${d.id}: 装着先の機器 ${d.mount.device} が宣言されていません`, span);
+      error('unknown-device', mountHostMessage(d.id, d.mount.device), span);
       delete d.mount;
     } else if (!d.mount.slot) {
       // on だけを書いたユニットは、装着先の空いている最初の位置
@@ -370,42 +370,40 @@ export function compile(source: string, options: CompileOptions): CompileResult 
     const def = lookup(d.type);
     if (def) resolved.set(d.id, resolveDevice(def, effectiveParams(d, bus)));
   }
-  type Port = Pick<TerminalDef, 'id' | 'role' | 'connector'>;
   /**
-   * 端子を探す。機器種別が不明な機器の端子は 'unknown'（重ねて誤りを出さない）。
-   * コネクタのピン（`CN1#1`。画面に端子として出ない）は、コメントを付けるとき（allowPin）だけ認める。
+   * 名前を解決する範囲。cables は、端子 ID のとおりに書いたコネクタどうしの接続を先に集めたもの
+   * （入出力番号で書いた端子を変換端子台の端子に置き換えるのに使う。ケーブルの文が後ろに書かれていてもよいように、配線の前に集める）
+   */
+  const scope: NameScope = { byId, resolved, cables: [] };
+  for (const { stmt } of chains) {
+    const direct = (e: Endpoint): TerminalRef | undefined =>
+      e.kind === 'terminal' && resolved.get(e.device.value)?.terminal(e.terminal.value)?.role === 'connector' ? { device: e.device.value, terminal: e.terminal.value } : undefined;
+    for (let g = 0; g + 1 < stmt.groups.length; g++) {
+      const a = stmt.groups[g].endpoints;
+      const b = stmt.groups[g + 1].endpoints;
+      if (a.length !== b.length && a.length !== 1 && b.length !== 1) continue;
+      for (let i = 0; i < Math.max(a.length, b.length); i++) {
+        const from = direct(a[a.length === 1 ? 0 : i]);
+        const to = direct(b[b.length === 1 ? 0 : i]);
+        if (from && to) scope.cables.push({ from, to, ...(chainCable(stmt) ? { cable: chainCable(stmt) } : {}) });
+      }
+    }
+  }
+  /** 文に書いた変換ケーブルの種類（cable=…） */
+  function chainCable(stmt: ChainStmt): string | undefined {
+    return chainProps.get(stmt)?.cable;
+  }
+
+  /**
+   * 端子を探す（別名で書いた端子は正式な端子に置き換える）。機器種別が不明な機器の端子は 'unknown'（重ねて誤りを出さない）。
+   * コネクタのピン（`CN1#1`。画面に端子として出ない）は、コメントを付けるとき（forComment）だけ認める。
    * ピンに電線をつなぐと、画面に描けず、選ぶことも消すこともできない電線になる
    */
-  const findPort = (e: Extract<Endpoint, { kind: 'terminal' }>, allowPin = false): Port | 'unknown' | undefined => {
-    const d = byId.get(e.device.value);
-    if (!d) {
-      const near = suggest(e.device.value, [...byId.keys()]);
-      error('unknown-device', `機器 ${e.device.value} が宣言されていません${near.length ? `（もしかして: ${near.join('、')}）` : ''}`, e.device.span);
-      return undefined;
-    }
-    const r = resolved.get(d.id);
-    if (!r) return 'unknown';
-    const t = r.terminal(e.terminal.value);
-    if (t) return t;
-    const pin = r.pin(e.terminal.value);
-    if (pin && allowPin) return pin;
-    if (pin) {
-      const connector = r.terminals.find((x) => x.connector && e.terminal.value.startsWith(`${x.id}#`));
-      error(
-        'pin-wire',
-        `${d.id}.${e.terminal.value} はコネクタのピンで、電線を直接つなげません${connector ? `（コネクタ ${d.id}.${connector.id} をケーブルで変換端子台などへつなぎ、その端子に電線をつなぎます）` : ''}`,
-        e.terminal.span,
-      );
-      return undefined;
-    }
-    const ids = r.terminals.map((x) => x.id);
-    const near = suggest(e.terminal.value, allowPin ? [...ids, ...r.pins.map((x) => x.id)] : ids);
-    const list = ids.length > 40 ? `${ids.slice(0, 40).join('、')} など ${ids.length} 個` : ids.join('、');
-    error(
-      'unknown-terminal',
-      `${d.id}（${r.def.model}）に端子 ${e.terminal.value} はありません${near.length ? `（もしかして: ${near.join('、')}）` : ''}。端子: ${list || 'なし'}`,
-      e.terminal.span,
-    );
+  const findPort = (e: Extract<Endpoint, { kind: 'terminal' }>, forComment = false): { ref: TerminalRef; port?: Port } | undefined => {
+    const r = resolveTerminal(scope, e.device.value, e.terminal.value, { forComment });
+    if (r.kind === 'ok') return { ref: r.ref, port: r.port };
+    if (r.kind === 'unknown') return { ref: { device: e.device.value, terminal: e.terminal.value } };
+    error(r.code, r.message, r.at === 'device' ? e.device.span : e.terminal.span);
     return undefined;
   };
 
@@ -414,10 +412,31 @@ export function compile(source: string, options: CompileOptions): CompileResult 
       error('invalid-comment', 'comment はリンクには書けません（機器名.端子ID に書きます）', c.target.span);
       continue;
     }
-    if (!findPort(c.target, true)) continue;
-    const d = byId.get(c.target.device.value)!;
-    d.comments = { ...d.comments, [c.target.terminal.value]: c.text.value };
+    const found = findPort(c.target, true);
+    if (!found) continue;
+    const d = byId.get(found.ref.device)!;
+    d.comments = { ...d.comments, [found.ref.terminal]: c.text.value };
   }
+
+  // ---- 運転の工程 ----
+  const steps: OperationStep[] = [];
+  for (const op of operations) {
+    const name = op.name.value.trim();
+    if (!name) error('invalid-setting', operationNameMessage, op.name.span);
+    let seconds = 10;
+    if (op.seconds) {
+      const m = /^(\d+(?:\.\d+)?)s?$/i.exec(op.seconds.value);
+      if (m && Number(m[1]) > 0) seconds = Number(m[1]);
+      else error('invalid-setting', operationSecondsMessage(op.seconds.value), op.seconds.span);
+    }
+    const off: string[] = [];
+    for (const x of op.off) {
+      if (!byId.has(x.value)) report('warning', 'unknown-device', operationDeviceMessage(name, x.value, declaredIds), x.span);
+      if (!off.includes(x.value)) off.push(x.value);
+    }
+    steps.push({ name: name || `工程${steps.length + 1}`, seconds, ...(off.length ? { off } : {}) });
+  }
+  if (steps.length) settings.operation = steps;
 
   // ---- 配線 ----
   const wires: DiagramWire[] = [];
@@ -452,15 +471,15 @@ export function compile(source: string, options: CompileOptions): CompileResult 
     return id;
   };
 
-  for (const { stmt, props: outer, sheet } of chains) {
-    const props = applyAttrs(outer, stmt.attrs);
+  for (const { stmt, sheet } of chains) {
+    const props = chainProps.get(stmt)!;
     // 端子を解決する（リンクは相手が決まってから機器にする）
     type Node = { e: Endpoint; ref?: TerminalRef; port?: Port; ok: boolean };
     const groups: Node[][] = stmt.groups.map((g) =>
       g.endpoints.map((e): Node => {
         if (e.kind === 'link') return { e, ok: true };
-        const port = findPort(e);
-        return { e, ok: !!port, ref: { device: e.device.value, terminal: e.terminal.value }, ...(port && port !== 'unknown' ? { port } : {}) };
+        const found = findPort(e);
+        return { e, ok: !!found, ref: found?.ref ?? { device: e.device.value, terminal: e.terminal.value }, ...(found?.port ? { port: found.port } : {}) };
       }),
     );
     const linkDevice = new Map<Endpoint, string>();
@@ -509,20 +528,19 @@ export function compile(source: string, options: CompileOptions): CompileResult 
         if (!from || !to) continue;
         const span: Span = { start: na.e.span.start, end: nb.e.span.end };
         if (refKey(from) === refKey(to)) {
-          error('self-wire', `${from.device}.${from.terminal} を同じ端子につないでいます`, span);
+          error('self-wire', selfWireMessage(from), span);
           continue;
         }
         const pair = [refKey(from), refKey(to)].sort().join('\u0001');
         const dup = pairSeen.get(pair);
         if (dup && na.e.kind !== 'link' && nb.e.kind !== 'link') {
-          report('warning', 'duplicate-wire', `${from.device}.${from.terminal} と ${to.device}.${to.terminal} は ${dup.start.line} 行目でもつないでいます`, span);
+          report('warning', 'duplicate-wire', duplicateWireMessage(from, to, `${dup.start.line} 行目`), span);
         }
         pairSeen.set(pair, span);
 
         // 相手の種類: リンクのときは、リンクの機器の端子で見る
-        const portOf = (r: TerminalRef) => resolved.get(r.device)?.terminal(r.terminal) ?? resolved.get(r.device)?.pin(r.terminal);
-        const pa = portOf(from);
-        const pb = portOf(to);
+        const pa = portOf(scope, from);
+        const pb = portOf(scope, to);
         const tube = pa?.role === 'air' && pb?.role === 'air';
         // 線番: 文の線番 > wire ブロックの no= > リンクの名前（リンクにつなぐ電線・ケーブルは、書かなければリンクと同じ線番。チューブには付けない）
         const linkNo = tube ? undefined : na.e.kind === 'link' ? na.e.name.value : nb.e.kind === 'link' ? nb.e.name.value : undefined;
@@ -530,7 +548,7 @@ export function compile(source: string, options: CompileOptions): CompileResult 
         const id = `W${++wireCount}`;
         let wire: DiagramWire;
         if (tube) {
-          if (props.od !== undefined && !TUBE_ODS.includes(props.od)) report('warning', 'tube-size', `チューブの外径 ${props.od}mm は選べません（${TUBE_ODS.join('、')}）`, span);
+          if (props.od !== undefined && isBadTubeSize(props.od)) report('warning', 'tube-size', tubeSizeMessage(props.od), span);
           wire = {
             id,
             from,
@@ -546,10 +564,7 @@ export function compile(source: string, options: CompileOptions): CompileResult 
         } else {
           const wireType = props.type && !isTubeType(props.type) && props.type !== CABLE_WIRE_TYPE ? props.type : DEFAULT_WIRE.wireType;
           const sizeSq = props.size ?? DEFAULT_WIRE.sizeSq;
-          const spec = WIRE_TYPES.find((t) => t.id === wireType);
-          if (props.size !== undefined && spec && !spec.sizes.includes(sizeSq)) {
-            report('warning', 'wire-size', `${wireType} に ${sizeSq}sq はありません（${spec.sizes.join('、')}）`, span);
-          }
+          if (props.size !== undefined && isBadWireSize(wireType, sizeSq)) report('warning', 'wire-size', wireSizeMessage(wireType, sizeSq), span);
           wire = {
             id,
             from,
@@ -575,71 +590,9 @@ export function compile(source: string, options: CompileOptions): CompileResult 
     ...(Object.keys(settings).length ? { settings } : {}),
     ...(sheets.length ? { sheets } : {}),
   };
-  diagram = normalizeTubes(diagram, lookup);
-  diagram = splitCrossSheets(diagram, lookup, map);
+  // 共通の正規化（電線の種類を端子の役割にそろえ、シートをまたぐ電線をリンクの組に置き換える。置き換えでできた電線は元の文の位置を引き継ぐ）
+  diagram = normalizeDiagram(diagram, lookup, map);
   if (base) diagram = inheritFromBase(diagram, base, map, lookup, declaredIds);
 
   return { diagram, diagnostics, ok: !diagnostics.some((d) => d.severity === 'error'), map };
 }
-
-/**
- * シートをまたぐ電線をリンクの組に置き換え、置き換えでできた電線・リンクにも元の文の位置と端末処理を引き継ぐ
- * （チェックの指摘をソースの行に戻せるようにする）。
- *
- * 置き換えでできる電線は「元の電線の端子（from）— リンク」。元の電線 1 本につき、両端に 1 本ずつできる。
- * どの元の電線からできたかは、端子・属性（線番・種類・太さ・色）と、同じ名前のリンクの相手側の端子で見分ける
- * （同じ端子からシートをまたぐ電線が何本も出ているとき、それぞれの行に戻すため）。
- */
-function splitCrossSheets(d: Diagram, lookup: DefLookup, map: SourceMap): Diagram {
-  const out = splitCrossSheetWires(d, lookup);
-  if (out === d) return d;
-  const before = new Map(d.wires.map((w) => [w.id, w]));
-  const after = new Map(out.wires.map((w) => [w.id, w]));
-  const oldDevices = new Set(d.devices.map((x) => x.id));
-  const isNew = (w: DiagramWire) => !before.has(w.id) || !sameWire(before.get(w.id)!, w);
-  const removed = d.wires.filter((w) => !after.has(w.id) || !sameWire(w, after.get(w.id)!));
-  // 置き換えでできた電線は、なくなった電線の ID を使い回すことがある。元の位置は先に控えておく
-  const spans = new Map(removed.map((r) => [r.id, map.wires.get(r.id)]));
-  for (const r of removed) map.wires.delete(r.id);
-
-  const devices = new Map(out.devices.map((x) => [x.id, x]));
-  const linkKeyOf = (w: DiagramWire) => {
-    const link = devices.get(w.to.device);
-    const label = link && lookup(link.type)?.netLabel;
-    return link && label ? `${link.type}\u0000${String(link.params?.[label.param] ?? '')}` : '';
-  };
-  const created = out.wires.filter(isNew);
-  /** リンクの名前 → その名前のリンクにつないだ、置き換えでできた電線の端子 */
-  const endsByLink = new Map<string, Set<string>>();
-  for (const w of created) {
-    const k = linkKeyOf(w);
-    if (!endsByLink.has(k)) endsByLink.set(k, new Set());
-    endsByLink.get(k)!.add(refKey(w.from));
-  }
-  const sameAttrs = (a: DiagramWire, b: DiagramWire) => (a.wireNo ?? '') === (b.wireNo ?? '') && a.wireType === b.wireType && a.sizeSq === b.sizeSq && a.color === b.color;
-  /** 元の電線ごとの、対応づけ済みの端子 */
-  const usedEnds = new Map<string, Set<string>>();
-  const fixed = new Map<string, DiagramWire>();
-  for (const w of created) {
-    const end = refKey(w.from);
-    const partners = endsByLink.get(linkKeyOf(w)) ?? new Set<string>();
-    const other = (r: DiagramWire) => (refKey(r.from) === end ? refKey(r.to) : refKey(r.from));
-    const candidates = removed.filter((r) => (refKey(r.from) === end || refKey(r.to) === end) && !usedEnds.get(r.id)?.has(end));
-    const src =
-      candidates.find((r) => sameAttrs(r, w) && partners.has(other(r))) ?? candidates.find((r) => sameAttrs(r, w)) ?? candidates.find((r) => partners.has(other(r))) ?? candidates[0];
-    if (!src) continue;
-    if (!usedEnds.has(src.id)) usedEnds.set(src.id, new Set());
-    usedEnds.get(src.id)!.add(end);
-    const span = spans.get(src.id);
-    if (span) {
-      map.wires.set(w.id, span);
-      for (const r of [w.from, w.to]) if (!oldDevices.has(r.device) && !map.devices.has(r.device)) map.devices.set(r.device, span);
-    }
-    // 元の電線の、この端子の側の端末処理を引き継ぐ（置き換えでは引き継がれないため）
-    const termination = refKey(src.from) === end ? src.fromTermination : src.toTermination;
-    if (termination) fixed.set(w.id, { ...w, fromTermination: termination });
-  }
-  return fixed.size ? { ...out, wires: out.wires.map((w) => fixed.get(w.id) ?? w) } : out;
-}
-
-const sameWire = (a: DiagramWire, b: DiagramWire) => refKey(a.from) === refKey(b.from) && refKey(a.to) === refKey(b.to);

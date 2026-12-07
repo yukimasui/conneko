@@ -420,7 +420,13 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
   for (const { name, kind, keys: ks } of linkNets.values()) {
     if (ks.length === 1) {
       const id = ks[0].split(':')[0];
-      push({ severity: 'warning', rule: 'link-alone', message: `${id}: ${kind}「${name}」の相手がありません（同じ名前の${kind}を置きます）`, devices: [id], wires: [] });
+      push({
+        severity: 'warning',
+        rule: 'link-alone',
+        message: `${id}: ${kind}「${name}」の相手がありません（同じ名前の${kind}がもう 1 つ必要です。配線言語では、つなぐ相手の側にも <${name}> と書きます）`,
+        devices: [id],
+        wires: [],
+      });
     }
     // 通信ポートのネットワーク: 同じ名前のリンクにケーブルでつないだポートどうしの通信方式を確かめる
     const ports = ks.flatMap((lk) =>

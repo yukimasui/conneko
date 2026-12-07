@@ -60,6 +60,11 @@ export function printDiagram(d: Diagram, options: PrintOptions): string {
   if (s.author) out.push(`author ${quoteString(s.author)}`);
   if (s.revision) out.push(`revision ${quoteString(s.revision)}`);
   if (s.requiredPL) out.push(`requiredPL ${s.requiredPL}`);
+  if (s.tubeRoll) out.push(`tubeRoll ${s.tubeRoll}`);
+  for (const step of s.operation ?? []) {
+    const off = (step.off ?? []).map(quoteWord);
+    out.push(`operation ${quoteString(step.name)} ${step.seconds}s${off.length ? ` off ${off.join(', ')}` : ''}`);
+  }
   if (out.length) out.push('');
 
   const paramText = (def: DeviceDefinition | undefined, key: string, v: number | string): string => {

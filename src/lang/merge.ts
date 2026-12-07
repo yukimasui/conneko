@@ -130,8 +130,8 @@ export function inheritFromBase(diagram: Diagram, base: Diagram, map: SourceMap,
   map.wires.clear();
   for (const [id, span] of wireSpans) map.wires.set(id, span);
 
-  // ---- 図面全体: 言語に書かない設定（工程・チューブの巻）と展開図の配置 ----
-  const { title: _t, author: _a, revision: _r, requiredPL: _p, ...rest } = base.settings ?? {};
+  // ---- 図面全体: 展開図の配置（図面の設定は、工程・チューブの巻も含めてすべて言語に書くので、ソースのとおりにする） ----
+  const { title: _t, author: _a, revision: _r, requiredPL: _p, tubeRoll: _roll, operation: _op, ...rest } = base.settings ?? {};
   const settings = { ...rest, ...diagram.settings };
   return {
     ...diagram,

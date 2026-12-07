@@ -38,6 +38,7 @@ import { checkBreakerCapacity, computeProtection } from './protection';
 import { checkSafety } from './safety';
 import { checkSignals } from './signals';
 import { checkSwitchStates } from './states';
+import { checkUnwiredDevices, checkWireNoMismatch } from './wiring';
 
 export type { CheckIssue, Severity } from './model';
 
@@ -80,7 +81,9 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   checkSafety(m, push);
   checkWireColors(m, push);
   checkWireNumbers(m, push);
+  checkWireNoMismatch(m, push);
   checkPneumatic(m, push);
+  checkUnwiredDevices(m, push, issues);
 
   // 推定の値を含む機器定義が関わる指摘に印を付ける（電線だけの指摘は、両端の機器で判断する）
   const wireEnds = new Map(diagram.wires.map((w) => [w.id, [w.from.device, w.to.device]]));
@@ -597,6 +600,8 @@ function checkWireColors(m: Model, push: Push) {
     }
   }
 
+  // 同じ線番（線番がなければ同じ電位）で、同じ回路・同じ色の電線は 1 件にまとめる
+  const groups = new Map<string, { wires: typeof m.wires; circuit: CircuitKind; rule: (typeof CIRCUIT_COLOR_RULES)[number] }>();
   for (const w of m.wires) {
     const k = key(w.from.device, w.from.terminal);
     const p = m.potentialOf(k);
@@ -620,15 +625,23 @@ function checkWireColors(m: Model, push: Push) {
     const rule = CIRCUIT_COLOR_RULES.find((r) => r.circuit === circuit);
     if (!rule || rule.colors.length === 0 || rule.colors.includes(w.color)) continue;
     if (alts.some((c) => CIRCUIT_COLOR_RULES.find((r) => r.circuit === c)?.colors.includes(w.color))) continue;
+    const g = `${w.wireNo ? `no:${w.wireNo}` : `net:${m.fixed.find(k)}`}|${circuit}|${w.color}`;
+    const group = groups.get(g);
+    if (group) group.wires.push(w);
+    else groups.set(g, { wires: [w], circuit, rule });
+  }
+  for (const [g, { wires, circuit, rule }] of groups) {
+    const w = wires[0];
     const expected = rule.colors.map((c) => getWireColor(c)?.name ?? c).join('または');
     const actual = getWireColor(w.color)?.name ?? w.color;
+    const others = wires.length > 1 ? ` ほか ${wires.length - 1} 本` : '';
     push({
       severity: circuit === 'ground' ? 'warning' : 'info',
       rule: 'wire-color',
-      message: `電線 ${w.id}${w.wireNo ? `（${w.wireNo}）` : ''}: ${rule.name}は一般に${expected}を使います（現在: ${actual}）`,
+      message: `電線 ${w.id}${w.wireNo ? `（${w.wireNo}）` : ''}${others}: ${rule.name}は一般に${expected}を使います（現在: ${actual}）`,
       devices: [],
-      wires: [w.id],
-      key: `wire-color:${w.id}`,
+      wires: wires.map((x) => x.id),
+      key: wires.length > 1 ? `wire-color:${g}` : `wire-color:${w.id}`,
     });
   }
 }

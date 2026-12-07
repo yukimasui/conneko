@@ -6,7 +6,7 @@ import { deviceDefinitions, getDeviceDefinition } from '../devices/registry';
 import { CABLE_WIRE_TYPE, sheetOf, type Diagram } from '../model/diagram';
 import { AIR_LINK_TYPE, LINK_TYPE, NET_LINK_TYPE } from '../model/ops';
 import { sampleDiagram } from '../model/sample';
-import { checkSource, formatDiagnostic } from './check';
+import { checkNote, checkSource, formatDiagnostic, summarizeResult } from './check';
 import { compile } from './compile';
 import { lex } from './lexer';
 import { parse } from './parser';
@@ -522,5 +522,90 @@ describe('examples の見本', () => {
     const r = checkSource(read('short-circuit.cnk'), options);
     expect(r.ok).toBe(true);
     expect(r.diagnostics.filter((d) => d.severity === 'error').length).toBeGreaterThan(0);
+  });
+});
+
+describe('配置以外の設定（チューブの巻・工程）', () => {
+  it('tubeRoll と operation は図面の設定になり、言語にして読み直しても同じ', () => {
+    const r = build(`${HEAD}M1 = generic.motor.3p\nM2 = generic.motor.3p\ntubeRoll 100\noperation "搬送" 10s off M2\noperation "待機" off M1, M2\noperation "加工" 2.5s`);
+    expect(r.diagnostics).toEqual([]);
+    expect(r.diagram.settings).toEqual({
+      tubeRoll: 100,
+      operation: [
+        { name: '搬送', seconds: 10, off: ['M2'] },
+        { name: '待機', seconds: 10, off: ['M1', 'M2'] },
+        { name: '加工', seconds: 2.5 },
+      ],
+    });
+    const text = printDiagram(r.diagram, { lookup: getDeviceDefinition });
+    expect(text).toContain('tubeRoll 100\noperation "搬送" 10s off M2\noperation "待機" 10s off M1, M2\noperation "加工" 2.5s\n');
+    expect(build(text).diagram.settings).toEqual(r.diagram.settings);
+  });
+
+  it('図面 → 言語 → 図面で設定が変わらない（元の図面の設定は引き継がず、書いたとおりにする）', () => {
+    const d: Diagram = { ...sampleDiagram, settings: { ...sampleDiagram.settings, tubeRoll: 100, operation: [{ name: '搬送', seconds: 30, off: ['M1'] }] } };
+    const text = printDiagram(d, { lookup: getDeviceDefinition });
+    expect(compile(text, { ...options, base: d }).diagram.settings).toEqual(d.settings);
+    const removed = text.replace(/^operation .*\n/m, '');
+    expect(compile(removed, { ...options, base: d }).diagram.settings?.operation).toBeUndefined();
+  });
+
+  it('値の誤りは invalid-setting、off の未宣言の機器は警告', () => {
+    expect(codes(`${HEAD}tubeRoll 50\noperation "搬送" -3s off MC9\noperation ""`)).toEqual(['invalid-setting 5:10', 'invalid-setting 6:16', 'unknown-device 6:24', 'invalid-setting 7:11']);
+  });
+});
+
+describe('診断の改善', () => {
+  it('行末の -- の後に端子がないときは、その -- を指す（-- の後の改行で続ける書き方はそのまま）', () => {
+    const { errors } = parse('wire KIV {\n  P24: A.1 -- B.1 --\n}\nC.1 --\nD = generic.motor.3p\nE.1 --\n  F.1');
+    expect(errors.map((e) => [e.message, `${e.span.start.line}:${e.span.start.col}`])).toEqual([
+      ['-- の後ろに端子がありません', '2:19'],
+      ['-- の後ろに端子がありません', '4:5'],
+    ]);
+  });
+
+  it('エラーがあれば電気的なチェックを行わないことを、指摘なしなら確かめた項目を添える', () => {
+    const bad = checkSource(`${HEAD}ELB1.9 -- MC1.A1`, options);
+    expect(bad.checked).toBe(false);
+    expect(checkNote(bad)).toBe('構文・名前のエラーがあるため、電気的なチェックはまだ行っていません');
+    const clean = checkSource(readFileSync(resolve(import.meta.dirname, '../../examples/motor-starter.cnk'), 'utf8'), options);
+    expect(clean.diagnostics).toEqual([]);
+    expect(checkNote(clean)).toMatch(/^確認した項目: 未接続、短絡・混触、/);
+    expect(summarizeResult(clean)).toMatch(/^指摘なし。確認した項目: /);
+  });
+
+  it('電線色の注意は、同じ線番の電線を 1 件にまとめる', () => {
+    const r = checkSource(
+      `PSU1 = generic.psu.dc24v\nPL1 = generic.pilot-lamp.dc24v\nPL2 = generic.pilot-lamp.dc24v\nwire KIV 0.75sq black {\n  P24: PSU1.+V1 -- PL1.X1 -- PL2.X1\n  N24: PSU1.-V1 -- PL1.X2 -- PL2.X2\n}`,
+      options,
+    );
+    const colors = r.diagnostics.filter((d) => d.code === 'wire-color');
+    expect(colors.map((d) => d.message.split(':')[0]).sort()).toEqual(['電線 W1（P24） ほか 1 本', '電線 W3（N24） ほか 1 本']);
+    expect(r.issues.find((i) => i.rule === 'wire-color' && i.message.includes('P24'))?.wires).toEqual(['W1', 'W2']);
+  });
+
+  it('相手のないリンクの文言は、配線言語での書き方も示す', () => {
+    const r = checkSource('PSU1 = generic.psu.dc24v\nPSU1.+V1 -- <I0>', options);
+    expect(r.diagnostics.find((d) => d.code === 'link-alone')?.message).toBe('LK1: リンク「I0」の相手がありません（同じ名前のリンクがもう 1 つ必要です。配線言語では、つなぐ相手の側にも <I0> と書きます）');
+  });
+
+  it('電線が 1 本もつながっていない機器は警告（device-unwired）。未接続の指摘が出ている機器には重ねない', () => {
+    const r = checkSource(`${HEAD}PL1 = fuji.dr22d0l-e3\nM1 = generic.motor.3p\n[R, S, T]: PS1.[R, S, T] -- ELB1.[1, 3, 5]`, options);
+    const unwired = r.diagnostics.filter((d) => d.code === 'device-unwired');
+    expect(unwired.map((d) => [d.message.split('（')[0], d.span?.start.line])).toEqual([['PL1', 5]]);
+    expect(r.diagnostics.some((d) => d.code === 'unconnected' && d.message.startsWith('M1:'))).toBe(true);
+  });
+
+  it('同じ線（共締め・端子台・リンク）に違う線番が付いていれば注意（wire-no-mismatch）。機器の中を通った先は別の線', () => {
+    const r = checkSource(
+      `${HEAD}TB1 = generic.terminal-block.6p\nM1 = generic.motor.3p\n[R, S, T]: PS1.[R, S, T] -- ELB1.[1, 3, 5]\n[R1, S1, T1]: ELB1.[2, 4, 6] -- MC1.[1/L1, 3/L2, 5/L3]\nT9: ELB1.2 -- MC1.A1\nU: MC1.2/T1 -- M1.U\nV: MC1.4/T2 -- TB1.1a\nV9: TB1.1b -- M1.V`,
+      options,
+    );
+    const m = r.diagnostics.filter((d) => d.code === 'wire-no-mismatch');
+    expect(m.map((d) => [d.message, d.span?.start.line])).toEqual([
+      ['同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 R1・T9 が付いています', 9],
+      ['同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 V・V9 が付いています', 12],
+    ]);
+    expect(m[0].severity).toBe('info');
   });
 });

@@ -3,7 +3,7 @@
  *
  * 誤りのある文は、その行の終わりまで読み飛ばして次の文から続ける（1 回のコンパイルで複数の誤りを出す）。
  */
-import { SETTING_KEYS, type Attr, type ChainStmt, type CommentStmt, type DeviceStmt, type Endpoint, type Program, type SettingStmt, type SheetBlock, type Stmt, type Text, type WireBlock } from './ast';
+import { SETTING_KEYS, type Attr, type ChainStmt, type CommentStmt, type DeviceStmt, type Endpoint, type OperationStmt, type Program, type SettingStmt, type SheetBlock, type Stmt, type Text, type WireBlock } from './ast';
 import { lex, type Span, type Token } from './lexer';
 
 export interface SyntaxError {
@@ -14,6 +14,8 @@ export interface SyntaxError {
 class Bail extends Error {}
 
 const NUMBER = /^-?\d+(\.\d+)?$/;
+/** 文の始まりのキーワード */
+const STATEMENT_WORDS = new Set<string>(['wire', 'sheet', 'comment', 'operation', ...SETTING_KEYS]);
 
 export function parse(source: string): { program: Program; errors: SyntaxError[] } {
   const { tokens, errors: lexErrors } = lex(source);
@@ -150,6 +152,19 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
     return attrs;
   };
 
+  /** `--` の後（改行を k 個飛ばした先）が端子の並びの始まりでないか */
+  const missingAfterDash = (k: number): boolean => {
+    const t = peek(k);
+    if (t.kind === 'eof' || isPunct(t, '}')) return true;
+    if (t.kind === 'link' || isPunct(t, '[')) return false;
+    if (t.kind !== 'word' && t.kind !== 'string') return true;
+    if (k === 0) return false;
+    // 改行の後: 次の文の始まり（`名前 =`、`線番:`、`wire … {`、`sheet …`、設定などのキーワード）なら、-- の続きではない
+    const n = peek(k + 1);
+    if (isPunct(n, '=') || isPunct(n, ':')) return true;
+    return t.kind === 'word' && t.dot < 0 && STATEMENT_WORDS.has(t.text);
+  };
+
   const parseChain = (labels: Text[], start: Span): ChainStmt => {
     const groups = [parseGroup()];
     for (;;) {
@@ -158,7 +173,11 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
       while (peek(ahead).kind === 'newline') ahead++;
       if (!isWord(peek(ahead), '--')) break;
       skipNewlines();
-      next();
+      const dash = next();
+      // -- の後ろに端子がない（行末の -- の後が、ブロックの終わり・ファイルの終わり・次の文）ときは、-- の位置を指す
+      let k = 0;
+      while (peek(k).kind === 'newline') k++;
+      if (missingAfterDash(k)) fail('-- の後ろに端子がありません', dash.span);
       skipNewlines();
       groups.push(parseGroup());
     }
@@ -307,6 +326,30 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
         const s = parseDevice();
         endOfStatement();
         return s;
+      }
+      if (isWord(t, 'operation') && n.kind === 'string') {
+        // operation "工程名" 10s off M2, M3（秒と off は省ける）
+        next();
+        next();
+        const stmt: OperationStmt = { type: 'operation', name: text(n), off: [], span: join(t.span, n.span) };
+        if (peek().kind === 'word' && !isWord(peek(), 'off')) {
+          stmt.seconds = text(next());
+          stmt.span = join(stmt.span, stmt.seconds.span);
+        }
+        if (isWord(peek(), 'off')) {
+          const off = next();
+          for (;;) {
+            const d = peek();
+            if (d.kind !== 'word' && d.kind !== 'string') fail('off の後に、その工程で止まっている機器名を書きます（off M2, M3）', d.kind === 'newline' || d.kind === 'eof' ? off.span : d.span);
+            next();
+            stmt.off.push(text(d));
+            stmt.span = join(stmt.span, d.span);
+            if (!isPunct(peek(), ',')) break;
+            next();
+          }
+        }
+        endOfStatement();
+        return stmt;
       }
       if (isWord(t, 'sheet') && (n.kind === 'word' || n.kind === 'string' || isPunct(n, '{'))) {
         next();
