@@ -374,9 +374,11 @@ export function compile(source: string, options: CompileOptions): CompileResult 
   for (const d of diagnostics) {
     if (d.code !== 'syntax') continue;
     const name = /^端子は「機器名\.端子ID」と書きます（「(.+)」）$/.exec(d.message)?.[1];
-    const ids = name ? resolved.get(name)?.terminals.map((t) => t.id) : undefined;
-    if (!name || !ids?.length) continue;
-    d.message += `。${name} の端子: ${ids.slice(0, 8).join('、')}${ids.length > 8 ? ' など' : ''}（例: ${name}.${ids[0]}）`;
+    if (!name) continue;
+    const ids = resolved.get(name)?.terminals.map((t) => t.id);
+    if (ids?.length) d.message += `。${name} の端子: ${ids.slice(0, 8).join('、')}${ids.length > 8 ? ' など' : ''}（例: ${name}.${ids[0]}）`;
+    // 機器でない名前（電源の線の名前など）を書いたときは、リンクの書き方を添える
+    else if (!resolved.has(name) && /^[^\s<>.]+$/.test(name)) d.message += `。${name} が機器の名前でなく、電源や信号の線の名前なら、リンク <${name}> と書きます（同じ名前のリンクどうしがつながります）`;
   }
   /**
    * 名前を解決する範囲。cables は、端子 ID のとおりに書いたコネクタどうしの接続を先に集めたもの

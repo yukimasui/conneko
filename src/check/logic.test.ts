@@ -245,6 +245,23 @@ describe('停止ボタンを通らずに励磁される経路（stop-bypassed）
     expect(issues[0].message).toContain('MC1: PB3(a) で、PB1 の b 接点を通らずにコイルが励磁されます（寸動（インチング）などで意図したものなら、このままでかまいません');
   });
 
+  it('サーマルリレーの b 接点を通る経路でも、停止ボタンを通らない運転ボタンは注意する', () => {
+    // 2 つ目の運転ボタン PB3 を、停止ボタンの手前から、サーマルリレーの b 接点の手前へつないだ
+    const second = `${control(`  CP1.2 -- PB1.1
+  PB1.2 -- PB2.3 -- MC1.13
+  PB2.4 -- MC1.14 -- THR1.95
+  THR1.96 -- MC1.A1
+  CP1.4 -- MC1.A2
+  CP1.2 -- PB3.3
+  PB3.4 -- THR1.95
+`)}`.replace('PL1 = ', 'PB3 = fuji.ar22f0r-11(color=W)\nPL1 = ');
+    const issues = issuesOf(second, 'stop-bypassed');
+    expect(issues.map((i) => i.severity)).toEqual(['info']);
+    expect(issues[0].message).toContain('で、PB1 の b 接点を通らずにコイルが励磁されます');
+    expect(issues[0].message).toContain('PB3(a)');
+    expect(issues[0].message).toContain('THR1(b)');
+  });
+
   it('自分の b 接点を自分のコイルの回路に入れると、ばたつくので警告する', () => {
     // インタロックのつもりで、相手でなく自分の b 接点（21-22）を入れた
     const own = control(`  CP1.2 -- PB1.1
@@ -278,6 +295,11 @@ describe('動きの読み返しの細部', () => {
     expect(logic.MC1).toBe('PB1(b) かつ MC1[サーマルリレー](b) かつ（MC1(a) または PB2(a)）');
     expect(Object.keys(logic).filter((k) => k.includes('サーマル'))).toEqual([]);
     expect(read(mso).issues.filter((i) => i.rule === 'stop-bypassed' || i.rule === 'coil-own-nc')).toEqual([]);
+    // 過負荷の表示灯（サーマルの a 接点 97-98）には、コイルの条件を添えない（サーマルの接点は、コイルで動くものではない）
+    const lamp = mso.replace('PL1 = ', 'PL9 = generic.pilot-lamp.ac(voltage=200)\nPL1 = ') + 'wire KIV 1.25sq red {\n  CP1.2 -- MC1.97\n  MC1.98 -- PL9.X1\n  CP1.4 -- PL9.X2\n}\n';
+    const row = logicReport(buildModel(read(lamp).diagram, getDeviceDefinition, () => {})).loads.find((l) => l.device === 'PL9')!;
+    expect(row.text).toBe('MC1[サーマルリレー](a)');
+    expect(row.via).toEqual([]);
   });
 
   it('動かす・表示する負荷でない受電端子（PLC の出力ユニットのコモンなど）の「電圧がかからない」は出さない', () => {
@@ -295,6 +317,11 @@ describe('動きの読み返しの細部', () => {
     // 自分の a 接点（自己保持）は、添えない。コイルと並列の表示灯（コイルと同じ条件）にも、同じ式は添えない
     expect(report.loads.find((l) => l.device === 'MC1')!.via.map((v) => v.device)).not.toContain('MC1');
     expect(report.loads.find((l) => l.device === 'PL2')!.via.map((v) => v.device)).not.toContain('MC1');
+    // b 接点で出てくる相手（正逆転のインタロック）は、添えない
+    const rev = logicReport(buildModel(read(`${base}\n${template('reversing-starter')}`).diagram, getDeviceDefinition, () => {}));
+    const fwd = rev.loads.find((l) => l.device === 'MC2')!;
+    expect(fwd.text).toContain('MC3(b)');
+    expect(fwd.via.map((v) => v.device)).not.toContain('MC3');
   });
 
   it('セーフティリレーの安全入力・フィードバックのループを、通る接点で読み返す', () => {

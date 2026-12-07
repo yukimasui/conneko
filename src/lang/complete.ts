@@ -396,6 +396,12 @@ function terminals(d: { def: DeviceDefinition; r: ResolvedDevice; wired: Set<str
       if (x && !parts.some((p) => p.includes(x) || x.includes(p))) parts.push(x);
       else if (x && parts.some((p) => x.includes(p) && x !== p)) parts.splice(parts.findIndex((p) => x.includes(p)), 1, x);
     }
+    // 接点の相手（どの端子との間が開閉するか）。端子の番号だけでは a 接点・b 接点が分からないため
+    const pairs = d.r.links
+      .filter((l) => (l.switch === 'NO' || l.switch === 'NC') && (l.from === t.id || l.to === t.id))
+      .slice(0, 3)
+      .map((l) => `${l.from === t.id ? l.to : l.from} と ${l.switch === 'NO' ? 'a' : 'b'} 接点`);
+    if (pairs.length) parts.unshift(pairs.join('・'));
     return {
       label: t.id,
       apply: quoteWord(t.id),

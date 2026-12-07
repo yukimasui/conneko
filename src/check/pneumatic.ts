@@ -191,7 +191,7 @@ export function checkPneumatic(m: Model, push: Push) {
     push({
       severity: 'info',
       rule: 'air-exhaust-open',
-      message: `${device}: 排気ポート ${labels.join('・')} が開放です（サイレンサを付けるか、集合排気の配管にします。開放のままだと排気音が大きく、ごみが入ります）`,
+      message: `${device}: 排気ポート ${labels.join('・')} が開放です（サイレンサを付けるか、集合排気の配管にします。開放のままだと排気音が大きく、ごみが入ります。サイレンサは、ねじ込み形 smc.an、チューブでつなぐなら smc.an-c）`,
       devices: [device],
       wires: [],
       key: `air-exhaust-open:${device}`,

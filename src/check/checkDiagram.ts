@@ -34,7 +34,7 @@ import {
   type Push,
   type Severity,
 } from './model';
-import { checkBreakerCapacity, computeProtection } from './protection';
+import { checkBreakerCapacity, computeProtection, protectionSourceOf } from './protection';
 import { checkLoadLogic, loadLogic } from './logic';
 import { checkMotorControl } from './motorControl';
 import { checkSafety } from './safety';
@@ -87,6 +87,9 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   // 動きの読み返し（負荷ごとの、電圧のかかる条件）。操作回路のチェックの文と、条件から分かる注意に使う
   const logic = loadLogic(m);
   checkMotorControl(m, push, safetyDriven, logic);
+  // サーマルリレーの整定が合わないと言った電動機には、同じ原因の overload（上流の保護電流を超える）を重ねない
+  const mismatched = new Set(issues.filter((i) => i.rule === 'overload-setting').flatMap((i) => i.devices));
+  for (let i = issues.length - 1; i >= 0; i--) if (issues[i].rule === 'overload' && issues[i].devices.length === 1 && issues[i].key === `overload:${issues[i].devices[0]}` && mismatched.has(issues[i].devices[0])) issues.splice(i, 1);
   checkLoadLogic(m, push, logic);
   checkWireColors(m, push);
   checkWireNumbers(m, push);
@@ -303,6 +306,66 @@ function checkSupplyConflicts(m: Model, push: Push): Set<string> {
 }
 
 /** 受電端子・接地端子の電源条件 */
+/**
+ * 電源の来ていない端子から、電線・ケーブル・機器の中のつながり（接点は閉じたものとする）をたどり、
+ * 行き止まり（配線した端子の、中でつながる相手の端子のどれにも電線がないところ）を、近い順に返す。
+ * リレーの接点の組を取り違えた（別々の接点の端子どうしにつないだ）、接点・端子台の片側にしかつないでいない、などが分かる
+ */
+function deadEnds(m: Model, start: string, cabled: Set<string>): { device: string; near: string; far: { label: string; kind: string }[] }[] {
+  const wired = (k: string) => m.wiresAt.has(k) || cabled.has(k);
+  const name = (k: string) => m.terminals.get(k)?.terminal.id ?? k;
+  const startDevice = m.terminals.get(start)?.device.id;
+  const partnersOf = (k: string) => {
+    const info = m.terminals.get(k);
+    if (!info) return [];
+    const id = info.device.id;
+    return (m.devices.get(id)?.r.links ?? [])
+      .filter((l) => l.from === info.terminal.id || l.to === info.terminal.id)
+      .map((l) => ({ l, k: key(id, l.from === info.terminal.id ? l.to : l.from) }))
+      .filter((x) => m.terminals.has(x.k));
+  };
+  /** 機器の中のつながりだけで届く端子（自分を除く）に、配線したものがあるか */
+  const leadsOn = (k: string) => {
+    const seen = new Set([k]);
+    const queue = [k];
+    for (let i = 0; i < queue.length && queue.length < 200; i++) {
+      for (const x of partnersOf(queue[i])) {
+        if (seen.has(x.k)) continue;
+        if (wired(x.k)) return true;
+        seen.add(x.k);
+        queue.push(x.k);
+      }
+    }
+    return false;
+  };
+  const out: { device: string; near: string; far: { label: string; kind: string }[] }[] = [];
+  const seen = new Set([start]);
+  const queue = [start];
+  for (let i = 0; i < queue.length && queue.length < 600 && out.length < 2; i++) {
+    const k = queue[i];
+    const info = m.terminals.get(k);
+    if (!info) continue;
+    const next: string[] = [];
+    for (const w of m.wiresAt.get(k) ?? []) next.push(key(w.from.device, w.from.terminal), key(w.to.device, w.to.terminal));
+    for (const pair of m.cablePairs) if (pair.includes(k)) next.push(...pair);
+    const partners = partnersOf(k);
+    if (info.device.id !== startDevice && wired(k) && partners.length && !leadsOn(k)) {
+      out.push({
+        device: info.device.id,
+        near: name(k),
+        far: partners.slice(0, 3).map((x) => ({ label: name(x.k), kind: x.l.switch === 'NO' ? `${name(k)} との間が a 接点` : x.l.switch === 'NC' ? `${name(k)} との間が b 接点` : x.l.switch === 'output' ? '出力' : '' })),
+      });
+    }
+    next.push(...partners.map((x) => x.k));
+    for (const n of next) {
+      if (seen.has(n)) continue;
+      seen.add(n);
+      queue.push(n);
+    }
+  }
+  return out;
+}
+
 function checkInputs(m: Model, push: Push) {
   const cabled = new Set(m.cablePairs.flat());
   let sourceHinted = false;
@@ -352,6 +415,23 @@ function checkInputs(m: Model, push: Push) {
         const loads = others.map((x) => m.terminals.get(x)).filter((x) => x && x.device.id !== device.id && x.terminal.role === 'input');
         if (others.length > 0 && loads.length === others.length) {
           cause = `（つないだ先は ${loads[0]!.device.id} の端子 ${loads[0]!.terminal.label ?? loads[0]!.terminal.id} だけです。コイル・ランプなどの負荷は直列にはつなげません。それぞれの負荷の両端を、電源の両極へつなぎます）`;
+        }
+      }
+      // どこで途切れているか: たどった先で、片側だけ配線した接点・中継の端子（相手の端子に電線がない）
+      if (!cause) {
+        const ends = deadEnds(m, k, cabled);
+        if (ends.length) {
+          const e = ends[0];
+          // コネクタのピン（CN#14）は「CN の 14 番ピン」と書く
+          const term = (id: string) => {
+            const pin = /^(.+)#(\d+)$/.exec(id);
+            return pin ? ` ${pin[1]} の ${pin[2]} 番ピン` : `端子 ${id}`;
+          };
+          const far = e.far.map((x) => `${term(x.label)}${x.kind ? `（${x.kind}）` : ''}`).join('・');
+          // 英数字の端子名のあとは、空白を 1 つ入れる（「端子 14 に」）
+          const sp = (x: string) => (/[）ン]$/.test(x) ? x : `${x} `);
+          const also = ends.length > 1 ? `。${ends[1].device} の${sp(term(ends[1].near))}の先も同じです` : '';
+          cause = `（${e.device} の${sp(term(e.near))}まではつながっていますが、その先の${sp(far)}に電線がありません${also}。接点・中継の端子は、両側の端子に配線して、電源までつなぎます）`;
         }
       }
       push({ severity: 'warning', rule: 'no-power', message: `${where} に電源が来ていません${cause}`, devices: [device.id], wires, key: `no-power:${k}` });
@@ -428,7 +508,9 @@ function checkWireCurrents(m: Model, push: Push, protection: Map<string, number>
       push({ severity: 'info', rule: 'wire-unknown', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流データがないため太さを確認できません`, devices: [], wires: [w.id], key: `wire-unknown:${w.id}` });
     } else if (allowable < prot) {
       const need = minSizeFor(w.wireType, prot);
-      push({ severity: 'warning', rule: 'wire-too-thin', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流 ${allowable}A が保護電流 ${prot}A を下回っています（${need ? `${prot}A には ${need}sq 以上の電線にするか` : '太い電線にするか'}、保護機器の定格を下げてください）`, devices: [], wires: [w.id], key: `wire-too-thin:${w.id}`, ...(need ? { fix: { label: `${need}sq にする`, sizeSq: need } } : {}) });
+      // どの保護機器の下流か（その保護電流を決めている機器）
+      const by = protectionSourceOf(protection, (protection.get(kf) ?? -1) >= (protection.get(kt) ?? -1) ? kf : kt);
+      push({ severity: 'warning', rule: 'wire-too-thin', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流 ${allowable}A が保護電流 ${prot}A を下回っています（${need ? `${prot}A には ${need}sq 以上の電線にするか` : '太い電線にするか'}、保護機器${by ? ` ${by} ` : ''}の定格を下げてください）`, devices: [], wires: [w.id], key: `wire-too-thin:${w.id}`, ...(need ? { fix: { label: `${need}sq にする`, sizeSq: need } } : {}) });
     }
   }
 }

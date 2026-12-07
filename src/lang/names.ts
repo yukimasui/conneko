@@ -16,6 +16,7 @@ import { cablePin, CABLE_SPECS, getCableSpec } from '../data/cables';
 import { TERMINATIONS } from '../data/terminations';
 import { TUBE_COLORS, TUBE_ODS, TUBE_TYPES } from '../data/tubes';
 import { WIRE_COLORS, WIRE_TYPES } from '../data/wires';
+import { buildFamilies } from '../devices/familyRules';
 import type { ResolvedDevice } from '../devices/resolve';
 import type { ConnectorSpec, DeviceDefinition, TerminalDef } from '../devices/types';
 import { cableSpecOf } from '../check/model';
@@ -59,13 +60,38 @@ export function unknownTypeMessage(type: string, defs: DeviceDefinition[]): stri
   const lower = type.toLowerCase();
   const types = defs.map((d) => d.type);
   // 書いた種別の後ろに語が続くもの（keyence.kv-8000 → keyence.kv-8000.cpu）を先に出す
-  const longer = types.filter((t) => t.startsWith(`${lower}.`) || t.startsWith(`${lower}-`));
+  // その中では、種類の既定の機種（表示灯なら DC24V）を先にする
+  const families = buildFamilies(defs);
+  const defaults = new Set(families.map((f) => f.defaultType));
+  const longer = types.filter((t) => t.startsWith(`${lower}.`) || t.startsWith(`${lower}-`)).sort((a, b) => Number(defaults.has(b)) - Number(defaults.has(a)));
   // 型式そのもの（メーカー名を付けたものも）で書いたとき
   const bare = lower.slice(lower.indexOf('.') + 1);
   const byModel = defs.filter((d) => [lower, bare].includes(d.model.toLowerCase())).map((d) => d.type);
   const near = suggest(type, types);
-  const hints = [...new Set([...longer, ...byModel, ...near])].slice(0, 3);
-  return `機器種別 "${type}" は機器カタログにありません${hints.length ? `（もしかして: ${hints.join('、')}）` : ''}`;
+  // 種類の名前・通称（押しボタン、relay、generic.push など）で書いたときは、その種類の既定の機種を出す
+  const byName = longer.length || byModel.length ? [] : typesByFamilyName(lower, families);
+  const hints = [...new Set([...longer, ...byModel, ...byName, ...near])].slice(0, 3);
+  return `機器種別 "${type}" は機器カタログにありません${hints.length ? `（もしかして: ${hints.join('、')}）` : '（機器種別は「メーカー.型式」の形です。種類の名前や型式で探します: アプリでは「＋ 置く」、配線言語の窓では「名前 = 」の後に名前を打つ、コマンドでは devices <語>）'}`;
+}
+
+/** 種類の名前・通称に合うファミリーの、既定の機種（「種別（種類の名前）」の形） */
+function typesByFamilyName(lower: string, families: ReturnType<typeof buildFamilies>): string[] {
+  // generic.push → push（メーカー名のつもりで付けた接頭辞を外す）
+  const word = lower.replace(/^[a-z0-9]+\./, '').replace(/[\s._-]+/g, '');
+  if (word.length < 2) return [];
+  /** 0: 名前・通称そのもの、1: 通称が書いた語を含む、2: 書いた語が通称を含む、9: 合わない */
+  const score = (k: string) => {
+    const x = k.toLowerCase().replace(/[\s._-]+/g, '');
+    return x === word ? 0 : word.length >= 3 && x.includes(word) ? 1 : x.length >= 3 && word.includes(x) ? 2 : 9;
+  };
+  return families
+    .filter((f) => !f.hidden)
+    .map((f) => ({ f, s: Math.min(...[f.name, ...f.keywords].map(score)) }))
+    .filter((x) => x.s < 9)
+    .sort((a, b) => a.s - b.s)
+    .slice(0, 3)
+    .map(({ f }) => f)
+    .map((f) => `${f.defaultType}（${f.name}）`);
 }
 
 /** 宣言していない機器（電線の端・装着先など） */

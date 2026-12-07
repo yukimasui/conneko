@@ -55,6 +55,10 @@ describe('入力候補', () => {
     expect(r.items[0].detail).toContain('接続済み');
     expect(r.items[3].detail).not.toContain('接続済み');
     expect(at(`${HEAD}MC1.A|`)!.labels).toEqual(['A1', 'A2']);
+    // 接点の端子には、どの端子との間が a 接点・b 接点かを出す（番号だけでは分からない）
+    const relay = at(`CR1 = omron.my2n.dc24\nCR1.|`)!;
+    expect(relay.items.find((i) => i.label === '9')!.detail).toContain('1 と b 接点・5 と a 接点');
+    expect(relay.items.find((i) => i.label === '5')!.detail).toContain('9 と a 接点');
     // 端子の ID に / のあるもの。打った文字から置き換える
     const l = at(`${HEAD}MC1.1/|`)!;
     expect([l.word, l.labels]).toEqual(['1/', ['1/L1']]);

@@ -129,6 +129,7 @@ export const FAMILY_RULES: FamilyRule[] = [
   {
     id: 'timer',
     name: 'タイマー',
+    keywords: ['限時リレー', 'timer'],
     test: named(/^タイマー/),
     default: 'omron.h3y-2.dc24',
     facets: [{ label: '取付け', value: (d) => (/DIN/.test(d.name) ? 'DIN レール' : /ソケット/.test(d.name) ? 'ソケット' : undefined) }],
@@ -192,9 +193,9 @@ export const FAMILY_RULES: FamilyRule[] = [
   { id: 'robot-controller', name: 'ロボットコントローラー', keywords: ['ロボット制御装置', 'コントローラ'], test: named(/^ロボットコントローラー/) },
   // --- 操作・表示 ---
   { id: 'pushbutton', name: '押しボタンスイッチ', keywords: ['PB', '押釦', 'push button', 'pushbutton'], test: named(/押しボタンスイッチ/, 'control'), default: 'fuji.ar22f0r-11' },
-  { id: 'selector', name: 'セレクタスイッチ', keywords: ['切替スイッチ', 'COS'], test: named(/^セレクタスイッチ/) },
+  { id: 'selector', name: 'セレクタスイッチ', keywords: ['切替スイッチ', 'COS', 'selector'], test: named(/^セレクタスイッチ/) },
   { id: 'lamp', name: '表示灯', keywords: ['パイロットランプ', 'PL', 'pilot lamp', 'indicator'], test: named(/^表示灯/), default: 'generic.pilot-lamp.dc24v' },
-  { id: 'buzzer', name: 'ブザー', test: named(/^ブザー/) },
+  { id: 'buzzer', name: 'ブザー', keywords: ['buzzer'], test: named(/^ブザー/) },
   {
     id: 'signal-tower',
     name: '積層信号灯',
@@ -278,7 +279,7 @@ export const FAMILY_RULES: FamilyRule[] = [
   {
     id: 'photo',
     name: '光電センサ',
-    keywords: ['光電', 'フォトセンサ', '透過', '反射'],
+    keywords: ['光電', 'フォトセンサ', '透過', '反射', 'photoelectric', 'photo sensor'],
     test: named(/^光電センサ（/),
     default: 'keyence.pz-g41',
     facets: [
@@ -297,9 +298,9 @@ export const FAMILY_RULES: FamilyRule[] = [
       { label: '接続', value: (d) => (/M12/.test(d.model) ? 'M12 コネクタ' : /M8/.test(d.model) ? 'M8 コネクタ' : 'ケーブル') },
     ],
   },
-  { id: 'proximity', name: '近接センサ', keywords: ['近接スイッチ', '近接'], test: named(/^近接センサ/), default: 'keyence.ez' },
+  { id: 'proximity', name: '近接センサ', keywords: ['近接スイッチ', '近接', 'proximity'], test: named(/^近接センサ/), default: 'keyence.ez' },
   { id: 'amp', name: 'センサアンプ', keywords: ['ファイバ', 'ファイバアンプ', 'アンプ'], test: (d) => d.category === 'sensor' && /アンプ/.test(d.name) },
-  { id: 'limit', name: 'リミットスイッチ', keywords: ['LS'], test: named(/^リミットスイッチ/) },
+  { id: 'limit', name: 'リミットスイッチ', keywords: ['LS', 'limit switch'], test: named(/^リミットスイッチ/) },
   { id: 'pressure-sensor', name: '圧力センサ', test: named(/^圧力センサ/) },
   { id: 'temp-sensor', name: '温度センサ', keywords: ['熱電対', '測温抵抗体', 'Pt100', 'K 熱電対', 'TC'], test: named(/^(熱電対|測温抵抗体)/) },
   { id: 'flow-sensor', name: '流量センサ', test: named(/^流量センサ/) },
@@ -319,7 +320,7 @@ export const FAMILY_RULES: FamilyRule[] = [
   {
     id: 'safety-relay',
     name: 'セーフティリレーユニット',
-    keywords: ['安全リレー', 'セーフティモジュール', '両手操作'],
+    keywords: ['安全リレー', 'セーフティモジュール', '両手操作', 'safety relay'],
     test: named(/セーフティリレーユニット|^安全リレー|セーフティモジュール|両手操作コントローラ|ドアスイッチコントローラ/),
   },
   // --- ネットワーク ---
@@ -338,7 +339,7 @@ export const FAMILY_RULES: FamilyRule[] = [
   {
     id: 'solenoid-valve',
     name: '電磁弁',
-    keywords: ['ソレノイドバルブ', 'SV', '5ポート弁'],
+    keywords: ['ソレノイドバルブ', 'SV', '5ポート弁', 'solenoid valve'],
     test: named(/^電磁弁/),
     default: 'smc.sy3120-5lz',
     facets: [
@@ -359,7 +360,7 @@ export const FAMILY_RULES: FamilyRule[] = [
     ],
   },
   { id: 'manifold-blank', name: 'ブランクプレート（マニホールド用）', test: named(/^ブランクプレート/), hidden: true },
-  { id: 'cylinder', name: 'エアシリンダ', keywords: ['シリンダ', 'エアシリ'], test: (d) => d.category === 'actuator' && /シリンダ/.test(d.name), default: 'smc.cm2' },
+  { id: 'cylinder', name: 'エアシリンダ', keywords: ['シリンダ', 'エアシリ', 'air cylinder'], test: (d) => d.category === 'actuator' && /シリンダ/.test(d.name), default: 'smc.cm2' },
   { id: 'gripper', name: 'エアチャック', keywords: ['チャック', 'ハンド'], test: named(/^エアチャック/) },
   { id: 'rotary', name: 'ロータリアクチュエータ', keywords: ['ロータリテーブル', 'ロータリ'], test: (d) => d.category === 'actuator' && /ロータリ/.test(d.name) },
   { id: 'speed-controller', name: 'スピードコントローラ', keywords: ['スピコン', '速度制御弁'], test: named(/^スピードコントローラ/), facets: [{ label: '形', value: paren }] },

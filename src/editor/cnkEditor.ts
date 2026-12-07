@@ -103,7 +103,8 @@ const cnkLanguage = StreamLanguage.define<LineState>({
     if (text.startsWith('.')) return 'propertyName';
     return null;
   },
-  languageData: { commentTokens: { line: '//' } },
+  // 括弧の自動補完は ( [ " だけ。{ は閉じない（ブロックは何行にもなるので、あとから自分で } を打つと 1 つ余って構文エラーになる）
+  languageData: { commentTokens: { line: '//' }, closeBrackets: { brackets: ['(', '[', '"'] } },
   tokenTable: { definition: tags.definition(tags.variableName) },
 });
 

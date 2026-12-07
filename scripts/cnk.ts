@@ -512,6 +512,15 @@ const commands: Record<string, () => void> = {
       }
       if (contacts.length > 40) console.log(`    … ほか ${contacts.length - 40} 組`);
     }
+    // 中で常時つながっている端子の組（遮断器・サーキットプロテクタの極の一次側と二次側、端子台の両側など）
+    {
+      const ids = new Set(r.terminals.map((t) => t.id));
+      const through = r.links.filter((l) => !l.switch && ids.has(l.from) && ids.has(l.to));
+      if (through.length && through.length <= 16) {
+        const protects = through.some((l) => l.protects);
+        console.log(`  中でつながる端子${protects ? '（極ごとの一次側 – 二次側。保護はこの間に入る）' : '（常時導通）'}: ${through.map((l) => `${l.from} – ${l.to}`).join('、')}`);
+      }
+    }
     // コネクタのピンとネジ端子が常時導通している機器（MIL 変換端子台など）は、ピン ↔ ネジ端子の対応を出す
     const pinIds = new Set(r.pins.map((p) => p.id));
     const screws = new Map(r.terminals.filter((t) => t.role !== 'connector').map((t) => [t.id, t]));
@@ -656,7 +665,7 @@ const commands: Record<string, () => void> = {
     console.log(
       `${list.length} 件${
         closed
-          ? '（接点・開閉器をすべて閉じ、PLC・センサーの出力もすべて ON としたときに、つながる範囲。直列に入れた接点の先まで出ます。出力のコモンを通じて、同じユニットの出力点もまとめて出ます。コイル・ランプなどの負荷は通りません）'
+          ? '（接点・開閉器をすべて閉じ、PLC・センサーの出力もすべて ON としたときに、つながる範囲。直列に入れた接点の先まで出ます。出力のコモンを通じて、同じユニットの出力点もまとめて出ます。コイル・ランプなどの負荷は通りません。インタロックで同時には閉じない接点（正転と逆転の主接点など）も、すべて閉じたものとして通すので、実際には同時につながらない端子が 1 つにまとまることがあります。動く条件は logic で確かめます）'
           : flags.has('--through')
             ? '（機器の中の常時導通も通した範囲。接点・開閉器は通りません。接点を閉じたとして先までたどるには --closed）'
             : '（電線・リンク・ケーブル・端子台でつながる範囲。遮断器の極なども通すには --through、接点も閉じたとして通すには --closed）'

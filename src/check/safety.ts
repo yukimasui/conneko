@@ -283,7 +283,7 @@ export function checkSafety(m: Model, push: Push): Map<string, string[]> {
           for (const d of coilDevices.keys()) {
             const contacts = loop.links.filter((s) => s.device === d);
             let problem: string | undefined;
-            if (!contacts.length) problem = `${d} の接点が EDM ループに入っていません`;
+            if (!contacts.length) problem = `${d} の接点が EDM ループに入っていません（安全出力から動かす接触器・リレーは、溶着を見つけるため、すべての b 接点（ミラー接点）を EDM のループに直列に入れます）`;
             else if (contacts.some((s) => s.link.switch === 'NO')) problem = `EDM ループに ${d} の a 接点が入っています（b 接点を使います）`;
             else if (!contacts.some((s) => s.link.switch === 'NC' && s.link.linked)) problem = `EDM ループの ${d} の b 接点はミラー接点・強制ガイド接点ではありません`;
             if (problem) {

@@ -60,7 +60,7 @@ describe('三菱電機の主幹・電磁開閉器の電気チェック', () => {
 
   it('MSO-T のヒーター呼びがモーターの定格電流より小さいと、保護機器が動作すると警告する', () => {
     const d = motorCircuit('mitsubishi.nv125-sv.3p', 'mitsubishi.mso-t21.ac200v', 5, 15.4);
-    expect(issues(d).some((i) => i.rule === 'overload' && i.devices.includes('M1'))).toBe(true);
+    expect(issues(d).some((i) => i.rule === 'overload-setting' && i.devices.includes('M1'))).toBe(true);
   });
 
   it('MSO-T10・T20・T25 も同じ端子 ID でつながる', () => {

@@ -69,11 +69,14 @@ export function checkWireNoMismatch(m: Model, push: Push) {
   for (const [g, wires] of groups) {
     const numbers = [...new Set(wires.map((w) => w.wireNo!))];
     if (numbers.length < 2) continue;
+    // そろえる先の例: いちばん多くの電線に付いている線番（同数なら先に書いたもの）
+    const count = (n: string) => wires.filter((w) => w.wireNo === n).length;
+    const major = numbers.reduce((a, b) => (count(b) > count(a) ? b : a));
     // 電線 ID は文に書かない（配線言語では、いちばん後ろに書いた電線の行を指し、ほかを「関連」に出す）
     push({
       severity: 'info',
       rule: 'wire-no-mismatch',
-      message: `同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 ${numbers.slice(0, 6).join('・')}${numbers.length > 6 ? ' など' : ''} が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください）`,
+      message: `同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 ${numbers.slice(0, 6).join('・')}${numbers.length > 6 ? ' など' : ''} が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください。例: ${major} に）`,
       devices: [],
       wires: wires.map((w) => w.id),
       key: `wire-no-mismatch:${g}`,

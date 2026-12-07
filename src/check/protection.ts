@@ -31,7 +31,7 @@ export function protectionRating(def: DeviceDefinition, params: ParamValues | un
  * 保護機器を通っていない端子は Infinity。複数経路がある場合は大きい方（安全側）を採用する。
  */
 export function computeProtection(m: Model): Map<string, number> {
-  type Edge = { to: string; protects?: number };
+  type Edge = { to: string; protects?: number; device?: string };
   const adj = new Map<string, Edge[]>();
   const add = (a: string, e: Edge) => adj.set(a, [...(adj.get(a) ?? []), e]);
   for (const w of m.wires) {
@@ -49,29 +49,42 @@ export function computeProtection(m: Model): Map<string, number> {
     for (const l of r.links) {
       const a = key(device.id, l.from);
       const b = key(device.id, l.to);
-      const e: Edge = { to: b, ...(l.protects && rating !== undefined ? { protects: rating } : {}) };
+      const e: Edge = { to: b, ...(l.protects && rating !== undefined ? { protects: rating, device: device.id } : {}) };
       add(a, e);
-      if (!l.directed) add(b, { to: a, ...(e.protects !== undefined ? { protects: e.protects } : {}) });
+      if (!l.directed) add(b, { to: a, ...(e.protects !== undefined ? { protects: e.protects, device: device.id } : {}) });
     }
   }
 
   const result = new Map<string, number>();
-  const queue: [string, number][] = [];
+  // その保護電流を決めている機器（保護機器、または出力電流に上限のある電源）
+  const sources = new Map<string, string>();
+  const queue: [string, number, string | undefined][] = [];
   for (const [k, s] of m.supplies) {
     if (s.conductor === 'PE' || m.potentialOf(k).kind !== 'ok') continue;
     const info = m.terminals.get(k)!;
     const limit = resolveNum(info.terminal.supply!.limitCurrent, info.def, info.device.params) ?? Infinity;
-    queue.push([k, limit]);
+    queue.push([k, limit, Number.isFinite(limit) ? info.device.id : undefined]);
   }
   while (queue.length) {
-    const [k, prot] = queue.shift()!;
+    const [k, prot, by] = queue.shift()!;
     const prev = result.get(k);
     if (prev !== undefined && prev >= prot) continue;
     result.set(k, prot);
-    for (const e of adj.get(k) ?? []) queue.push([e.to, e.protects !== undefined ? Math.min(prot, e.protects) : prot]);
+    if (by) sources.set(k, by);
+    else sources.delete(k);
+    for (const e of adj.get(k) ?? []) {
+      const lower = e.protects !== undefined && e.protects < prot;
+      queue.push([e.to, lower ? e.protects! : prot, lower ? e.device : by]);
+    }
   }
+  protectionSources.set(result, sources);
   return result;
 }
+
+/** computeProtection の結果ごとの、保護電流を決めている機器（端子キー → 機器 ID） */
+const protectionSources = new WeakMap<Map<string, number>, Map<string, string>>();
+/** その端子の保護電流を決めている機器（保護機器・電源）。分からなければ undefined */
+export const protectionSourceOf = (protection: Map<string, number>, k: string): string | undefined => protectionSources.get(protection)?.get(k);
 
 /** 遮断器の下流の負荷（極ごと） */
 export interface Protector {

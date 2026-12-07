@@ -201,7 +201,7 @@ describe('通信タイプのマニホールドのチェック', () => {
   it('制御用の電源をつながなければ指摘し、EtherNet/IP の芯線の並びの違い（極性）も確かめる', () => {
     const d = base();
     d.wires = d.wires.filter((w) => w.id !== 'W3' && w.id !== 'W4');
-    expect(checkDiagram(d, lookup).filter((i) => i.rule === 'no-power').map((i) => i.message)).toEqual([
+    expect(checkDiagram(d, lookup).filter((i) => i.rule === 'no-power').map((i) => i.message.split('（')[0])).toEqual([
       'MF1 の端子 3 SI24V に電源が来ていません',
       'MF1 の端子 4 SI0V に電源が来ていません',
     ]);

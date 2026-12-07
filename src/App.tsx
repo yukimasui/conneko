@@ -1140,10 +1140,19 @@ function Editor() {
             (e.source === c.source && e.sourceHandle === c.sourceHandle && e.target === c.target && e.targetHandle === c.targetHandle) ||
             (e.source === c.target && e.sourceHandle === c.targetHandle && e.target === c.source && e.targetHandle === c.sourceHandle),
         );
-        if (!exists && isValidConnection(c)) onConnect(c);
+        if (!exists && isValidConnection(c)) {
+          onConnect(c);
+          // 箱の上で離してつないだときは、つながったことを知らせる（電線が短く、見て分かりにくい）
+          const name = String(node.data.params?.name ?? '').trim();
+          notify(name ? `リンク〈${name}〉につなぎました` : `${node.id} につなぎました`);
+        }
         return;
       }
-      if (!target?.closest('.react-flow__pane')) return;
+      if (!target?.closest('.react-flow__pane')) {
+        // 端子がいくつもある機器の本体の上で離した: どの端子か決められないので、つながらなかったことを知らせる
+        if (node) notify(`${node.id} の端子の上で離すと、つながります（機器の本体の上では、どの端子か決められません）`);
+        return;
+      }
       // エアのポートは、流れの向きが合うエア機器の候補を出す（電気の接続先は出さない）
       if (isAirPort(terminalOf(from.device, from.terminal))) {
         const cands = airCandidates(diagram, from, deviceDefinitions, getDeviceDefinition);
@@ -1174,7 +1183,7 @@ function Editor() {
         findable: !conn,
       });
     },
-    [terminalOf, screenToFlowPosition, diagram, nodes, resolvedOf, isValidConnection, onConnect],
+    [terminalOf, screenToFlowPosition, diagram, nodes, resolvedOf, isValidConnection, onConnect, notify],
   );
 
   // インスペクタの「つなぐ機器を選ぶ」: 候補はコネクタの外側（電線が出る向きへ少し離した位置）に置く
@@ -1601,10 +1610,15 @@ function Editor() {
     a.remove();
     // すぐに無効にするとファイル名が付かないことがあるため、少し待ってから無効にする
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    // 保存先はブラウザが決めるので、ファイル名と、どこに入るかを知らせる
+    notify(`図面を保存しました（${a.download}。ブラウザのダウンロード先に入ります）`);
   };
 
   /** 配線言語で保存（.cnk）: 機器と電線だけ（配置は含まない） */
-  const saveCnk = () => download(printDiagram(diagram, { lookup: getDeviceDefinition }), '', 'cnk', 'text/plain');
+  const saveCnk = () => {
+    const name = download(printDiagram(diagram, { lookup: getDeviceDefinition }), '', 'cnk', 'text/plain');
+    notify(`配線言語で保存しました（${name}。配置は含みません。ブラウザのダウンロード先に入ります）`);
+  };
 
   /**
    * 「開く」（ファイル選択・ドラッグ＆ドロップ）: 図面 JSON・配線言語を読む。
@@ -1695,6 +1709,7 @@ function Editor() {
     a.remove();
     // すぐに無効にするとファイル名が付かないことがあるため、少し待ってから無効にする
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return a.download;
   };
 
   // --- 上のバーのドロップダウン ---
@@ -2092,6 +2107,8 @@ function Editor() {
             onEdgeContextMenu={onEdgeContextMenu}
             onPaneContextMenu={onPaneContextMenu}
             connectionMode={ConnectionMode.Loose}
+            // 小さな端子を狙いやすいよう、端子の近くで離せばつながる範囲を広めにする（既定は 20）
+            connectionRadius={30}
             defaultEdgeOptions={{ zIndex: 1001 }}
             // 装着したユニットをベースユニットの上に描くため、選択しても重なり順を変えない
             elevateNodesOnSelect={false}

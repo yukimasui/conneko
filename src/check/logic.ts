@@ -31,6 +31,8 @@ export interface LogicLiteral {
   actor?: string;
   /** 限時接点 */
   timed?: boolean;
+  /** 電圧で動くコイルでなく、機械的に動く部分の接点（電磁開閉器のサーマルリレーの接点。コイルの条件は添えない） */
+  mechanical?: boolean;
 }
 
 export interface LoadLogic {
@@ -106,10 +108,13 @@ function literalOf(m: Model, s: SwitchLink): LogicLiteral {
   if (l.positions?.length) return { id: `pos:${s.device}:${l.positions.join('/')}`, text: `${s.device}(位置 ${l.positions.join('・')})`, device: s.device };
   if (l.safetyContact) return { id: `ext:${s.device}:${l.from}-${l.to}`, text: `${s.device}(外部の b 接点 ${l.from}-${l.to})`, device: s.device };
   const unit = l.actor ? `${s.device}[${actorName(m, s.device, l.actor)}]` : s.device;
+  const info = m.devices.get(s.device);
+  const part = l.actor ? internalLoadsOf(info).find((x) => x.id === l.actor) : undefined;
+  const mechanical = !!info && !!part && isMechanicalActor(info, part.terminals);
   const timed = l.timed ? '限時 ' : '';
   const kind = l.switch === 'NC' ? 'b' : 'a';
   const base = `${unit}:${l.timed ?? ''}`;
-  return { id: `${base}:${kind}`, text: `${unit}(${timed}${kind})`, device: s.device, opposite: `${base}:${kind === 'a' ? 'b' : 'a'}`, contact: kind, ...(l.actor ? { actor: l.actor } : {}), ...(l.timed ? { timed: true } : {}) };
+  return { id: `${base}:${kind}`, text: `${unit}(${timed}${kind})`, device: s.device, opposite: `${base}:${kind === 'a' ? 'b' : 'a'}`, contact: kind, ...(l.actor ? { actor: l.actor } : {}), ...(l.timed ? { timed: true } : {}), ...(mechanical ? { mechanical: true } : {}) };
 }
 
 /** 項をまとめる: 同じ語の重複・成り立たない項（a と b の両方）・ほかの項を含む項を除く */
@@ -364,7 +369,9 @@ export function safetyInputLogic(m: Model): InputLogic[] {
 export function viaOf(l: LoadLogic, all: LoadLogic[]): { device: string; text: string }[] {
   if (l.kind !== 'when') return [];
   const out: { device: string; text: string }[] = [];
-  for (const d of new Set(l.terms.flat().map((x) => x.device))) {
+  // a 接点で出てくる機器だけ（動作していることが条件のもの）。b 接点（インタロックなど）の相手は、行が増えるだけなので添えない
+  // サーマルリレーの接点（機械的に動く部分）は、コイルの条件で動くものではないので添えない
+  for (const d of new Set(l.terms.flat().filter((x) => x.contact === 'a' && !x.mechanical).map((x) => x.device))) {
     if (d === l.device) continue;
     const coils = all.filter((x) => x.device === d && x.load === 'coil');
     // コイルと並列の表示灯など、自分と同じ条件のものは添えない（同じ式を繰り返すだけになる）
@@ -476,6 +483,13 @@ export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLo
     const hold = holds.find((t) => lacks(t).length);
     if (hold) {
       const st = lacks(hold).map((x) => x.device);
+      // その b 接点だけで（何も操作しなくても）励磁される経路があるなら、運転ボタンを b 接点につないだのかもしれない
+      const idle = l.terms.find((t) => t.every((x) => x.contact === 'b') && lacks(hold).some((x) => t.some((y) => y.id === x.id)));
+      if (idle) {
+        const who = lacks(hold).filter((x) => idle.some((y) => y.id === x.id)).map((x) => x.device).join('・');
+        issue('warning', `${who} の b 接点を通って、何も操作しなくてもコイルが励磁される経路があります（${text(idle)}）。${who} が運転ボタンなら、a 接点につなぎ替えます。停止ボタンなら、運転の a 接点・自己保持と並列にせず、その電源側に直列に入れます`, st);
+        continue;
+      }
       issue('warning', `自己保持の経路（${text(hold)}）が、${st.join('・')} の b 接点を通っていません。自己保持したあとは、${st.join('・')} を押しても切れません（${st.join('・')} の b 接点を、運転の a 接点と自己保持の並列より電源側に、直列に入れます）`, st);
       continue;
     }
@@ -488,7 +502,8 @@ export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLo
       issue('warning', `サーマルリレー ${th} の a 接点（過負荷で閉じる警報用の接点）が閉じると、コイルが励磁される経路があります（${text(sneak)}）。${st.join('・')} を押しても切れません（表示灯・ランプテストの共通線などを通って、コイルへ回り込む経路がないか確かめます）`, [th, ...st]);
       continue;
     }
-    const jog = side.find((t) => t.every((x) => x.contact === 'a' && manual(x.device)));
+    // 押しボタンの a 接点のほかは b 接点（サーマルリレー・インタロックなど）だけの経路
+    const jog = side.find((t) => t.some((x) => x.contact === 'a' && manual(x.device)) && t.every((x) => (x.contact === 'a' && manual(x.device)) || x.contact === 'b'));
     if (jog) {
       const st = lacks(jog).map((x) => x.device);
       issue('info', `${text(jog)} で、${st.join('・')} の b 接点を通らずにコイルが励磁されます（寸動（インチング）などで意図したものなら、このままでかまいません。そうでなければ、表示灯・ランプテストの共通線などを通って、コイルへ回り込む経路がないか確かめます）`, st);

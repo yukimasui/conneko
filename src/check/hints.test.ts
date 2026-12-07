@@ -119,7 +119,7 @@ R: PS1.R -- ELB1.1
 R9: PS1.R -- CP1.1
 `;
     const m = issuesOf(src).find((i) => i.rule === 'wire-no-mismatch');
-    expect(m?.message).toBe('同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 R・R9 が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください）');
+    expect(m?.message).toBe('同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 R・R9 が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください。例: R に）');
   });
 });
 
@@ -148,7 +148,8 @@ ELB1.4 -- CP1.3  1.25sq
 `);
     const thin = r.issues.filter((i) => i.rule === 'wire-too-thin');
     expect(thin).toHaveLength(2);
-    expect(thin[0].message).toContain('20A には 3.5sq 以上の電線にするか、保護機器の定格を下げてください');
+    // どの保護機器の下流か（定格を下げる相手）も言う
+    expect(thin[0].message).toContain('20A には 3.5sq 以上の電線にするか、保護機器 ELB1 の定格を下げてください');
   });
 });
 
@@ -300,5 +301,33 @@ PS1.R -- ELB2.1
 PS1.R -- ELB3.1
 `;
     expect(crowded(source)).toEqual([]);
+  });
+  it('電源が来ていない端子には、たどった先のどこで途切れているか（片側だけ配線した接点）を添える', () => {
+    // リレー MY2N の接点は 9-5（a）・9-1（b）・12-8（a）・12-4（b）。別々の接点の端子 1 と 4 につないでしまった
+    const src = `PS1 = generic.power-source.1p100v
+CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+PSU1 = generic.psu.dc24v
+CR1 = omron.my2n.dc24
+PB1 = fuji.ar22f0r-11(color=G)
+PL1 = generic.pilot-lamp.dc24v
+wire KIV 2sq black {
+  PS1.[L, N] -- CP1.[1, 3]
+  CP1.[2, 4] -- PSU1.[L, N]
+}
+PS1.PE -- PSU1.PE green 2sq
+wire KIV 0.75sq blue {
+  PSU1.+V1 -- PB1.3
+  PB1.4 -- CR1.14
+  CR1.13 -- PSU1.-V1
+  PSU1.+V1 -- CR1.1
+  CR1.4 -- PL1.X1
+  PL1.X2 -- PSU1.-V1
+}
+`;
+    const noPower = issuesOf(src).filter((i) => i.rule === 'no-power');
+    expect(noPower.map((i) => i.message)).toEqual(['PL1 の端子 X1 に電源が来ていません（CR1 の端子 4 まではつながっていますが、その先の端子 12（4 との間が b 接点）に電線がありません。接点・中継の端子は、両側の端子に配線して、電源までつなぎます）']);
+    // 接点の組（9-5）に直すと出ない
+    const fixed = src.replace('PSU1.+V1 -- CR1.1', 'PSU1.+V1 -- CR1.9').replace('CR1.4 -- PL1.X1', 'CR1.5 -- PL1.X1');
+    expect(issuesOf(fixed).filter((i) => i.rule === 'no-power')).toEqual([]);
   });
 });

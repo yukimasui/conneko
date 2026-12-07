@@ -57,6 +57,23 @@ describe('電磁接触器のコイルが、電源を入れると同時に励磁�
     expect(rulesOf(src)).toContain('coil-always-on');
   });
 
+  it('運転の接点がなく、サーマルリレーの b 接点だけを通る経路は、運転の接点がないことを言う', () => {
+    const src = `${main()}wire KIV 1.25sq red {\n  CP1.2 -- THR1.95\n  THR1.96 -- MC1.A1\n  CP1.4 -- MC1.A2\n}\n`;
+    const message = issuesOf(src)[0].message;
+    expect(message).toContain('コイルの回路に、運転の接点・出力が入っていません（いまの経路: THR1(b)');
+    expect(message).not.toContain('停止ボタン');
+  });
+
+  it('運転ボタンを b 接点につないだときは、a 接点につなぎ替えることを言う', () => {
+    const src = `${main()}${control.replace('PB1.2 -- PB2.3 -- MC1.13', 'PB1.2 -- PB2.1 -- MC1.13').replace('PB2.4 -- MC1.14', 'PB2.2 -- MC1.14')}`;
+    const r = readSource(src, options);
+    const always = r.issues.find((i) => i.rule === 'coil-always-on')!;
+    expect(always.message).toContain('運転ボタンを b 接点につないでいないか');
+    const stop = r.issues.find((i) => i.rule === 'stop-bypassed')!;
+    expect(stop.message).toContain('PB2 の b 接点を通って、何も操作しなくてもコイルが励磁される経路があります');
+    expect(stop.message).toContain('PB2 が運転ボタンなら、a 接点につなぎ替えます');
+  });
+
   it('停止（b 接点）→ 運転（a 接点）と自己保持の回路には出ない', () => {
     expect(rulesOf(`${main()}${control}`)).toEqual([]);
   });
@@ -223,6 +240,76 @@ PS1.PE -- M1.E  green 3.5sq
     expect(rulesOf(good)).toEqual([]);
     const bad = good.replace('PB2.4 -- MS1.14 -- MS1.95', 'PB2.4 -- MS1.14 -- MS1.A1').replace('  MS1.96 -- MS1.A1\n', '');
     expect(rulesOf(bad)).toEqual(['overload-contact-unused']);
+
+    // 同じ母線に、電磁接触器 + サーマルリレーの別の分岐を並べても、隣の分岐の接触器は関係しない
+    const neighbour = `${good}MC2 = mitsubishi.s-t12.ac200v
+THR2 = mitsubishi.th-t18(heater=3.6)
+M2 = generic.motor.3p(ratedCurrent=3.6)
+PB3 = fuji.ar22f0r-11(color=R)
+PB4 = fuji.ar22f0r-11(color=G)
+wire KIV 3.5sq black {
+  ELB1.[2, 4, 6] -- MC2.[1/L1, 3/L2, 5/L3]
+  MC2.[2/T1, 4/T2, 6/T3] -- THR2.[1/L1, 3/L2, 5/L3]
+  THR2.[2/T1, 4/T2, 6/T3] -- M2.[U, V, W]
+}
+M1.E -- M2.E  green 3.5sq
+wire KIV 1.25sq red {
+  PB1.1 -- PB3.1
+  PB3.2 -- PB4.3 -- MC2.13
+  PB4.4 -- MC2.14 -- THR2.95
+  THR2.96 -- MC2.A1
+  MS1.A2 -- MC2.A2
+}
+`;
+    expect(rulesOf(neighbour)).toEqual([]);
+    // 隣の分岐のサーマルリレーの接点を外すと、その分岐だけを言う
+    const lost = issuesOf(neighbour.replace('PB4.4 -- MC2.14 -- THR2.95', 'PB4.4 -- MC2.14 -- MC2.A1').replace('  THR2.96 -- MC2.A1\n', ''));
+    expect(lost.map((i) => i.rule)).toEqual(['overload-contact-unused']);
+    expect(lost[0].devices).toEqual(['THR2']);
+  });
+
+  it('正逆転の電磁開閉器 2 台で、自分のサーマルの b 接点を相手のコイルの回路（インタロックのつもり）に入れると警告する', () => {
+    // MSF の 95-96 は MSR のコイルに、MSR の 95-96 は MSF のコイルに入っている（自分のコイルは切れない）
+    const src = `PS1 = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=10)
+CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+MSF = mitsubishi.mso-t10.ac200v(heater=3.6)
+MSR = mitsubishi.mso-t10.ac200v(heater=3.6)
+M1 = generic.motor.3p(ratedCurrent=3.6)
+PBS = fuji.ar22f0r-11(color=R)
+PBF = fuji.ar22f0r-11(color=G)
+PBR = fuji.ar22f0r-11(color=G)
+wire KIV 2sq black {
+  PS1.[R, S, T] -- ELB1.[1, 3, 5]
+  ELB1.[2, 4, 6] -- MSF.[1/L1, 3/L2, 5/L3]
+  ELB1.[4, 2, 6] -- MSR.[1/L1, 3/L2, 5/L3]
+  MSF.[2/T1, 4/T2, 6/T3] -- M1.[U, V, W]
+  MSR.[2/T1, 4/T2, 6/T3] -- M1.[U, V, W]
+  ELB1.[2, 4] -- CP1.[1, 3]
+}
+PS1.PE -- M1.E  green 2sq
+wire KIV 1.25sq red {
+  CP1.2 -- PBS.1
+  PBS.2 -- PBF.3 -- MSF.13 -- PBR.3 -- MSR.13
+  PBF.4 -- MSF.14 -- MSR.95
+  MSR.96 -- MSF.A1
+  PBR.4 -- MSR.14 -- MSF.95
+  MSF.96 -- MSR.A1
+  CP1.4 -- MSF.A2 -- MSR.A2
+}
+`;
+    const issues = issuesOf(src).filter((i) => i.rule === 'overload-contact-bypass');
+    expect(issues.map((i) => i.devices)).toEqual([['MSF', 'MSF'], ['MSR', 'MSR']]);
+    expect(issues[0].message).toContain('MSF: 過負荷で開く b 接点 95-96 が、MSF のコイルの回路に直列に入っていません');
+  });
+
+  it('過負荷で閉じる a 接点（97-98）をコイルの回路に直列に入れると、運転できないことを警告する', () => {
+    const src = `${main()}${control.replace('PB2.4 -- MC1.14 -- THR1.95', 'PB2.4 -- MC1.14 -- THR1.97').replace('THR1.96 -- MC1.A1', 'THR1.98 -- MC1.A1')}`;
+    const issues = issuesOf(src);
+    expect(issues.map((i) => i.rule)).toEqual(['overload-contact-unused']);
+    expect(issues[0].severity).toBe('warning');
+    expect(issues[0].message).toContain('THR1: 過負荷で閉じる a 接点 97-98 が、MC1 のコイルの回路に直列に入っています');
+    expect(issues[0].message).toContain('過負荷で開く b 接点 95-96 を直列に入れます');
   });
 });
 
@@ -247,6 +334,16 @@ describe('サーマルリレーのヒーター呼びと、電動機の定格電�
     // 範囲から外れる呼び（2.2A: 整定 1.76〜2.64A）は、ヒーター呼びの警告になる
     const small = readSource(src.replace('heater=3.4', 'heater=2.2'), options);
     expect(small.issues.map((i) => i.rule)).toContain('overload-setting');
+  });
+
+  it('呼びが小さすぎるときは、ヒーター呼びの警告 1 件にまとめる（同じ原因の overload を重ねない）', () => {
+    // 2.1A の電動機に 1.7A（整定 1.36〜2.04A）: わずかに外れる
+    const near = readSource(`${main(1.7).replace('ratedCurrent=3.6', 'ratedCurrent=2.1')}${control}`, options);
+    expect(near.issues.filter((i) => i.rule === 'overload' || i.rule === 'overload-setting').map((i) => i.rule)).toEqual(['overload-setting']);
+    expect(near.issues.find((i) => i.rule === 'overload-setting')!.message).toContain('2.1A が合います');
+    // 6.6A の電動機に 5A（整定 4〜6A）
+    const far = readSource(`${main(5).replace('ratedCurrent=3.6', 'ratedCurrent=6.6')}${control}`, options);
+    expect(far.issues.filter((i) => i.rule === 'overload' || i.rule === 'overload-setting').map((i) => i.rule)).toEqual(['overload-setting']);
   });
 });
 

@@ -208,6 +208,17 @@ describe('コンパイルエラー', () => {
   it('機器種別の後ろの語を落としたときは、その続きのある種別を先に挙げる（keyence.kv-8000 → keyence.kv-8000.cpu）', () => {
     expect(build('PLC1 = keyence.kv-8000').diagnostics[0].message).toContain('もしかして: keyence.kv-8000.cpu');
     expect(build('IN1 = keyence.kv-c32xc').diagnostics[0].message).toContain('もしかして: keyence.kv-c32xc.input');
+    // 後ろに語が続くものがいくつもあるときは、その種類の既定の機種（表示灯は DC24V）を先に出す
+    expect(build('PL1 = generic.pilot-lamp').diagnostics[0].message).toContain('もしかして: generic.pilot-lamp.dc24v、generic.pilot-lamp.ac');
+    // 種類の名前・通称で書いたとき（日本語・英語、メーカー名のつもりの接頭辞つきも）は、その種類の既定の機種を示す
+    expect(build('PB1 = 押しボタン').diagnostics[0].message).toContain('もしかして: fuji.ar22f0r-11（押しボタンスイッチ）');
+    expect(build('PB1 = generic.push').diagnostics[0].message).toContain('もしかして: fuji.ar22f0r-11（押しボタンスイッチ）');
+    expect(build('PSU1 = generic.dc24v-power-supply').diagnostics[0].message).toContain('generic.psu.dc24v（DC24V 電源）');
+    expect(build('PH1 = generic.photoelectric-sensor').diagnostics[0].message).toContain('keyence.pz-g41（光電センサ）');
+    // 名前そのもの（relay）は、名前の一部に含むだけのもの（サーマルリレー）より先
+    expect(build('CR1 = relay').diagnostics[0].message).toContain('もしかして: omron.my2n.dc24（リレー）');
+    // 手がかりがないときは、探し方を言う
+    expect(build('X1 = xyz.qqq').diagnostics[0].message).toContain('コマンドでは devices <語>');
     // メーカー名を付けた型式
     expect(build('PLC1 = keyence.KV-8000').diagnostics[0].message).toContain('keyence.kv-8000.cpu');
   });
@@ -669,8 +680,8 @@ describe('診断の改善', () => {
     );
     const m = r.diagnostics.filter((d) => d.code === 'wire-no-mismatch');
     expect(m.map((d) => [d.message, d.span?.start.line])).toEqual([
-      ['同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 R1・T9 が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください）', 9],
-      ['同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 V・V9 が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください）', 12],
+      ['同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 R1・T9 が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください。例: R1 に）', 9],
+      ['同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 V・V9 が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください。例: V に）', 12],
     ]);
     expect(m[0].severity).toBe('info');
   });
@@ -710,6 +721,8 @@ describe('構文の誤りは、どう書けばよいかを言う', () => {
     expect(errors.map((d) => d.message)).toEqual(['端子は「機器名.端子ID」と書きます（「SIL1」）。SIL1 の端子: IN（例: SIL1.IN）']);
     // 宣言のない名前には添えない
     const r2 = checkSource('SOL1 = smc.sy3120-5lz\nSOL1.EA -- SILX\n', options);
-    expect(r2.diagnostics.filter((d) => d.severity === 'error')[0].message).toBe('端子は「機器名.端子ID」と書きます（「SILX」）');
+    expect(r2.diagnostics.filter((d) => d.severity === 'error')[0].message).toBe(
+      '端子は「機器名.端子ID」と書きます（「SILX」）。SILX が機器の名前でなく、電源や信号の線の名前なら、リンク <SILX> と書きます（同じ名前のリンクどうしがつながります）',
+    );
   });
 });

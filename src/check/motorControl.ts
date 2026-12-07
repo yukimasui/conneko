@@ -45,6 +45,14 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
     return d.r.terminals.filter((t) => t.role === 'input' && (m.terminals.get(key(id, t.id))?.accepts.length ?? 0) > 0).map((t) => key(id, t.id));
   };
 
+  /** 人が操作する開閉器（コイルで動くもの・安全リレーなどを除く。照光式のランプは受電端子があってもよい） */
+  const manual = (id: string) => {
+    const d = m.devices.get(id);
+    if (!d || (d.def.category !== 'control' && d.def.category !== 'safety')) return false;
+    const elements = d.def.schematic?.elements ?? [];
+    return !inputsOf(id).length || (elements.length > 0 && elements.every((e) => e.kind === 'lamp'));
+  };
+
   // 電源出力を、元の電源（受電端子のない機器）と、電源装置（受電端子のある機器）に分ける
   const origin: string[] = [];
   const derived = new Map<string, Supply[]>();
@@ -88,6 +96,9 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
   }
   const contactors = [...mains.keys()].filter((id) => inputsOf(id).length >= 2);
   const mainRoots = (id: string) => new Set((mains.get(id) ?? []).flatMap((s) => [root(s.a), root(s.b)]));
+  /** 主接点の一次側（電源側）・二次側（負荷側）の端子。端子の役割で決める */
+  const lineEnd = (s: SwitchLink) => (role(s.a) === 'load' ? s.b : s.a);
+  const loadEnd = (s: SwitchLink) => (role(s.a) === 'load' ? s.a : s.b);
   const mainsWired = (id: string) => (mains.get(id) ?? []).some((s) => netIsWired(m, s.a) || netIsWired(m, s.b));
 
   // 三相の電動機（インバーター・サーボアンプなどの出力から受電するものは除く）
@@ -103,6 +114,8 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
 
   const normal = stateOf((s) => s.link.switch === 'NC');
   const allClosed = stateOf(() => true);
+  /** 電磁接触器の主接点だけを、すべて開いた状態 */
+  const noMains = stateOf((s) => !(isMainPole(s) && mains.has(s.device)));
 
   // --- コイルが常に励磁される ---
   for (const id of contactors) {
@@ -110,9 +123,13 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
     // b 接点だけを通る経路があれば、それを原因として言う（停止の b 接点を、運転の a 接点と並列に入れた、など）
     const row = logic.find((l) => l.device === id && l.load === 'coil' && !l.part && l.kind === 'when');
     const idle = row?.terms.find((t) => t.every((x) => x.contact === 'b'));
-    const reason = idle
-      ? `b 接点だけを通る経路があり、何も操作しなくても励磁されます: ${idle.map((x) => x.text).join(' かつ ')}。停止ボタンなどの b 接点が、運転の a 接点と並列になっていないか確かめます。b 接点は、運転の a 接点と自己保持の並列に対して、直列に入れます`
-      : `運転の接点・出力が、コイルの回路に入っていません。押しボタンの a 接点と自己保持、または PLC の出力で動かすリレーの接点を、コイルの回路に直列に入れます`;
+    // b 接点だけの経路に押しボタンがなければ（サーマルリレー・インタロックの b 接点だけ）、運転の接点そのものがない
+    const path = idle?.map((x) => x.text).join(' かつ ');
+    const reason = !idle
+      ? `運転の接点・出力が、コイルの回路に入っていません。押しボタンの a 接点と自己保持、または PLC の出力で動かすリレーの接点を、コイルの回路に直列に入れます`
+      : idle.some((x) => manual(x.device))
+        ? `b 接点だけを通る経路があり、何も操作しなくても励磁されます: ${path}。運転ボタンを b 接点につないでいないか、停止ボタンなどの b 接点が運転の a 接点と並列になっていないかを確かめます。運転ボタンは a 接点を使い、停止の b 接点は、運転の a 接点と自己保持の並列に対して、直列に入れます`
+        : `コイルの回路に、運転の接点・出力が入っていません（いまの経路: ${path}。b 接点は、何も操作しなくても閉じています）。押しボタンの a 接点と自己保持、または PLC の出力で動かすリレーの接点を、コイルの回路に直列に入れます`;
     push({
       severity: 'warning',
       rule: 'coil-always-on',
@@ -140,30 +157,39 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
     const bothWired = (s: SwitchLink) => netIsWired(m, s.a) && netIsWired(m, s.b);
     const contact = `${nc[0].link.from}-${nc[0].link.to}`;
 
-    // このサーマルリレーの主回路につながる電磁接触器
-    const polesOf = new Set(poleKeys.map(root));
-    const inSeries = contactors.filter((c) => [...mainRoots(c)].some((x) => polesOf.has(x)));
+    // このサーマルリレーと同じ分岐の電磁接触器。同じ母線から取る隣の分岐の接触器は含めない（向きで見分ける）:
+    // - 電磁開閉器は、自分自身と、二次側の先に入れた接触器
+    // - サーマルリレー単体は、二次側の先に入れた接触器。なければ、一次側のすぐ上の接触器（ふつうの組み合わせ）
+    const lineRoots = new Set(protects.map((l) => root(key(id, l.from))));
+    const loadRoots = new Set(protects.map((l) => root(key(id, l.to))));
+    const down = contactors.filter((c) => c !== id && (mains.get(c) ?? []).some((s) => loadRoots.has(root(lineEnd(s)))));
+    const up = contactors.filter((c) => c !== id && (mains.get(c) ?? []).some((s) => lineRoots.has(root(loadEnd(s)))));
+    const series = hasCoil ? [...(contactors.includes(id) ? [id] : []), ...down] : down.length ? down : up;
+    const safetyCoils = new Set([...safetyDriven.values()].flat());
     if (!nc.some(bothWired)) {
-      const alarm = trip.some((s) => s.link.switch === 'NO' && bothWired(s));
+      const no = trip.filter((s) => s.link.switch === 'NO' && bothWired(s));
+      // a 接点（過負荷で閉じる）を、コイルの回路に直列に入れていないか: a 接点を開いた（ふだんの）状態で、コイルに電源が届かなくなる
+      const normalTrip = stateOf((s) => !no.includes(s));
+      const blocked = no.length ? series.filter((c) => fed(allClosed, c) && !fed(normalTrip, c)) : [];
       push({
-        severity: alarm ? 'info' : 'warning',
+        severity: no.length && !blocked.length ? 'info' : 'warning',
         rule: 'overload-contact-unused',
-        message: alarm
-          ? `${id}: 過負荷で開く b 接点 ${contact} を使っていません（a 接点で PLC などへ知らせるだけでは、プログラムが止めないかぎり電磁接触器は切れません。${contact} を、電磁接触器のコイルの回路に直列に入れると確実です）`
-          : inSeries.length || hasCoil
-            ? `${id}: 過負荷で開く b 接点 ${contact} が、どの回路にも入っていません。電動機が過負荷になってサーマルリレーが動作しても、電磁接触器は切れません（${contact} を、電磁接触器のコイルの回路に直列に入れます）`
-            : `${id}: 過負荷で開く b 接点 ${contact} が、どの回路にも入っていません。この主回路には電磁接触器がないので、サーマルリレーが動作しても電動機は止まりません（サーマルリレーは、電磁接触器のコイルの回路を切って電動機を止めます。主回路に電磁接触器を入れ、そのコイルの回路に ${contact} を直列に入れます）`,
-        devices: [id],
+        message: blocked.length
+          ? `${id}: 過負荷で閉じる a 接点 ${no[0].link.from}-${no[0].link.to} が、${blocked.join('・')} のコイルの回路に直列に入っています。a 接点はふだん開いているので、運転できません（過負荷のときにだけ閉じます）。コイルの回路には、過負荷で開く b 接点 ${contact} を直列に入れます（a 接点は、過負荷の表示灯・PLC の入力に使います）`
+          : no.length
+            ? `${id}: 過負荷で開く b 接点 ${contact} を使っていません（a 接点で PLC などへ知らせるだけでは、プログラムが止めないかぎり電磁接触器は切れません。${contact} を、電磁接触器のコイルの回路に直列に入れると確実です）`
+            : series.length || hasCoil
+              ? `${id}: 過負荷で開く b 接点 ${contact} が、どの回路にも入っていません。電動機が過負荷になってサーマルリレーが動作しても、電磁接触器は切れません（${contact} を、電磁接触器のコイルの回路に直列に入れます）`
+              : `${id}: 過負荷で開く b 接点 ${contact} が、どの回路にも入っていません。この主回路には電磁接触器がないので、サーマルリレーが動作しても電動機は止まりません（サーマルリレーは、電磁接触器のコイルの回路を切って電動機を止めます。主回路に電磁接触器を入れ、そのコイルの回路に ${contact} を直列に入れます）`,
+        devices: [id, ...blocked],
         wires: [],
         key: `overload-contact-unused:${id}`,
       });
     } else {
-      // 主回路がつながっている電磁接触器（電磁開閉器なら自分自身）のコイルが、b 接点を開くと切れるか
-      const poleRoots = new Set(poleKeys.map(root));
-      const series = contactors.filter((c) => [...mainRoots(c)].some((x) => poleRoots.has(x)));
+      // 同じ分岐の電磁接触器（電磁開閉器なら自分自身）のコイルが、b 接点を開くと切れるか
       const open = stateOf((s) => !nc.includes(s));
       const kept = series.filter((c) => fed(allClosed, c) && fed(open, c));
-      // b 接点を開くとコイルが切れる接触器の接点を開いていき、サーマルリレーの主回路に電源が残るかを見る
+      // b 接点を開くとコイルが切れる接触器の接点を開いていき、分岐の接触器の先（電動機の側）に電源が残るかを見る
       // （接触器を 2 台直列にした主回路は、片方のコイルに入れてあれば止まる）
       let state = open;
       const dropped = new Set<string>();
@@ -173,16 +199,23 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
         for (const c of more) dropped.add(c);
         state = stateOf((s) => !nc.includes(s) && !(dropped.has(s.device) && own(s) && s.link.switch === 'NO'));
       }
-      const stillLive = poleKeys.some((k) => state.live.has(state.uf.find(root(k))));
+      // 電磁接触器の主接点をすべて開くと電源が来なくなる端子（接触器の先）。
+      // 分岐の接触器だけを開いて調べると、正逆転のように並列の接触器があるとき、相手を通って電源が来たままに見える
+      const behind = [...poleKeys, ...series.flatMap((c) => (mains.get(c) ?? []).flatMap((s) => [s.a, s.b]))].filter((k) => !noMains.live.has(noMains.uf.find(root(k))));
+      const stillLive = behind.some((k) => state.live.has(state.uf.find(root(k))));
       if (kept.length && stillLive) {
         // b 接点が PLC の入力へ行っていれば、プログラムで止める構成かもしれないので注意にとどめる。そうでなければ警告
         const toPlc = trip.some((x) => [x.a, x.b].some((k) => (m.fixedMembers.get(root(k)) ?? []).some((t) => m.terminals.get(t)?.def.category === 'plc')));
+        // 安全出力で切る接触器しかない主回路（運転用の接触器がない）は、そのコイルに入れるのではなく、運転用の接触器を足す
+        const onlySafety = kept.every((c) => safetyCoils.has(c));
         push({
           severity: toPlc ? 'info' : 'warning',
           rule: 'overload-contact-bypass',
           message: toPlc
             ? `${id}: 過負荷で開く b 接点 ${contact} が、${kept.join('・')} のコイルの回路に直列に入っていません。サーマルリレーが動作しても、コイルには電圧がかかったままになります（PLC の入力に入れてプログラムで止める構成なら、このままでもかまいません。確実に切るには、コイルの回路に直列に入れます）`
-            : `${id}: 過負荷で開く b 接点 ${contact} が、${kept.join('・')} のコイルの回路に直列に入っていません。サーマルリレーが動作しても、コイルには電圧がかかったままになります（b 接点を、コイルの回路に直列に入れます。表示灯・ランプテストの共通線などを通って、コイルへ回り込む経路がないかも確かめます）`,
+            : onlySafety
+              ? `${id}: この主回路には、運転用の電磁接触器がありません（${kept.join('・')} は、安全出力で切る接触器です）。過負荷で b 接点 ${contact} が開いても、電動機は止まりません（${kept.join('・')} の二次側に運転用の電磁接触器を入れ、そのコイルの回路に ${contact} を直列に入れます）`
+              : `${id}: 過負荷で開く b 接点 ${contact} が、${kept.join('・')} のコイルの回路に直列に入っていません。サーマルリレーが動作しても、コイルには電圧がかかったままになります（b 接点を、コイルの回路に直列に入れます。表示灯・ランプテストの共通線などを通って、コイルへ回り込む経路がないかも確かめます）`,
           devices: [id, ...kept],
           wires: nc.flatMap((s) => [...wiresOfNet(m, s.a), ...wiresOfNet(m, s.b)]),
           key: `overload-contact-bypass:${id}`,
@@ -192,12 +225,11 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
 
     // ヒーター呼びと電動機の定格電流
     const heater = resolveNum(def.protectionCurrent, def, device.params);
-    const loadRoots = new Set(protects.map((l) => root(key(id, l.to))));
     const fedMotors = motorsOn(loadRoots);
     if (heater && fedMotors.length === 1) {
       const motor = fedMotors[0].info;
       const current = loadCurrentOf(m, motor);
-      if (current && (current < heater * (SETTING_RANGE.min - SETTING_RANGE.margin) || current > heater * (SETTING_RANGE.max + SETTING_RANGE.margin))) {
+      if (current && (current < heater * (SETTING_RANGE.min - SETTING_RANGE.margin) || current > heater * SETTING_RANGE.max + 1e-9)) {
         const param = typeof def.protectionCurrent === 'object' ? def.params?.find((p) => p.key === (def.protectionCurrent as { param: string }).param) : undefined;
         const fits = (param?.options ?? [])
           .map((o) => Number(typeof o === 'object' ? o.value : o))
@@ -219,13 +251,6 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
   // --- 押しボタン・非常停止スイッチの b 接点が迂回されている ---
   // 運転中の状態（遮断器・電磁接触器の主接点と、ほかの b 接点が閉じている）で、b 接点の両側が別の経路でつながっていると、押しても回路は切れない
   {
-    /** 人が操作する開閉器（コイルで動くもの・安全リレーなどを除く。照光式のランプは受電端子があってもよい） */
-    const manual = (id: string) => {
-      const d = m.devices.get(id);
-      if (!d || (d.def.category !== 'control' && d.def.category !== 'safety')) return false;
-      const elements = d.def.schematic?.elements ?? [];
-      return !inputsOf(id).length || (elements.length > 0 && elements.every((e) => e.kind === 'lamp'));
-    };
     const running = (x: SwitchLink) => x.link.switch === 'NC' || isMainPole(x);
     /** s の機器の接点を除いた、閉じた接点だけを通る a → b の経路（通る機器の列。同じ電線の上なら空。なければ undefined） */
     const bypass = (s: SwitchLink): string[] | undefined => {
