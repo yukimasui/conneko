@@ -303,20 +303,27 @@ export function Inspector(props: Props) {
           <>
             <div className="device-info">
               <div className="device-info__name">{def.name}</div>
-              <div className="muted">
-                {def.maker ? `${def.maker} ` : ''}
-                {deviceModel(def, params)}
+              <div className="device-info__model">
+                <span className="muted">
+                  {def.maker ? `${def.maker} ` : ''}
+                  {deviceModel(def, params)}
+                </span>
+                {(familyOf(def.type)?.members.length ?? 0) > 1 && (
+                  <button
+                    type="button"
+                    className="small device-info__change"
+                    onClick={() => props.onChangeType(node.id)}
+                    title={`${familyOf(def.type)?.name ?? ''}のほかの機種（${familyOf(def.type)?.members.length ?? 0}）に変える。つないだ電線は同じ端子があれば残ります`}
+                  >
+                    機種を変える…
+                  </button>
+                )}
               </div>
               {def.safety && <div className="safety-badge">安全性能 {safetyText(def.safety)}</div>}
               {hasEstimates(def) && (
                 <div className="estimate-badge" title={def.estimated ?? '説明・端子の情報で「推定」と書いた値は、メーカーの資料で確認できていません'}>
                   推定の値を含む機器データ
                 </div>
-              )}
-              {(familyOf(def.type)?.members.length ?? 0) > 1 && (
-                <button type="button" className="small device-info__change" onClick={() => props.onChangeType(node.id)}>
-                  機種を変える…
-                </button>
               )}
               {def.description && <p className="muted small">{def.description}</p>}
             </div>

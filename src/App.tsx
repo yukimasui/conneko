@@ -49,6 +49,11 @@ import { SchematicEditor } from './editor/SchematicEditor';
 import { useHistory } from './editor/useHistory';
 import { IssuePanel } from './editor/IssuePanel';
 import { DEVICE_DRAG_TYPE, Palette } from './editor/Palette';
+import { QuickAdd } from './editor/QuickAddPopup';
+import type { QuickExtra } from './editor/quickAdd';
+import { hiddenGuide } from './editor/paletteSearch';
+import { usePlaceMemory } from './editor/placeMemory';
+import { KeyHelp } from './editor/KeyHelp';
 import { SheetTabs } from './editor/SheetTabs';
 import { WireEdge } from './editor/WireEdge';
 import { buildAiPrompt } from './io/aiPrompt';
@@ -154,7 +159,13 @@ function Editor() {
   const [schematic, setSchematic] = useState<Schematic | undefined>(sampleDiagram.schematic);
   const [mode, setMode] = useState<'diagram' | 'schematic'>('diagram');
   const [schematicSheet, setSchematicSheet] = useState<string>(() => sampleDiagram.schematic?.sheets[0]?.id ?? '');
-  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  /** 右クリックメニュー・上のバーのドロップダウン（anchor は開いた上のバーのボタン。もう一度押したら閉じるのに使う） */
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[]; anchor?: string } | null>(null);
+  /** クイック追加の窓（画面上の位置と、置くキャンバスの座標） */
+  const [quickAdd, setQuickAdd] = useState<{ x: number; y: number; at: { x: number; y: number } } | null>(null);
+  const [keyHelp, setKeyHelp] = useState(false);
+  /** 置いたときの記憶（最近使った機器・前に選んだ機種）。パレットとクイック追加で共有する */
+  const placeMemory = usePlaceMemory();
   const [plcEditor, setPlcEditor] = useState<{ id: string; tab: PlcTab } | null>(null);
   const [valveEditor, setValveEditor] = useState<string | null>(null);
   const [about, setAbout] = useState(false);
@@ -468,24 +479,30 @@ function Editor() {
   const history = useHistory(snapshot, restore);
   const undo = useCallback(() => history.undo() && notify('元に戻しました'), [history, notify]);
   const redo = useCallback(() => history.redo() && notify('やり直しました'), [history, notify]);
+
+  // --- 保存していない変更 ---
+  // 最後に保存した（または読み込んだ・新規にした）ときの図面と、いまの図面を比べる。
+  // 読み込みの直後は機器の並べ直しなどで図面が少し変わるため、しばらくの間の変化は「保存済み」に含める
+  const [savedSnapshot, setSavedSnapshot] = useState(snapshot);
+  const settleClean = useRef(Date.now() + 1500);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // 文字の入力中はブラウザの文字の取り消しを使う
-      const t = e.target as HTMLElement | null;
-      if (t && (t.closest('input, textarea, select') || t.isContentEditable)) return;
-      if (!(e.ctrlKey || e.metaKey)) return;
-      const k = e.key.toLowerCase();
-      if (k === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        undo();
-      } else if ((k === 'z' && e.shiftKey) || k === 'y') {
-        e.preventDefault();
-        redo();
-      }
+    if (Date.now() < settleClean.current) setSavedSnapshot(snapshot);
+  }, [snapshot]);
+  /** 読み込み・新規の直後に呼ぶ（その結果の図面を保存済みとみなす） */
+  const markLoaded = useCallback(() => {
+    settleClean.current = Date.now() + 800;
+  }, []);
+  const dirty = snapshot !== savedSnapshot;
+  // 保存していない変更があれば、タブを閉じる・再読み込みの前にブラウザの確認を出す（ブラウザへの自動保存はしない方針）
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [undo, redo]);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty]);
 
   // --- 展開図 ---
   // 機器を消したら、その要素の配置も消す
@@ -644,6 +661,44 @@ function Editor() {
     },
     [screenToFlowPosition, setNodes, sheet, getViewport, setCenter],
   );
+
+  /** パレット・クイック追加から機器を置く（置いた機種を「最近使った機器」とファミリーの既定に覚える） */
+  const { remember } = placeMemory;
+  const placeType = useCallback(
+    (type: string, at?: { x: number; y: number }) => {
+      remember(type);
+      addDevice(type, at);
+    },
+    [remember, addDevice],
+  );
+
+  /** クイック追加を開く（画面上の位置。そこを置く位置にする） */
+  const openQuickAdd = useCallback(
+    (clientX: number, clientY: number) => {
+      setMenu(null);
+      setQuickAdd({ x: clientX, y: clientY, at: screenToFlowPosition({ x: clientX, y: clientY }) });
+    },
+    [screenToFlowPosition],
+  );
+  /** マウスがキャンバスの上にあればその位置、なければ表示中の中央でクイック追加を開く */
+  const pointerOnCanvas = useRef<{ x: number; y: number } | null>(null);
+  const openQuickAddHere = useCallback(() => {
+    const p = pointerOnCanvas.current;
+    if (p) return openQuickAdd(p.x, p.y);
+    const r = canvasRef.current?.getBoundingClientRect();
+    if (r) openQuickAdd(r.left + r.width / 2, r.top + r.height / 2);
+  }, [openQuickAdd]);
+
+  /**
+   * クイック追加に機器のほかに出す候補（回路テンプレートなど。いまはなし）と、それが選ばれたときの処理。
+   * 候補を足すときは quickExtras に { id, name, detail, keywords, group } を並べ、pickQuickExtra で id ごとに置く
+   */
+  const quickExtras = useMemo<QuickExtra[]>(() => [], []);
+  const closeQuickAdd = useCallback(() => setQuickAdd(null), []);
+  const pickQuickExtra = useCallback((id: string, at: { x: number; y: number }) => {
+    void id;
+    void at;
+  }, []);
 
   const onDrop = useCallback(
     (e: React.DragEvent) => {
@@ -1005,13 +1060,14 @@ function Editor() {
         x: e.clientX,
         y: e.clientY,
         items: [
-          { label: 'ここにリンクを置く', onClick: () => addDevice(LINK_TYPE, at) },
+          { label: 'ここに機器を置く…', hint: '/', onClick: () => openQuickAdd(e.clientX, e.clientY) },
+          { label: 'ここにリンクを置く', separator: true, onClick: () => addDevice(LINK_TYPE, at) },
           { label: 'ここにネットワークリンク（LAN）を置く', onClick: () => addDevice(NET_LINK_TYPE, at) },
           { label: 'シートを追加', separator: true, onClick: addSheet },
         ],
       });
     },
-    [screenToFlowPosition, addDevice, addSheet],
+    [screenToFlowPosition, addDevice, addSheet, openQuickAdd],
   );
 
   // --- ファイル入出力 ---
@@ -1036,11 +1092,21 @@ function Editor() {
   );
 
   const newDiagram = () => {
-    if (nodes.length && !window.confirm('現在の図面を破棄して新規作成しますか？')) return;
+    if (nodes.length && dirty && !window.confirm('保存していない変更があります。現在の図面を破棄して新規作成しますか？（Ctrl+Z で元に戻せます）')) return;
     loadDiagram({ devices: [], wires: [] });
+    markLoaded();
   };
 
+  const openSample = () => {
+    loadDiagram(sampleDiagram);
+    markLoaded();
+  };
+
+  /** 「開く」: ファイルを選ぶ画面を出す（選んだら openFile） */
+  const chooseFile = () => fileInput.current?.click();
+
   const saveFile = () => {
+    setSavedSnapshot(snapshot);
     const json = JSON.stringify(toDiagramFile(diagram), null, 2);
     const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     const a = document.createElement('a');
@@ -1058,6 +1124,7 @@ function Editor() {
   const openFile = async (file: File) => {
     try {
       loadDiagram(parseDiagram(await file.text()));
+      markLoaded();
       notify(`${file.name} を読み込みました`);
     } catch (e) {
       window.alert((e as Error).message);
@@ -1079,13 +1146,72 @@ function Editor() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const openExportMenu = (e: React.MouseEvent) => {
+  // --- 上のバーのドロップダウン ---
+  /** 最後に閉じたドロップダウン（開いているときにボタンを押したら、閉じるだけにする） */
+  const lastMenuClose = useRef<{ anchor?: string; t: number }>({ t: 0 });
+  const closeMenu = useCallback(() => {
+    setMenu((m) => {
+      if (m) lastMenuClose.current = { anchor: m.anchor, t: Date.now() };
+      return null;
+    });
+  }, []);
+  /** ボタンの下にドロップダウンを開く */
+  const openMenu = (anchor: string, e: React.MouseEvent, items: MenuItem[]) => {
+    if (lastMenuClose.current.anchor === anchor && Date.now() - lastMenuClose.current.t < 300) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    setMenu({ x: r.left, y: r.bottom + 4, items, anchor });
+  };
+  const menuButton = (anchor: string) => (menu?.anchor === anchor ? ' is-open' : '');
+
+  const fileMenuItems = (): MenuItem[] => [
+    { label: '新規', onClick: newDiagram },
+    { label: '開く…', hint: 'Ctrl+O', onClick: chooseFile },
+    { label: dirty ? '保存（変更あり）' : '保存', hint: 'Ctrl+S', onClick: saveFile },
+    { label: 'サンプルを開く', separator: true, onClick: openSample },
+  ];
+
+  const toolMenuItems = (): MenuItem[] => [
+    { label: '電流の余裕…', hint: '遮断器ごとの電流', onClick: () => setCurrentDialog(true) },
+    {
+      label: '要求 PL（安全機能）',
+      hint: settings.requiredPL ? `PL ${settings.requiredPL}` : '指定なし',
+      children: [
+        { label: '指定なし', checked: !settings.requiredPL, onClick: () => setSettings((s) => ({ ...s, requiredPL: undefined })) },
+        ...(['a', 'b', 'c', 'd', 'e'] as const).map((pl) => ({
+          label: `PL ${pl}`,
+          checked: settings.requiredPL === pl,
+          onClick: () => setSettings((s) => ({ ...s, requiredPL: pl })),
+        })),
+      ],
+    },
+    { label: 'キー操作の一覧', hint: '?', separator: true, onClick: () => setKeyHelp(true) },
+    { label: 'Conneko について', onClick: () => setAbout(true) },
+  ];
+
+  const viewMenuItems = (): MenuItem[] => [
+    {
+      label: '線番表示',
+      hint: '端子の近くのマークチューブ',
+      checked: showMarkers,
+      onClick: () => {
+        setShowMarkers(!showMarkers);
+        saveToggle('conneko.markers', !showMarkers);
+      },
+    },
+    {
+      label: 'コメント表示',
+      hint: '機器の下のコメント',
+      checked: showNotes,
+      onClick: () => {
+        setShowNotes(!showNotes);
+        saveToggle('conneko.notes', !showNotes);
+      },
+    },
+  ];
+
+  const exportMenuItems = (): MenuItem[] => {
     const sheetName = sheets.find((s) => s.id === sheet)?.name ?? '';
-    setMenu({
-      x: r.left,
-      y: r.bottom + 4,
-      items: [
+    return [
         { label: '印刷・PDF…', onClick: () => setPrintDialog(true) },
         { label: '部品表（CSV）', separator: true, onClick: () => download(bomCsv(diagram, getDeviceDefinition), 'bom', 'csv', 'text/csv') },
         { label: '線番表（CSV）', onClick: () => download(wireCsv(diagram, getDeviceDefinition), 'wires', 'csv', 'text/csv') },
@@ -1109,10 +1235,11 @@ function Editor() {
           disabled: !schematic?.sheets.length,
           onClick: exportSchematic,
         },
-      ],
-    });
+    ];
   };
 
+  // --- AI とのやりとり（上のバーの「AI ▾」）。中身を差し替えるときは、この 3 つの関数と aiMenuItems を変える ---
+  /** AI 用にコピー: 図面と指示文をクリップボードへ（できなければ文章を出す） */
   const copyAiPrompt = async () => {
     const text = buildAiPrompt(diagram, issues);
     try {
@@ -1123,6 +1250,15 @@ function Editor() {
     }
   };
 
+  /** AI の返答を貼り付け…: 貼り付けの窓を開く（読み込むのは applyPaste） */
+  const openPasteDialog = () => setModal({ kind: 'paste' });
+
+  const aiMenuItems = (): MenuItem[] => [
+    { label: 'AI 用にコピー', hint: '図面と指示文', onClick: () => void copyAiPrompt() },
+    { label: 'AI の返答を貼り付け…', hint: 'JSON', onClick: openPasteDialog },
+  ];
+
+  /** 貼り付けた図面データ（JSON）を読み込む。読み込んだ図面は保存していない変更として扱う */
   const applyPaste = () => {
     try {
       loadDiagram(parseDiagram(pasteText));
@@ -1133,6 +1269,50 @@ function Editor() {
       window.alert((e as Error).message);
     }
   };
+
+  // --- キー操作（入力欄・配線言語のエディタで文字を打っている間は効かせない） ---
+  const keyActions = useRef({ undo, redo, saveFile, chooseFile, openQuickAddHere, setKeyHelp, mode, quickOpen: !!quickAdd });
+  keyActions.current = { undo, redo, saveFile, chooseFile, openQuickAddHere, setKeyHelp, mode, quickOpen: !!quickAdd };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.closest('input, textarea, select') || t.isContentEditable)) return;
+      const a = keyActions.current;
+      // ダイアログ（モーダル）を開いている間は、ダイアログの操作を優先する
+      const modalOpen = !!document.querySelector('.modal-backdrop');
+      if (e.ctrlKey || e.metaKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          a.undo();
+        } else if ((k === 'z' && e.shiftKey) || k === 'y') {
+          e.preventDefault();
+          a.redo();
+        } else if (k === 's' && !e.shiftKey && !e.altKey) {
+          // ブラウザの「ページを保存」を止めて、図面を保存する
+          e.preventDefault();
+          if (!modalOpen) a.saveFile();
+        } else if (k === 'o' && !e.shiftKey && !e.altKey) {
+          e.preventDefault();
+          if (!modalOpen) a.chooseFile();
+        }
+        return;
+      }
+      if (e.altKey || modalOpen || a.quickOpen) return;
+      if (e.key === '/' && a.mode === 'diagram') {
+        e.preventDefault();
+        a.openQuickAddHere();
+      } else if (e.key === '?') {
+        e.preventDefault();
+        a.setKeyHelp(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  /** 表示中のシートに機器がないとき、最初の一歩の案内を出す */
+  const sheetEmpty = !nodes.some((n) => n.data.sheet === sheet);
 
   return (
     <EditorContext.Provider value={context}>
@@ -1153,22 +1333,35 @@ function Editor() {
               展開図
             </button>
           </div>
-          <div className="toolbar__group">
-            <button type="button" onClick={undo} disabled={!history.canUndo} title="元に戻す（Ctrl+Z）" aria-label="元に戻す">
+          <div className="toolbar__group is-tight">
+            <button type="button" className="icon-button" onClick={undo} disabled={!history.canUndo} title="元に戻す（Ctrl+Z）" aria-label="元に戻す">
               ↶
             </button>
-            <button type="button" onClick={redo} disabled={!history.canRedo} title="やり直す（Ctrl+Shift+Z / Ctrl+Y）" aria-label="やり直す">
+            <button type="button" className="icon-button" onClick={redo} disabled={!history.canRedo} title="やり直す（Ctrl+Shift+Z / Ctrl+Y）" aria-label="やり直す">
               ↷
             </button>
           </div>
           <div className="toolbar__group">
-            <button type="button" onClick={newDiagram}>新規</button>
-            <button type="button" onClick={() => fileInput.current?.click()}>開く</button>
-            <button type="button" onClick={saveFile}>保存</button>
-            <button type="button" onClick={openExportMenu} title="印刷・PDF、部品表・線番表・I/O 表（CSV）、シートの画像">
-              出力 ▾
+            <button
+              type="button"
+              className={`toolbar__menu${menuButton('file')}`}
+              onClick={(e) => openMenu('file', e, fileMenuItems())}
+              title={dirty ? '新規・開く・保存・サンプル（保存していない変更があります。Ctrl+S で保存）' : '新規・開く・保存・サンプル'}
+              aria-haspopup="menu"
+            >
+              ファイル
+              {dirty && <span className="dirty-mark" aria-label="保存していない変更があります" />}
+              <span className="toolbar__caret">▾</span>
             </button>
-            <button type="button" onClick={() => loadDiagram(sampleDiagram)}>サンプル</button>
+            <button
+              type="button"
+              className={`toolbar__menu${menuButton('export')}`}
+              onClick={(e) => openMenu('export', e, exportMenuItems())}
+              title="印刷・PDF、部品表・線番表・I/O 表（CSV）、シートの画像"
+              aria-haspopup="menu"
+            >
+              出力<span className="toolbar__caret">▾</span>
+            </button>
           </div>
           <div className="toolbar__group">
             {mode === 'schematic' ? (
@@ -1176,65 +1369,63 @@ function Editor() {
                 まとめて追加
               </button>
             ) : (
+              <button
+                type="button"
+                className={bulkFrom !== null ? 'is-active' : ''}
+                onClick={() => {
+                  // 2 台を選んでいればすぐに接続案を出し、1 台なら相手のクリックを、なければ 1 台目のクリックを待つ
+                  const picked = nodes.filter((n) => n.selected && !getDeviceDefinition(n.data.deviceType)?.netLabel).map((n) => n.id);
+                  if (picked.length === 2) setBulk({ a: picked[0], b: picked[1] });
+                  else setBulkFrom(picked.length === 1 ? picked[0] : '');
+                }}
+                title="2 台の機器をクリックすると、相・極・電圧を合わせた接続案を出し、確かめてからまとめて電線を引きます"
+              >
+                まとめてつなぐ
+              </button>
+            )}
+            <button type="button" onClick={() => setLangDialog(true)} title="図面を、機器と電線を文字で書いた「配線言語」で見る・書き換える（コンパイルして誤りを行番号つきで示します）">
+              配線言語
+            </button>
             <button
               type="button"
-              className={bulkFrom !== null ? 'is-active' : ''}
-              onClick={() => {
-                // 2 台を選んでいればすぐに接続案を出し、1 台なら相手のクリックを、なければ 1 台目のクリックを待つ
-                const picked = nodes.filter((n) => n.selected && !getDeviceDefinition(n.data.deviceType)?.netLabel).map((n) => n.id);
-                if (picked.length === 2) setBulk({ a: picked[0], b: picked[1] });
-                else setBulkFrom(picked.length === 1 ? picked[0] : '');
-              }}
-              title="2 台の機器をクリックすると、相・極・電圧を合わせた接続案を出し、確かめてからまとめて電線を引きます"
+              className={`toolbar__menu${menuButton('ai')}`}
+              onClick={(e) => openMenu('ai', e, aiMenuItems())}
+              title="図面を AI（ChatGPT・Claude など）に渡す・AI の返答を読み込む"
+              aria-haspopup="menu"
             >
-              まとめてつなぐ
-            </button>
-            )}
-            <button type="button" onClick={() => setCurrentDialog(true)} title="同時に使う機器（工程）を決め、遮断器ごとの電流の合計と余裕をグラフで確かめます">
-              電流の余裕
+              AI<span className="toolbar__caret">▾</span>
             </button>
           </div>
           <div className="toolbar__group">
-            <button type="button" onClick={copyAiPrompt} title="現在の図面と指示文をコピーします">AI用にコピー</button>
-            <button type="button" onClick={() => setModal({ kind: 'paste' })} title="AIが返したJSONを貼り付けて読み込みます">JSONを貼り付け</button>
-            <button type="button" onClick={() => setLangDialog(true)} title="図面を、機器と電線を文字で書いた「配線言語」で見る・書き換える（コンパイルして誤りを行番号つきで示します）">配線言語</button>
-          </div>
-          <label className="toolbar__toggle" title="端子の近くに線番（マークチューブ）を表示します">
-            <input
-              type="checkbox"
-              checked={showMarkers}
-              onChange={(e) => {
-                setShowMarkers(e.target.checked);
-                saveToggle('conneko.markers', e.target.checked);
-              }}
-            />
-            線番表示
-          </label>
-          <label className="toolbar__toggle is-next" title="機器のコメント（何をするものか）を機器の下に表示します">
-            <input
-              type="checkbox"
-              checked={showNotes}
-              onChange={(e) => {
-                setShowNotes(e.target.checked);
-                saveToggle('conneko.notes', e.target.checked);
-              }}
-            />
-            コメント表示
-          </label>
-          <label className="toolbar__setting" title="安全機能に要求するパフォーマンスレベル（ISO 13849-1）。これを下回る安全機器を警告します">
-            要求PL
-            <select
-              value={settings.requiredPL ?? ''}
-              onChange={(e) => setSettings((s) => ({ ...s, requiredPL: (e.target.value || undefined) as DiagramSettings['requiredPL'] }))}
+            <button
+              type="button"
+              className={`toolbar__menu${menuButton('tools')}`}
+              onClick={(e) => openMenu('tools', e, toolMenuItems())}
+              title="電流の余裕・要求 PL（安全）・キー操作など"
+              aria-haspopup="menu"
             >
-              <option value="">指定なし</option>
-              {(['a', 'b', 'c', 'd', 'e'] as const).map((pl) => (
-                <option key={pl} value={pl}>
-                  PL {pl}
-                </option>
-              ))}
-            </select>
-          </label>
+              ツール<span className="toolbar__caret">▾</span>
+            </button>
+            <button
+              type="button"
+              className={`toolbar__menu${menuButton('view')}`}
+              onClick={(e) => openMenu('view', e, viewMenuItems())}
+              title="線番・コメントの表示の切り替え"
+              aria-haspopup="menu"
+            >
+              表示<span className="toolbar__caret">▾</span>
+            </button>
+          </div>
+          <div className="toolbar__end">
+            {settings.requiredPL && (
+              <button type="button" className="toolbar__badge" onClick={(e) => openMenu('tools', e, toolMenuItems())} title="安全機能に要求するパフォーマンスレベル（ISO 13849-1）。ツールの「要求 PL」で変えられます">
+                要求 PL {settings.requiredPL}
+              </button>
+            )}
+            <button type="button" className="icon-button" onClick={() => setKeyHelp(true)} title="キー操作の一覧（?）" aria-label="キー操作の一覧">
+              ?
+            </button>
+          </div>
           <input
             ref={fileInput}
             type="file"
@@ -1264,7 +1455,13 @@ function Editor() {
           />
         ) : (
         <>
-        <Palette onAdd={(type) => addDevice(type)} onPick={(familyId, initial, onChosen) => setDevicePicker({ mode: 'add', familyId, initial, onChosen })} />
+        <Palette
+          memory={placeMemory.mem}
+          onMemory={placeMemory.update}
+          onAdd={(type) => placeType(type)}
+          onDragType={placeMemory.remember}
+          onPick={(familyId, initial, onChosen) => setDevicePicker({ mode: 'add', familyId, initial, onChosen })}
+        />
         <main className={`canvas${connecting ? ' is-connecting' : ''}`} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
           <SheetTabs
             sheets={sheets}
@@ -1277,7 +1474,19 @@ function Editor() {
             onDelete={deleteSheet}
             onMove={moveSheetTab}
           />
-          <div className="canvas__flow" ref={canvasRef}>
+          <div
+            className="canvas__flow"
+            ref={canvasRef}
+            onMouseMove={(e) => (pointerOnCanvas.current = { x: e.clientX, y: e.clientY })}
+            onMouseLeave={() => (pointerOnCanvas.current = null)}
+            onDoubleClick={(e) => {
+              // 何もないところのダブルクリックでクイック追加（機器・電線・電線のつまみ・画面の部品の上は除く）
+              const t = e.target as Element;
+              if (!t.closest('.react-flow__pane')) return;
+              if (t.closest('.react-flow__node, .react-flow__edge, .react-flow__edgelabel-renderer, .react-flow__nodesselection, .react-flow__panel, .empty-guide__card')) return;
+              openQuickAdd(e.clientX, e.clientY);
+            }}
+          >
           <ReactFlow
             nodes={shownNodes}
             edges={shownEdges}
@@ -1313,12 +1522,44 @@ function Editor() {
             maxZoom={3}
             fitView
             fitViewOptions={{ padding: 0.15, maxZoom: 1 }}
+            // ダブルクリックはクイック追加に使う（拡大はホイール・左下のボタン）
+            zoomOnDoubleClick={false}
             proOptions={{ hideAttribution: true }}
           >
             <Background variant={BackgroundVariant.Dots} gap={20} size={1.2} color="#c5ccd6" />
             <Controls showInteractive={false} />
             <MiniMap pannable zoomable style={{ width: 150, height: 100 }} nodeColor={(n) => (context.deviceSeverity.get(n.id) === 'error' ? '#ef4444' : '#94a3b8')} />
           </ReactFlow>
+          {sheetEmpty && !quickAdd && (
+            <div className="empty-guide">
+              <div className="empty-guide__card">
+                <h2>{nodes.length ? 'このシートには機器がありません' : '機器を置いて始めましょう'}</h2>
+                <ul>
+                  <li>
+                    キャンバスを<b>ダブルクリック</b>するか <kbd>/</kbd> キー: 名前・略号・型式（例: MC、漏電、NV32）で探して、その場所に置く
+                  </li>
+                  <li>
+                    左の一覧から<b>ドラッグ</b>（クリックで中央に置く）
+                  </li>
+                </ul>
+                <div className="empty-guide__actions">
+                  <button type="button" className="primary" onClick={openQuickAddHere}>
+                    機器を検索して置く
+                  </button>
+                  {!nodes.length && (
+                    <>
+                      <button type="button" onClick={openSample}>
+                        サンプルを開く
+                      </button>
+                      <button type="button" onClick={chooseFile}>
+                        ファイルを開く…
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
           {toast && <div className="toast">{toast}</div>}
           {bulkFrom !== null && (
             <div className="toast is-sticky">
@@ -1358,7 +1599,7 @@ function Editor() {
         )}
         <IssuePanel issues={issues} diagram={diagram} onSelect={selectIssue} onSelectWire={selectWire} onJump={focusDevice} />
       </div>
-      {about && <AboutDialog onClose={() => setAbout(false)} />}
+      {about && <AboutDialog onClose={() => setAbout(false)} onKeys={() => (setAbout(false), setKeyHelp(true))} />}
       {devicePicker?.mode === 'add' && deviceFamilies.some((f) => f.id === devicePicker.familyId) && (
         <DevicePicker
           family={deviceFamilies.find((f) => f.id === devicePicker.familyId)!}
@@ -1387,6 +1628,8 @@ function Editor() {
               }}
               onPick={(type) => {
                 setDevicePicker(null);
+                // 選んだ機種は、次にそのファミリーを置くときの既定にもする
+                placeMemory.remember(type);
                 const r = replaceDeviceType(diagram, dev.id, type, getDeviceDefinition);
                 const def = getDeviceDefinition(type);
                 const notes = [
@@ -1454,7 +1697,31 @@ function Editor() {
       )}
       {currentDialog && <CurrentDialog diagram={diagram} settings={settings} onSettings={(patch) => setSettings((s) => ({ ...s, ...patch }))} onClose={() => setCurrentDialog(false)} />}
       {printing && <PrintView diagram={diagram} issues={issues} options={printing} onDone={() => setPrinting(null)} />}
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} focus={!!menu.anchor} />}
+      {quickAdd && mode === 'diagram' && (
+        <QuickAdd
+          x={quickAdd.x}
+          y={quickAdd.y}
+          at={quickAdd.at}
+          last={placeMemory.mem.last}
+          recent={placeMemory.mem.recent}
+          extras={quickExtras}
+          onClose={closeQuickAdd}
+          onPlace={(type, at) => {
+            setQuickAdd(null);
+            placeType(type, at);
+            // 親の機器のエディタから足すほうがよい部品（PLC の増設ユニットなど）は、置いたうえで案内する
+            const family = familyOf(type);
+            const guide = family && hiddenGuide(family);
+            if (guide) notify(guide);
+          }}
+          onPickExtra={(id, at) => {
+            setQuickAdd(null);
+            pickQuickExtra(id, at);
+          }}
+        />
+      )}
+      {keyHelp && <KeyHelp onClose={() => setKeyHelp(false)} />}
       {picker && (
         <ConnectPicker
           x={picker.x}
@@ -1523,7 +1790,7 @@ function Editor() {
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             {modal.kind === 'paste' ? (
               <>
-                <h2>JSONを貼り付けて読み込む</h2>
+                <h2>AI の返答（図面の JSON）を貼り付けて読み込む</h2>
                 <p className="muted">AI が返した図面データ（JSON）を貼り付けてください。現在の図面は置き換えられます。</p>
                 <textarea value={pasteText} onChange={(e) => setPasteText(e.target.value)} placeholder='{"format": "conneko-diagram", ...}' autoFocus />
                 <div className="modal__actions">
