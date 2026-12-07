@@ -73,7 +73,7 @@ export function checkWireNoMismatch(m: Model, push: Push) {
     push({
       severity: 'info',
       rule: 'wire-no-mismatch',
-      message: `同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 ${numbers.slice(0, 6).join('・')}${numbers.length > 6 ? ' など' : ''} が付いています`,
+      message: `同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 ${numbers.slice(0, 6).join('・')}${numbers.length > 6 ? ' など' : ''} が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください）`,
       devices: [],
       wires: wires.map((w) => w.id),
       key: `wire-no-mismatch:${g}`,

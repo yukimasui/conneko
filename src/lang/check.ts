@@ -114,7 +114,7 @@ function displayWidth(s: string): number {
  *         |   ^^^^^^
  */
 export function formatDiagnostic(d: Diagnostic, source: string, file = ''): string {
-  const head = `${SEVERITY_NAMES[d.severity]}[${d.code}]: ${d.message}${d.estimated ? '（推定を含む）' : ''}`;
+  const head = `${SEVERITY_NAMES[d.severity]}[${d.code}]: ${d.message}${d.estimated ? '（機器の仕様に推定の値を含む）' : ''}`;
   if (!d.span) return `${file ? `${file}: ` : ''}${head}${d.path ? `（${d.path}）` : ''}`;
   const { start, end } = d.span;
   const lines = source.split('\n');

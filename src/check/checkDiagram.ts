@@ -251,7 +251,12 @@ function checkInputs(m: Model, push: Push) {
     if (t.role !== 'input' || !info.accepts.length) continue;
     const where = `${device.id} の端子 ${t.label ?? t.id}`;
     if (p.kind === 'none') {
-      push({ severity: 'warning', rule: 'no-power', message: `${where} に電源が来ていません`, devices: [device.id], wires, key: `no-power:${k}` });
+      // 出力点（PLC の出力・センサーの出力）につないだ端子は、出力のコモンに電源をつないでいないのが原因のことが多い。原因を添える
+      const line = m.fixed.find(k);
+      const out = m.switchLinks.find((s) => s.link.switch === 'output' && m.fixed.find(s.a) === line && m.fixed.find(s.b) !== line);
+      const common = out && m.terminals.get(out.b)?.terminal;
+      const cause = out && common ? `（${out.device} の出力のコモン ${(common.label ?? common.id).split(/[\s(（]/)[0]} に電源がつながっていないため）` : '';
+      push({ severity: 'warning', rule: 'no-power', message: `${where} に電源が来ていません${cause}`, devices: [device.id], wires, key: `no-power:${k}` });
       continue;
     }
     if (p.kind === 'conflict') continue;
@@ -614,6 +619,8 @@ function checkWireColors(m: Model, push: Push) {
     if (p.kind === 'ok') {
       if (p.supply.conductor === 'PE') circuit = 'ground';
       else circuit = circuitOf(p.supply);
+      // 中性線（単相の N。接地側電線）は、その回路の色のほかに、中性線の色（白・水色・灰）でもよい
+      if (p.supply.conductor === 'N') alts.push('neutral');
       if (p.bonded) {
         const earth = [w.from, w.to].some((r) => isEarth(m, key(r.device, r.terminal)));
         if (earth) circuit = 'ground';
