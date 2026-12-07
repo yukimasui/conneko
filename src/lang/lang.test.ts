@@ -703,4 +703,13 @@ describe('構文の誤りは、どう書けばよいかを言う', () => {
   it('端子 1 つだけの行は、相手がないと言う（「行末 があります」とは言わない）', () => {
     expect(first('ELB1.2')).toBe('電線は「端子 -- 端子」と書きます（-- と相手の端子がありません）');
   });
+
+  it('端子を書く所に機器名だけを書いたときは、その機器の端子を添える', () => {
+    const r = checkSource('SOL1 = smc.sy3120-5lz\nSIL1 = smc.an(thread=M5)\nSOL1.EA -- SIL1\n', options);
+    const errors = r.diagnostics.filter((d) => d.severity === 'error');
+    expect(errors.map((d) => d.message)).toEqual(['端子は「機器名.端子ID」と書きます（「SIL1」）。SIL1 の端子: IN（例: SIL1.IN）']);
+    // 宣言のない名前には添えない
+    const r2 = checkSource('SOL1 = smc.sy3120-5lz\nSOL1.EA -- SILX\n', options);
+    expect(r2.diagnostics.filter((d) => d.severity === 'error')[0].message).toBe('端子は「機器名.端子ID」と書きます（「SILX」）');
+  });
 });

@@ -4,7 +4,7 @@ import { readSource } from '../io/source';
 import { circuitTemplates } from '../templates';
 
 const options = { lookup: getDeviceDefinition, defs: deviceDefinitions };
-const RULES = ['coil-always-on', 'overload-contact-unused', 'overload-contact-bypass', 'overload-setting', 'nc-contact-bypass', 'estop-bypass', 'estop-restart'];
+const RULES = ['coil-always-on', 'overload-contact-unused', 'overload-contact-bypass', 'overload-setting', 'nc-contact-bypass', 'estop-bypass', 'estop-restart', 'estop-reset-start'];
 
 /** 配線言語で書いた図面の、操作回路の指摘 */
 const issuesOf = (source: string) => {
@@ -203,6 +203,26 @@ describe('安全出力（非常停止）で電動機が切れるか', () => {
     expect(issues[0].severity).toBe('warning');
     expect(issues[0].message).toContain('M1: SR1 の安全出力が切れても、電源につながったままです');
     expect(issues[0].message).toContain('MC4・MC5');
+  });
+
+  it('安全出力で切る接触器の先に電動機を直接つなぐと、リセットしただけで回ることを注意する（運転用の接触器を入れると出ない）', () => {
+    // 接触器 2 台（MC4・MC5）の二次側 R3/S3/T3 に、サーマルリレーと電動機を直接つなぐ
+    const direct = `THR9 = mitsubishi.th-t18(heater=3.6)
+M9 = generic.motor.3p(ratedCurrent=3.6)
+wire KIV 2sq black {
+  <R3> -- THR9.1/L1
+  <S3> -- THR9.3/L2
+  <T3> -- THR9.5/L3
+  THR9.[2/T1, 4/T2, 6/T3] -- M9.[U, V, W]
+}
+<E> -- M9.E  green 2sq
+`;
+    const issues = issuesOf(`${base}\n${direct}`).filter((i) => i.rule === 'estop-reset-start');
+    expect(issues.map((i) => i.severity)).toEqual(['info']);
+    expect(issues[0].message).toContain('M9: SR1 の安全出力が入っただけで（リセットしただけで）、電源がつながって回ります');
+    expect(issues[0].message).toContain('MC4・MC5 の二次側に運転用の電磁接触器を入れ');
+    // 運転ボタンと自己保持で動かす接触器を通した電動機（直入れ始動のテンプレート）には出ない
+    expect(rulesOf(`${base}\n${template('dol-starter')}`)).toEqual([]);
   });
 
   it('主回路は切れても、操作回路を切れない電源（R2/S2）から取ると、解除したときの再始動を注意する', () => {

@@ -8,6 +8,7 @@
  * - nc-contact-bypass: 押しボタン・非常停止スイッチの b 接点の両側が、別の経路でつながっている（押しても切れない）
  * - estop-bypass: セーフティリレーなどの安全出力で切る接触器を通らずに、電源につながっている電動機がある
  * - estop-restart: 安全出力が切れても、電動機の電磁接触器のコイルの回路には電圧が残る（解除したときに再び動く）
+ * - estop-reset-start: 安全出力が入っただけで（リセットしただけで）、電動機に電源がつながる（運転の操作が別にない）
  *
  * 「電圧がかかるか」は、接点の開閉を決めた状態で、電源から電線・常時導通の経路・閉じた接点をたどって求める。
  * 電源装置（DC 電源・トランスなど、受電端子を持つ電源出力）は、受電端子に電源が来ているときだけ出力が生きているとみなす
@@ -286,6 +287,36 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
     });
   }
   if (bypassed.length) return;
+
+  // --- リセットしただけで回る電動機 ---
+  // 安全出力が入り、押しボタン・PLC の出力はどれも操作していない状態で、励磁されるコイルを順に求める（その接点でさらに励磁されるコイルも追う）
+  const coils = [...new Set(m.switchLinks.filter((s) => own(s) && (s.link.switch === 'NO' || s.link.switch === 'NC')).map((s) => s.device))].filter((id) => !owners.has(id) && inputsOf(id).length >= 2);
+  let on = new Set<string>();
+  let afterReset = normal;
+  for (let i = 0; i < 12; i++) {
+    const picked = on;
+    afterReset = stateOf((s) => {
+      if (owners.has(s.device)) return s.link.switch !== 'NC';
+      if (own(s) && picked.has(s.device)) return s.link.switch === 'NO';
+      return s.link.switch === 'NC';
+    });
+    const st = afterReset;
+    const next = new Set(coils.filter((id) => energized(st, id)));
+    if (next.size === on.size && [...next].every((id) => on.has(id))) break;
+    on = next;
+  }
+  for (const { info, terminals } of motors) {
+    if (terminals.filter((k) => afterReset.live.has(afterReset.uf.find(root(k)))).length < 2) continue;
+    const id = info.device.id;
+    push({
+      severity: 'info',
+      rule: 'estop-reset-start',
+      message: `${id}: ${ownerNames} の安全出力が入っただけで（リセットしただけで）、電源がつながって回ります。非常停止の解除・リセットでは機械を動かさず、起動は別の操作にします（${cutBy} の二次側に運転用の電磁接触器を入れ、運転ボタンと自己保持、または PLC の出力で動かします）`,
+      devices: [id, ...owners, ...safetyContactors],
+      wires: [],
+      key: `estop-reset-start:${id}`,
+    });
+  }
 
   for (const id of contactors) {
     if (safetyContactors.has(id) || !motorsOn(mainRoots(id)).length || !fed(stopped, id)) continue;

@@ -324,11 +324,18 @@ function checkInputs(m: Model, push: Push) {
       const line = m.fixed.find(k);
       const out = m.switchLinks.find((s) => s.link.switch === 'output' && m.fixed.find(s.a) === line && m.fixed.find(s.b) !== line);
       const common = out && m.terminals.get(out.b)?.terminal;
-      let cause = out && common ? `（${out.device} の出力のコモン ${(common.label ?? common.id).split(/[\s(（]/)[0]} に電源がつながっていないため）` : '';
+      // コモンをつなぐ極（シンク出力は 0V、ソース出力は +24V）が 1 つに決まるときは、それも添える
+      const commonPoles = new Set(out ? (m.terminals.get(out.b)?.accepts ?? []).flatMap((a) => a.conductors ?? []) : []);
+      const commonTo = commonPoles.size !== 1 ? '' : commonPoles.has('-') ? '。このコモンは 0V（−）へつなぎ、負荷の反対側を +24V へつなぎます' : commonPoles.has('+') ? '。このコモンは +24V へつなぎ、負荷の反対側を 0V（−）へつなぎます' : '';
+      let cause = out && common ? `（${out.device} の出力のコモン ${(common.label ?? common.id).split(/[\s(（]/)[0]} に電源がつながっていないため${commonTo}）` : '';
       // PLC の入力のコモン（+ / − どちらにもつなげる端子）: つなぐ極の選び方を添える
       const poles = new Set(info.accepts.flatMap((a) => a.conductors ?? []));
       if (!cause && info.def.category === 'plc' && /COM/i.test(t.label ?? t.id) && poles.has('+') && poles.has('-')) {
         cause = '（入力のコモンは、NPN 出力のセンサー・0V 側へ落とす接点をつなぐなら +24V へ（プラスコモン）、PNP 出力のセンサーなら 0V へ（マイナスコモン）つなぎます）';
+      }
+      // PLC のコモンで、つなぐ極が 1 つに決まっているもの（シンク出力のコモンは 0V、など）
+      if (!cause && info.def.category === 'plc' && /COM/i.test(t.label ?? t.id) && poles.size === 1 && (poles.has('+') || poles.has('-'))) {
+        cause = poles.has('-') ? '（このコモンは 0V（−）へつなぎます。出力のコモンなら、負荷の反対側は +24V へつなぎます）' : '（このコモンは +24V へつなぎます。出力のコモンなら、負荷の反対側は 0V（−）へつなぎます）';
       }
       // 図面に電源そのものがないとき（ブレーカーから書き始めた図面など）は、最初の 1 件に直し方を添える
       if (!cause && !m.supplies.size && !sourceHinted) {
@@ -787,7 +794,7 @@ function checkWireNumbers(m: Model, push: Push) {
   }
   for (const [no, gs] of byNo) {
     if (gs.size > 1) {
-      push({ severity: 'warning', rule: 'wire-no-duplicate', message: `線番 ${no} が電位の異なる電線に使われています`, devices: [], wires: wiresByNo.get(no)!, key: `wire-no:${no}` });
+      push({ severity: 'warning', rule: 'wire-no-duplicate', message: `線番 ${no} が電位の異なる電線に使われています（線番は、導通している範囲で 1 つです。保護機器・接点・コイルを通った先は別の線番にし、分岐した電線は同じ線番のままにします）`, devices: [], wires: wiresByNo.get(no)!, key: `wire-no:${no}` });
     }
   }
 }

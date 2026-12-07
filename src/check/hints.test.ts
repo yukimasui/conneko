@@ -26,7 +26,19 @@ wire KIV 0.75sq blue {
 
   it('出力のコモンに電源をつないでいないとき、負荷の「電源が来ていません」に原因を書く', () => {
     const noPower = issuesOf(plc).filter((i) => i.rule === 'no-power');
-    expect(noPower.map((i) => i.message)).toContain('PL1 の端子 X2 に電源が来ていません（OUT1 の出力のコモン COM0 に電源がつながっていないため）');
+    expect(noPower.map((i) => i.message)).toContain('PL1 の端子 X2 に電源が来ていません（OUT1 の出力のコモン COM0 に電源がつながっていないため。このコモンは 0V（−）へつなぎ、負荷の反対側を +24V へつなぎます）');
+    // コモンそのものの指摘にも、つなぐ極を書く
+    expect(noPower.find((i) => i.message.startsWith('OUT1 の端子 COM0'))?.message).toContain('（このコモンは 0V（−）へつなぎます。出力のコモンなら、負荷の反対側は +24V へつなぎます）');
+  });
+
+  it('同じ線番を電位の異なる電線に使ったときは、線番の付け方を添える', () => {
+    const src = `PS1 = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p
+M0: PS1.R -- ELB1.1
+M0: PS1.S -- ELB1.3
+`;
+    const m = issuesOf(src).find((i) => i.rule === 'wire-no-duplicate');
+    expect(m?.message).toBe('線番 M0 が電位の異なる電線に使われています（線番は、導通している範囲で 1 つです。保護機器・接点・コイルを通った先は別の線番にし、分岐した電線は同じ線番のままにします）');
   });
 
   it('コモンをつなげば、電源の指摘は消える', () => {

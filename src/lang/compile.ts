@@ -370,6 +370,14 @@ export function compile(source: string, options: CompileOptions): CompileResult 
     const def = lookup(d.type);
     if (def) resolved.set(d.id, resolveDevice(def, effectiveParams(d, bus)));
   }
+  // 端子を書く所に機器名だけを書いた誤りには、その機器の端子を添える（terminals を開かずに直せるように）
+  for (const d of diagnostics) {
+    if (d.code !== 'syntax') continue;
+    const name = /^端子は「機器名\.端子ID」と書きます（「(.+)」）$/.exec(d.message)?.[1];
+    const ids = name ? resolved.get(name)?.terminals.map((t) => t.id) : undefined;
+    if (!name || !ids?.length) continue;
+    d.message += `。${name} の端子: ${ids.slice(0, 8).join('、')}${ids.length > 8 ? ' など' : ''}（例: ${name}.${ids[0]}）`;
+  }
   /**
    * 名前を解決する範囲。cables は、端子 ID のとおりに書いたコネクタどうしの接続を先に集めたもの
    * （入出力番号で書いた端子を変換端子台の端子に置き換えるのに使う。ケーブルの文が後ろに書かれていてもよいように、配線の前に集める）
