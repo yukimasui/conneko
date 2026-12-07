@@ -3195,3 +3195,82 @@ kbd {
     display: none;
   }
 }
+
+/* --- クイック追加の見出し（電線を引いた先で開いたとき） --- */
+.quick-add__heading {
+  padding: 7px 10px 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+/* --- 図面の中を探す（Ctrl+F）。見た目はクイック追加と同じ --- */
+.find-popup {
+  width: 380px;
+}
+
+/* --- 接続先の候補の「ほかの機器を探して置く…」 --- */
+.connect-picker__find {
+  display: block;
+  width: calc(100% - 16px);
+  margin: 6px 8px 0;
+  padding: 5px 8px;
+  font-size: 12px;
+  text-align: left;
+}
+
+/* --- 同じ線に違う線番の一覧（線番を自動で付けたあと） --- */
+.number-conflicts {
+  position: absolute;
+  /* 左下の拡大・縮小のボタンを避ける */
+  left: 56px;
+  bottom: 16px;
+  z-index: 11;
+  width: 320px;
+  max-height: 40%;
+  overflow: auto;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-left: 3px solid #f59e0b;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+  font-size: 12px;
+}
+.number-conflicts__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.number-conflicts p {
+  margin: 4px 0 6px;
+}
+.number-conflicts ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.number-conflicts__row {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  font-size: 12px;
+}
+.number-conflicts__row:hover {
+  background: #fef3c7;
+}
+.number-conflicts__no {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.number-conflicts__no:hover {
+  background: #fde68a;
+}

@@ -1,0 +1,43 @@
+/**
+ * 置く位置の重なりを避ける。React に依存しない。
+ * クイック追加・貼り付けで置く位置が既存の機器に重なるとき、重ならない近くの位置を探す。
+ */
+
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** 機器どうしのすき間（電線と機器名のラベルを通す余白） */
+const GAP_X = 20;
+const GAP_Y = 30;
+/** 探す刻み[px]（キャンバスの格子に合わせる） */
+const STEP = 20;
+/** 探す範囲（刻みの数） */
+const RINGS = 40;
+
+const hits = (a: Box, boxes: Box[]) => boxes.some((b) => a.x < b.x + b.w + GAP_X && a.x + a.w + GAP_X > b.x && a.y < b.y + b.h + GAP_Y && a.y + a.h + GAP_Y > b.y);
+
+/**
+ * 左上 (x, y)・大きさ (w, h) の範囲が boxes に重なれば、重ならない近くの左上を返す（重ならなければそのまま）。
+ * 近い順（距離）に格子の上を探し、見つからなければ元の位置を返す
+ */
+export function freeSpot(want: Box, boxes: Box[]): { x: number; y: number } {
+  if (!hits(want, boxes)) return { x: want.x, y: want.y };
+  for (let r = 1; r <= RINGS; r++) {
+    // 半径 r の輪の上の点を、元の位置に近い順に試す（同じ距離なら右・下を先に）
+    const ring: { dx: number; dy: number }[] = [];
+    for (let i = -r; i <= r; i++) {
+      ring.push({ dx: i, dy: -r }, { dx: i, dy: r });
+      if (i !== -r && i !== r) ring.push({ dx: -r, dy: i }, { dx: r, dy: i });
+    }
+    ring.sort((a, b) => Math.hypot(a.dx, a.dy) - Math.hypot(b.dx, b.dy) || b.dx - a.dx || b.dy - a.dy);
+    for (const { dx, dy } of ring) {
+      const c = { ...want, x: want.x + dx * STEP, y: want.y + dy * STEP };
+      if (!hits(c, boxes)) return { x: c.x, y: c.y };
+    }
+  }
+  return { x: want.x, y: want.y };
+}

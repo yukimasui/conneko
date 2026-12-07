@@ -206,7 +206,7 @@ export function Palette({ memory, onMemory, onAdd, onDragType, onPick }: Palette
         )}
       </div>
       <p className="palette__hint">
-        クリックで中央に、ドラッグで好きな位置に置く（行の機種）。<b>⋯</b> で機種を選ぶ。キャンバスの<b>ダブルクリック</b>か <kbd>/</kbd> でも探して置けます
+        クリックで中央に、ドラッグで好きな位置に置く（行の機種）。<b>⋯</b> で機種を選ぶ。キャンバスの<b>ダブルクリック</b>か <kbd>/</kbd> でも探して置けます。<kbd>Ctrl+C</kbd>・<kbd>Ctrl+V</kbd> でコピー・貼り付け、<kbd>Ctrl+F</kbd> で図面の中を探す
       </p>
     </aside>
   );

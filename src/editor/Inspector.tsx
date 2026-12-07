@@ -46,7 +46,114 @@ interface Props {
   /** 機種を変える（「機種を選ぶ」ダイアログを開く） */
   onChangeType: (id: string) => void;
   onWireChange: (id: string, patch: Partial<WireEdgeData>) => void;
+  /** 選んでいる電線（2 本以上ならまとめて編集する） */
+  selectedEdges?: WireFlowEdge[];
+  /** 電線をまとめて変える（1 回の操作。種類を変えて太さが合わない電線は呼び出し側で直す） */
+  onWiresChange?: (ids: string[], patch: Partial<WireEdgeData>) => void;
   onDelete: () => void;
+}
+
+const MIXED = '（混在）';
+
+/** 全部が同じ値ならその値、違えば undefined と mixed */
+function common<T>(values: T[]): { value: T | undefined; mixed: boolean } {
+  const first = values[0];
+  const mixed = values.some((v) => v !== first);
+  return { value: mixed ? undefined : first, mixed };
+}
+
+/** 電線をまとめて編集する（色・太さ・種類・端末処理。線番は電線ごとに違うので変えない） */
+function MultiWirePanel({ edges, props }: { edges: WireFlowEdge[]; props: Props }) {
+  const wires = edges.filter((e) => e.data && e.data.wireType !== CABLE_WIRE_TYPE && !isTubeType(e.data.wireType));
+  const others = edges.length - wires.length;
+  const ids = wires.map((e) => e.id);
+  const data = wires.map((e) => e.data!);
+  const color = common(data.map((d) => d.color));
+  const type = common(data.map((d) => d.wireType));
+  const size = common(data.map((d) => d.sizeSq));
+  const term = common(data.flatMap((d) => [d.fromTermination ?? '', d.toTermination ?? '']));
+  const typeDef = WIRE_TYPES.find((t) => t.id === type.value);
+  const sizes = typeDef?.sizes ?? [...new Set(WIRE_TYPES.flatMap((t) => t.sizes))].sort((a, b) => a - b);
+  const change = (patch: Partial<WireEdgeData>) => props.onWiresChange?.(ids, patch);
+  const issues = props.issues.filter((i) => i.wires.some((w) => ids.includes(w)));
+  const nodeCount = props.nodes.filter((n) => n.selected).length;
+  return (
+    <aside className="inspector">
+      <div className="panel-title">電線 {edges.length} 本</div>
+      <p className="muted small">
+        選んだ電線の色・種類・太さ・端末処理をまとめて変えます。線番は 1 本ずつ（またはツールの「線番を自動で付ける」で）付けます。
+        {others > 0 && ` ケーブル・チューブ ${others} 本は対象外です。`}
+        {nodeCount > 0 && ` 機器 ${nodeCount} 台も選んでいます。`}
+      </p>
+      {wires.length > 0 && (
+        <>
+          <label className="field">
+            <span>色{color.mixed && <span className="muted">{MIXED}</span>}</span>
+            <div className="swatches">
+              {WIRE_COLORS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`swatch${c.id === color.value ? ' is-active' : ''}`}
+                  style={{ background: c.stripeHex ? `repeating-linear-gradient(45deg, ${c.hex} 0 5px, ${c.stripeHex} 5px 10px)` : c.hex }}
+                  title={c.name}
+                  onClick={() => change({ color: c.id })}
+                />
+              ))}
+            </div>
+          </label>
+          <label className="field">
+            <span>種類</span>
+            <select value={type.value ?? ''} onChange={(e) => e.target.value && change({ wireType: e.target.value })}>
+              {type.mixed && <option value="">{MIXED}</option>}
+              {WIRE_TYPES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}（{t.description}）
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>太さ</span>
+            <select value={size.value === undefined ? '' : String(size.value)} onChange={(e) => e.target.value && change({ sizeSq: Number(e.target.value) })}>
+              {size.mixed && <option value="">{MIXED}</option>}
+              {sizes.map((s) => (
+                <option key={s} value={String(s)}>
+                  {s} sq
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>端末処理（両端）</span>
+            <select
+              value={term.mixed ? '\u0000' : (term.value ?? '')}
+              onChange={(e) => {
+                if (e.target.value === '\u0000') return;
+                const t = (e.target.value || undefined) as Termination | undefined;
+                change({ fromTermination: t, toTermination: t });
+              }}
+            >
+              {term.mixed && <option value={'\u0000'}>{MIXED}</option>}
+              <option value="">未指定</option>
+              {TERMINATIONS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
+      <div className="field">
+        <span>チェック</span>
+        <IssueList issues={issues} />
+      </div>
+      <button type="button" className="danger" onClick={props.onDelete}>
+        {nodeCount > 0 ? `選んだ機器 ${nodeCount} 台・電線 ${edges.length} 本を削除` : `電線 ${edges.length} 本を削除`}
+      </button>
+    </aside>
+  );
 }
 
 function WireFields({ value, onChange }: { value: WireDefaults; onChange: (patch: Partial<WireDefaults>) => void }) {
@@ -271,6 +378,8 @@ function BusHostInfo({ id, bus }: { id: string; bus: BusLayout }) {
 
 export function Inspector(props: Props) {
   const { node, edge } = props;
+
+  if (!node && (props.selectedEdges?.length ?? 0) > 1) return <MultiWirePanel edges={props.selectedEdges!} props={props} />;
 
   if (node) {
     const def = getDeviceDefinition(node.data.deviceType);

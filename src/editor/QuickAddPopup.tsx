@@ -15,6 +15,8 @@ interface Props {
   recent: string[];
   /** 機器のほかに出す候補（回路テンプレートなど）。検索に合えば見出しの下に出す */
   extras: QuickExtra[];
+  /** 窓の上に出す見出し（電線を引いた先で開いたときの「〜につなぐ機器を置く」など） */
+  heading?: string;
   onPlace: (type: string, at: { x: number; y: number }) => void;
   onPickExtra: (id: string, at: { x: number; y: number }) => void;
   onClose: () => void;
@@ -34,7 +36,7 @@ interface VariantMode {
  * クイック追加: キャンバスの上に出す小さな検索窓。打って ↑↓ で選び、Enter でその位置に置く。
  * 機種が複数あるファミリーは、→ でその場で機種の一覧に切り替える（← か、空のときの Backspace で戻る）
  */
-export function QuickAdd({ x, y, at, last, recent, extras, onPlace, onPickExtra, onClose }: Props) {
+export function QuickAdd({ x, y, at, last, recent, extras, heading, onPlace, onPickExtra, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -136,6 +138,7 @@ export function QuickAdd({ x, y, at, last, recent, extras, onPlace, onPickExtra,
       aria-label="機器を検索して置く"
       onContextMenu={(e) => e.preventDefault()}
     >
+      {heading && !variant && <div className="quick-add__heading">{heading}</div>}
       {variant && (
         <div className="quick-add__crumb">
           <button type="button" className="quick-add__back" onClick={back} title="候補に戻る（← / Backspace）" tabIndex={-1}>

@@ -10,6 +10,7 @@ import {
   applyNodeChanges,
   useEdgesState,
   useReactFlow,
+  useStoreApi,
   type Connection,
   type FinalConnectionState,
   type NodeChange,
@@ -18,7 +19,7 @@ import '@xyflow/react/dist/style.css';
 import './styles.css';
 import iconUrl from './assets/conneko-face.png?inline';
 import { checkDiagram, type CheckIssue, type Severity } from './check/checkDiagram';
-import { DEFAULT_WIRE } from './data/wires';
+import { DEFAULT_WIRE, WIRE_TYPES } from './data/wires';
 import { linkShape, withLinkParam } from './devices/link';
 import { deviceDefinitions, getDeviceDefinition } from './devices/registry';
 import { connectorsMate, isLanPort, resolveDevice } from './devices/resolve';
@@ -54,6 +55,13 @@ import type { QuickExtra } from './editor/quickAdd';
 import { hiddenGuide } from './editor/paletteSearch';
 import { usePlaceMemory } from './editor/placeMemory';
 import { KeyHelp } from './editor/KeyHelp';
+import { FindPopup } from './editor/FindPopup';
+import type { FindHit } from './editor/findInDiagram';
+import { fragmentSize, fragmentToText, pasteMessage, textToFragment } from './editor/clipboard';
+import { freeSpot, type Box } from './editor/placement';
+import { extractFragment, insertFragment, type Fragment } from './model/fragment';
+import { numberWires, type NumberingResult } from './model/wireNumbers';
+import { applyProposals, proposeConnections } from './model/bulkConnect';
 import { SheetTabs } from './editor/SheetTabs';
 import { WireEdge } from './editor/WireEdge';
 import { buildAiPrompt } from './io/aiPrompt';
@@ -77,6 +85,7 @@ import {
   type Diagram,
   type DiagramSettings,
   type Sheet,
+  type TerminalRef,
 } from './model/diagram';
 import { sampleDiagram } from './model/sample';
 import { buildSchematic, defaultRails } from './schematic/layout';
@@ -143,6 +152,23 @@ function saveToggle(key: string, on: boolean) {
   }
 }
 
+/** シートの機器の範囲（置く位置の重なりを避けるのに使う。測った大きさがあればそれを使う） */
+function deviceBoxes(ns: DeviceFlowNode[], sheetId: string): Box[] {
+  return ns
+    .filter((n) => n.data.sheet === sheetId)
+    .map((n) => {
+      const d = getDeviceDefinition(n.data.deviceType);
+      const size = d ? deviceSize(d, n.data.params) : { width: 100, height: 100 };
+      return { x: n.position.x, y: n.position.y, w: n.measured?.width ?? size.width, h: n.measured?.height ?? size.height };
+    });
+}
+
+/** 機器の大きさ（断片の大きさを求めるのに使う） */
+const sizeOfType = (type: string, params: Diagram['devices'][number]['params']) => {
+  const d = getDeviceDefinition(type);
+  return d ? deviceSize(d, params) : { width: 100, height: 100 };
+};
+
 /** 画面の機器を、電線の計算に使う形（位置つき）にする */
 function layoutDevices(ns: DeviceFlowNode[]) {
   return ns.map((n) => ({ id: n.id, type: n.data.deviceType, x: n.position.x, y: n.position.y }));
@@ -162,8 +188,13 @@ function Editor() {
   /** 右クリックメニュー・上のバーのドロップダウン（anchor は開いた上のバーのボタン。もう一度押したら閉じるのに使う） */
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[]; anchor?: string } | null>(null);
   /** クイック追加の窓（画面上の位置と、置くキャンバスの座標） */
-  const [quickAdd, setQuickAdd] = useState<{ x: number; y: number; at: { x: number; y: number } } | null>(null);
+  /** connectFrom: 端子から引いた電線の先で開いたとき、置いた機器とつなぐ端子 */
+  const [quickAdd, setQuickAdd] = useState<{ x: number; y: number; at: { x: number; y: number }; connectFrom?: TerminalRef } | null>(null);
   const [keyHelp, setKeyHelp] = useState(false);
+  /** 図面の中を探す窓（画面上の位置） */
+  const [find, setFind] = useState<{ x: number; y: number } | null>(null);
+  /** 線番を自動で付けたときの、同じ線に違う線番が付いている組 */
+  const [numberConflicts, setNumberConflicts] = useState<NumberingResult['conflicts'] | null>(null);
   /** 置いたときの記憶（最近使った機器・前に選んだ機種）。パレットとクイック追加で共有する */
   const placeMemory = usePlaceMemory();
   const [plcEditor, setPlcEditor] = useState<{ id: string; tab: PlcTab } | null>(null);
@@ -199,6 +230,8 @@ function Editor() {
     mates: MateCandidate[];
     /** 置いた機器が見えるよう表示を合わせる（インスペクタから開いた場合。ドラッグなら離した位置に置くので不要） */
     fit?: boolean;
+    /** 「ほかの機器を探して置く…」を出す（電気の端子から引いたとき） */
+    findable?: boolean;
   }>(null);
   // 機器の変更のたびに、装着したユニットを親に合わせて並べ直す
   const setNodes = useCallback((update: DeviceFlowNode[] | ((ns: DeviceFlowNode[]) => DeviceFlowNode[])) => {
@@ -215,6 +248,7 @@ function Editor() {
   const fileInput = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const { screenToFlowPosition, fitView, deleteElements, getViewport, setCenter } = useReactFlow<DeviceFlowNode, WireFlowEdge>();
+  const flowStore = useStoreApi<DeviceFlowNode, WireFlowEdge>();
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -604,10 +638,15 @@ function Editor() {
     if (r.baseId) applyDiagram(r.diagram, `${id} を装着する ${r.added.join('・')}（ベースユニット・電源ユニット）を付けました。増設ユニットは「ユニット構成…」で足します`);
   }, [diagram, applyDiagram]);
 
+  /**
+   * 機器を置く。at（機器の中心）を省くと表示の中央に置き、ほかの機器に重ならない位置まで右・下へずらす。
+   * avoid を指定すると、at がほかの機器に重なるとき重ならない近くの位置へずらす（クイック追加）。
+   * 置く機器の名前（予定）を返す
+   */
   const addDevice = useCallback(
-    (type: string, at?: { x: number; y: number }) => {
+    (type: string, at?: { x: number; y: number }, options?: { avoid?: boolean }): string | undefined => {
       const def = getDeviceDefinition(type);
-      if (!def) return;
+      if (!def) return undefined;
       const center = !at;
       let pos = at;
       if (!pos) {
@@ -634,6 +673,9 @@ function Editor() {
           let p = start;
           for (let i = 0; i < 60 && hits(p.x, p.y); i++) p = { x: start.x + ((i + 1) % 6) * (def.width + 40), y: start.y + Math.floor((i + 1) / 6) * (def.height + 60) };
           pos = { x: p.x + def.width / 2, y: p.y + def.height / 2 };
+        } else if (options?.avoid && pos) {
+          const p = freeSpot({ x: pos.x - def.width / 2, y: pos.y - def.height / 2, w: def.width, h: def.height }, deviceBoxes(ns, sheet));
+          pos = { x: p.x + def.width / 2, y: p.y + def.height / 2 };
         }
         const place = pos!;
         // 置いた機器が画面の外（重ならない位置へずらした結果など）なら、拡大率はそのままで画面をその機器へ移す
@@ -658,6 +700,7 @@ function Editor() {
           },
         ];
       });
+      return nextDeviceId(def.labelPrefix, nodesRef.current.map((n) => n.id));
     },
     [screenToFlowPosition, setNodes, sheet, getViewport, setCenter],
   );
@@ -665,9 +708,9 @@ function Editor() {
   /** パレット・クイック追加から機器を置く（置いた機種を「最近使った機器」とファミリーの既定に覚える） */
   const { remember } = placeMemory;
   const placeType = useCallback(
-    (type: string, at?: { x: number; y: number }) => {
+    (type: string, at?: { x: number; y: number }, options?: { avoid?: boolean }) => {
       remember(type);
-      addDevice(type, at);
+      return addDevice(type, at, options);
     },
     [remember, addDevice],
   );
@@ -709,6 +752,189 @@ function Editor() {
     },
     [addDevice, screenToFlowPosition],
   );
+
+  // --- 断片の挿入（貼り付け・複製）とクリップボード ---
+  const diagramRef = useRef(diagram);
+  diagramRef.current = diagram;
+
+  /**
+   * 断片を、いま表示しているシートの topLeft（断片の左上）に入れる。avoid なら既存の機器に重ならない近くへずらす。
+   * 入れた機器を選択状態にし、トーストで知らせる（verb は「貼り付けました」など）。1 回の操作として元に戻せる。
+   * 読み込み・AI・テンプレートから断片を入れるときもこれを使う
+   */
+  const insertFragmentAt = useCallback(
+    (f: Fragment, topLeft: { x: number; y: number }, verb: string, options?: { avoid?: boolean }) => {
+      if (!f.devices.length) return null;
+      let at = { x: Math.round(topLeft.x / 10) * 10, y: Math.round(topLeft.y / 10) * 10 };
+      if (options?.avoid) {
+        const size = fragmentSize(f, sizeOfType);
+        at = freeSpot({ ...at, w: size.width, h: size.height }, deviceBoxes(nodesRef.current, sheet));
+      }
+      const r = insertFragment(diagramRef.current, f, { at, sheet, lookup: getDeviceDefinition });
+      applyDiagram(r.diagram, pasteMessage(verb, r, f.wires.length));
+      const added = new Set(r.added);
+      // 範囲選択の枠が残っていると、入れた機器の端子の上にかぶるので消す
+      flowStore.setState({ nodesSelectionActive: false });
+      setNodes((ns) => ns.map((n) => (!!n.selected !== added.has(n.id) ? { ...n, selected: added.has(n.id) } : n)));
+      setEdges((es) => es.map((e) => (e.selected ? { ...e, selected: false } : e)));
+      return r;
+    },
+    [sheet, applyDiagram, setNodes, setEdges, flowStore],
+  );
+
+  /** 最後に自分がコピーした文字と断片（同じ文字を貼り付けるときは断片をそのまま使い、電線の曲がりを保つ） */
+  const clipMemory = useRef<{ text: string; fragment: Fragment } | null>(null);
+  /** 最後に貼り付けた位置（同じ位置に続けて貼るときは +40,+40 ずつずらす） */
+  const lastPaste = useRef<{ x: number; y: number; n: number } | null>(null);
+
+  /** コピー・切り取りの対象: 表示中のシートで選んでいる機器（ids を指定すればそれ） */
+  const copyTargets = useCallback(() => nodesRef.current.filter((n) => n.selected && n.data.sheet === sheet).map((n) => n.id), [sheet]);
+
+  /** 機器 ids を断片にして覚え、配線言語の文字を返す */
+  const copyDevices = useCallback((ids: string[]) => {
+    const fragment = extractFragment(diagramRef.current, ids, getDeviceDefinition);
+    const text = fragmentToText(fragment, getDeviceDefinition);
+    clipMemory.current = { text, fragment };
+    return { text, fragment };
+  }, []);
+
+  /** 機器 ids を消す（切り取り）。装着したユニットと、その機器だけにつないだリンクも消す */
+  const removeDevices = useCallback(
+    (ids: string[], fragment: Fragment) => {
+      const d = diagramRef.current;
+      const gone = new Set(ids);
+      for (const x of d.devices) if (x.mount && gone.has(x.mount.device)) gone.add(x.id);
+      for (const x of fragment.devices) {
+        if (gone.has(x.id) || !getDeviceDefinition(x.type)?.netLabel) continue;
+        const ws = d.wires.filter((w) => w.from.device === x.id || w.to.device === x.id);
+        if (ws.every((w) => gone.has(w.from.device === x.id ? w.to.device : w.from.device))) gone.add(x.id);
+      }
+      deleteElements({ nodes: [...gone].map((id) => ({ id })) });
+    },
+    [deleteElements],
+  );
+
+  /** 貼り付ける左上: client（画面上の位置）、なければマウスの位置、なければ表示の中央に断片の中心を合わせる */
+  const pasteTopLeft = useCallback(
+    (f: Fragment, client?: { x: number; y: number }) => {
+      const size = fragmentSize(f, sizeOfType);
+      let p = client ?? pointerOnCanvas.current;
+      if (!p) {
+        const r = canvasRef.current?.getBoundingClientRect();
+        p = { x: (r?.left ?? 0) + (r?.width ?? 800) / 2, y: (r?.top ?? 0) + (r?.height ?? 600) / 2 };
+      }
+      const c = screenToFlowPosition(p);
+      const base = { x: c.x - size.width / 2, y: c.y - size.height / 2 };
+      const last = lastPaste.current;
+      if (last && Math.abs(last.x - base.x) < 8 && Math.abs(last.y - base.y) < 8) last.n++;
+      else lastPaste.current = { ...base, n: 0 };
+      const n = lastPaste.current!.n;
+      return { x: base.x + n * 40, y: base.y + n * 40 };
+    },
+    [screenToFlowPosition],
+  );
+
+  /** 文字を貼り付ける（自分がコピーした文字なら覚えた断片、ほかは配線言語・図面 JSON として読む） */
+  const pasteClipboardText = useCallback(
+    (raw: string, client?: { x: number; y: number }) => {
+      const text = raw.replace(/\r\n/g, '\n');
+      const mem = clipMemory.current;
+      let f: Fragment;
+      if (mem && text === mem.text) f = mem.fragment;
+      else {
+        const r = textToFragment(text, getDeviceDefinition, deviceDefinitions);
+        if (!r.ok) {
+          notify(r.message);
+          return;
+        }
+        f = r.fragment;
+      }
+      insertFragmentAt(f, pasteTopLeft(f, client), '貼り付けました', { avoid: true });
+    },
+    [notify, insertFragmentAt, pasteTopLeft],
+  );
+
+  /** 選んだ機器（ids）を複製する（その場から +40,+40 ずらす） */
+  const duplicateDevices = useCallback(
+    (ids: string[]) => {
+      if (!ids.length) return;
+      const f = extractFragment(diagramRef.current, ids, getDeviceDefinition);
+      // 断片の左上（装着したユニットは親から位置が決まるので数えない）
+      const inFragment = new Set(f.devices.map((x) => x.id));
+      const free = nodesRef.current.filter((n) => inFragment.has(n.id) && !(n.data.mount && inFragment.has(n.data.mount.device)));
+      if (!free.length) return;
+      const x = Math.min(...free.map((n) => n.position.x));
+      const y = Math.min(...free.map((n) => n.position.y));
+      insertFragmentAt(f, { x: x + 40, y: y + 40 }, '複製しました');
+    },
+    [insertFragmentAt],
+  );
+
+  /** メニューからコピー（クリップボードに書けなくても、覚えた断片は貼り付けに使える） */
+  const copyFromMenu = useCallback(
+    (ids: string[]) => {
+      const { text } = copyDevices(ids);
+      const done = () => notify(`機器 ${ids.length} 台をコピーしました（配線言語の文字として、ほかのタブやメモ帳・AI にも貼り付けられます）`);
+      navigator.clipboard?.writeText(text).then(done, () => notify(`機器 ${ids.length} 台をコピーしました（この画面の中で貼り付けられます）`)) ?? done();
+    },
+    [copyDevices, notify],
+  );
+
+  /** メニューから貼り付け（クリップボードを読めなければ、覚えている断片を使う） */
+  const pasteFromMenu = useCallback(
+    (client: { x: number; y: number }) => {
+      const fallback = () => {
+        const mem = clipMemory.current;
+        if (mem) insertFragmentAt(mem.fragment, pasteTopLeft(mem.fragment, client), '貼り付けました', { avoid: true });
+        else notify('貼り付けるものがありません（機器を選んで Ctrl+C でコピーするか、配線言語・図面 JSON の文字を Ctrl+V で貼り付けます）');
+      };
+      if (!navigator.clipboard?.readText) return fallback();
+      navigator.clipboard.readText().then((t) => (t.trim() ? pasteClipboardText(t, client) : fallback()), fallback);
+    },
+    [insertFragmentAt, pasteTopLeft, pasteClipboardText, notify],
+  );
+
+  // document の copy / cut / paste で clipboardData を読み書きする（キーの処理ではないので、権限の確認が出ない）。
+  // 入力欄・配線言語のエディタ・ダイアログにフォーカスがあるときは何もしない
+  const clipActions = useRef({ mode, copyTargets, copyDevices, removeDevices, pasteClipboardText, notify });
+  clipActions.current = { mode, copyTargets, copyDevices, removeDevices, pasteClipboardText, notify };
+  useEffect(() => {
+    const blocked = () => {
+      if (document.querySelector('.modal-backdrop, .quick-add')) return true;
+      const a = document.activeElement as HTMLElement | null;
+      return !!a && (!!a.closest('input, textarea, select, .cm-editor, .connect-picker, .context-menu') || a.isContentEditable);
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      const h = clipActions.current;
+      if (h.mode !== 'diagram' || blocked() || !e.clipboardData) return;
+      // 画面の文字を選んでいるときは、ふつうの文字のコピーにする
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString().trim()) return;
+      const ids = h.copyTargets();
+      if (!ids.length) return;
+      const { text, fragment } = h.copyDevices(ids);
+      e.clipboardData.setData('text/plain', text);
+      e.preventDefault();
+      if (e.type === 'cut') {
+        h.removeDevices(ids, fragment);
+        h.notify(`機器 ${ids.length} 台を切り取りました（Ctrl+V で貼り付け）`);
+      } else h.notify(`機器 ${ids.length} 台をコピーしました（配線言語の文字として、ほかのタブやメモ帳・AI にも貼り付けられます）`);
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      const h = clipActions.current;
+      if (h.mode !== 'diagram' || blocked() || !e.clipboardData) return;
+      e.preventDefault();
+      h.pasteClipboardText(e.clipboardData.getData('text/plain'));
+    };
+    document.addEventListener('copy', onCopy);
+    document.addEventListener('cut', onCopy);
+    document.addEventListener('paste', onPaste);
+    return () => {
+      document.removeEventListener('copy', onCopy);
+      document.removeEventListener('cut', onCopy);
+      document.removeEventListener('paste', onPaste);
+    };
+  }, []);
 
   // --- 配線 ---
   const terminalOf = useCallback(
@@ -777,6 +1003,7 @@ function Editor() {
         from,
         suggestions: suggestConnections(diagram, from, getDeviceDefinition),
         mates,
+        findable: !conn,
       });
     },
     [terminalOf, screenToFlowPosition, diagram],
@@ -822,8 +1049,12 @@ function Editor() {
   );
 
   // --- 編集 ---
-  const selectedNode = nodes.find((n) => n.selected);
-  const selectedEdge = selectedNode ? undefined : edges.find((e) => e.selected);
+  // 電線を 2 本以上選んでいて、機器を選んでいない（または範囲選択で機器も 2 台以上選んだ）ときは、電線をまとめて編集する
+  const selectedNodes = nodes.filter((n) => n.selected);
+  const selectedEdges = edges.filter((e) => e.selected);
+  const multiWire = selectedEdges.length > 1 && selectedNodes.length !== 1;
+  const selectedNode = multiWire ? undefined : selectedNodes[0];
+  const selectedEdge = selectedNode ? undefined : selectedEdges[0];
 
   const renameDevice = useCallback(
     (oldId: string, newId: string): string | null => {
@@ -948,6 +1179,73 @@ function Editor() {
     [edges, nodes, setNodes, setEdges, showSheet],
   );
 
+  /** 電線をまとめて変える（種類を変えて、その種類にない太さの電線は中ほどの太さにする） */
+  const changeWires = useCallback(
+    (ids: string[], patch: Partial<WireEdgeData>) => {
+      const set = new Set(ids);
+      const type = patch.wireType ? WIRE_TYPES.find((t) => t.id === patch.wireType) : undefined;
+      setEdges((es) =>
+        es.map((e) => {
+          if (!set.has(e.id) || !e.data) return e;
+          const data = { ...e.data, ...patch };
+          if (type && patch.sizeSq === undefined && !type.sizes.includes(data.sizeSq)) data.sizeSq = type.sizes[Math.floor(type.sizes.length / 2)];
+          return { ...e, data };
+        }),
+      );
+    },
+    [setEdges],
+  );
+
+  // --- 線番を自動で付ける ---
+  const autoNumber = useCallback(() => {
+    const r = numberWires(diagram, getDeviceDefinition);
+    if (r.diagram !== diagram) applyDiagram(r.diagram, `線番を付けました: 新しく ${r.assigned} 本、同じ線から写した ${r.propagated} 本`);
+    else notify(r.conflicts.length ? `付ける線番はありませんでした（同じ線に違う線番が ${r.conflicts.length} 組あります）` : '付ける線番はありませんでした');
+    setNumberConflicts(r.conflicts.length ? r.conflicts : null);
+  }, [diagram, applyDiagram, notify]);
+
+  // --- 図面の中を探す ---
+  const openFind = useCallback(() => {
+    setMenu(null);
+    setQuickAdd(null);
+    const r = canvasRef.current?.getBoundingClientRect();
+    setFind({ x: r ? Math.max(8, r.left + r.width / 2 - 180) : 200, y: (r?.top ?? 100) + 12 });
+  }, []);
+  const closeFind = useCallback(() => setFind(null), []);
+  const pickFind = useCallback(
+    (h: FindHit) => {
+      setFind(null);
+      if (h.kind === 'device') focusDevice(h.id);
+      else selectWire(h.id);
+    },
+    [focusDevice, selectWire],
+  );
+
+  // --- 電線を引いた先に機器を置いてつなぐ ---
+  /** クイック追加で置いた機器（id）と、引いてきた端子（from）。機器が図面に入ったらつなぐ */
+  const pendingConnect = useRef<{ from: TerminalRef; id: string } | null>(null);
+  useEffect(() => {
+    const p = pendingConnect.current;
+    if (!p || !diagram.devices.some((x) => x.id === p.id)) return;
+    pendingConnect.current = null;
+    // まとめてつなぐの提案に、引いてきた端子を含む組があればその 1 本を引く。なければ 2 台でまとめてつなぐのダイアログを開く
+    const plan = proposeConnections(diagram, p.from.device, p.id, getDeviceDefinition);
+    const same = (r: TerminalRef) => r.device === p.from.device && r.terminal === p.from.terminal;
+    const hit = plan.proposals.find((q) => same(q.from) || same(q.to));
+    if (!hit) {
+      notify(`${p.from.device}.${p.from.terminal} につなぐ端子を決められませんでした。つなぐ組を選んでください`);
+      setBulk({ a: p.from.device, b: p.id });
+      return;
+    }
+    const other = same(hit.from) ? hit.to : hit.from;
+    const label = (r: TerminalRef) => {
+      const d = diagram.devices.find((x) => x.id === r.device);
+      const t = d ? resolvedOf(d.id, d.type)?.terminal(r.terminal) : undefined;
+      return t?.label && t.label !== r.terminal ? `${r.device}.${r.terminal}（${t.label}）` : `${r.device}.${r.terminal}`;
+    };
+    applyDiagram(applyProposals(diagram, [hit], wireDefaults), `${label(p.from)} を ${label(other)} につなぎました`);
+  }, [diagram, applyDiagram, notify, wireDefaults, resolvedOf]);
+
   // 展開図へ切り替えたら、まとめてつなぐのクリック待ちをやめる
   useEffect(() => {
     if (mode === 'schematic') setBulkFrom(null);
@@ -976,6 +1274,8 @@ function Editor() {
       // 2 台を選んでいれば、その 2 台をまとめてつなぐ
       const picked = nodes.filter((n) => n.selected && !getDeviceDefinition(n.data.deviceType)?.netLabel).map((n) => n.id);
       const selectedPair = picked.length === 2 ? picked : undefined;
+      // 複製・コピーの対象: 選んでいる機器を右クリックしたら選んでいる機器すべて、ほかはその機器だけ
+      const targets = node.selected ? nodes.filter((n) => n.selected && n.data.sheet === node.data.sheet).map((n) => n.id) : [node.id];
       const items: MenuItem[] = [
         ...(plcDevices.has(node.id) ? [{ label: 'PLC エディタ（ユニット構成）…', onClick: () => openPlc(node.id, 'rack') }] : []),
         ...(ioDevices.has(node.id) ? [{ label: 'I/O 割付・接続を編集…', onClick: () => openPlc(node.id, 'io') }] : []),
@@ -1013,6 +1313,8 @@ function Editor() {
           : selectedPair && selectedPair.includes(node.id)
             ? [{ label: '選んだ 2 台をまとめてつなぐ…', separator: true, onClick: () => setBulk({ a: selectedPair[0], b: selectedPair[1] }) }]
             : [{ label: 'ほかの機器とまとめてつなぐ…', separator: true, hint: '相手をクリック', onClick: () => setBulkFrom(node.id) }]),
+        { label: '複製', hint: 'Ctrl+D', separator: true, onClick: () => duplicateDevices(targets) },
+        { label: 'コピー', hint: 'Ctrl+C', onClick: () => copyFromMenu(targets) },
         {
           label: node.data.mount ? '別のシートへ移動（親と一緒に）' : '別のシートへ移動',
           children: [
@@ -1024,7 +1326,7 @@ function Editor() {
       ];
       setMenu({ x: e.clientX, y: e.clientY, items });
     },
-    [sheets, linkPeers, ioDevices, plcDevices, valveDevices, openPlc, focusDevice, moveDevicesToSheet, moveToNewSheet, deleteElements, diagram, applyDiagram, nodes, toggleLinkOrientation],
+    [sheets, linkPeers, ioDevices, plcDevices, valveDevices, openPlc, focusDevice, moveDevicesToSheet, moveToNewSheet, deleteElements, diagram, applyDiagram, nodes, toggleLinkOrientation, duplicateDevices, copyFromMenu],
   );
 
   const onEdgeContextMenu = useCallback(
@@ -1061,13 +1363,14 @@ function Editor() {
         y: e.clientY,
         items: [
           { label: 'ここに機器を置く…', hint: '/', onClick: () => openQuickAdd(e.clientX, e.clientY) },
+          { label: '貼り付け', hint: 'Ctrl+V', onClick: () => pasteFromMenu({ x: e.clientX, y: e.clientY }) },
           { label: 'ここにリンクを置く', separator: true, onClick: () => addDevice(LINK_TYPE, at) },
           { label: 'ここにネットワークリンク（LAN）を置く', onClick: () => addDevice(NET_LINK_TYPE, at) },
           { label: 'シートを追加', separator: true, onClick: addSheet },
         ],
       });
     },
-    [screenToFlowPosition, addDevice, addSheet, openQuickAdd],
+    [screenToFlowPosition, addDevice, addSheet, openQuickAdd, pasteFromMenu],
   );
 
   // --- ファイル入出力 ---
@@ -1171,7 +1474,9 @@ function Editor() {
   ];
 
   const toolMenuItems = (): MenuItem[] => [
-    { label: '電流の余裕…', hint: '遮断器ごとの電流', onClick: () => setCurrentDialog(true) },
+    { label: '図面の中を探す…', hint: 'Ctrl+F', disabled: mode !== 'diagram', onClick: openFind },
+    { label: '線番を自動で付ける', hint: '同じ線に同じ線番', onClick: autoNumber },
+    { label: '電流の余裕…', hint: '遮断器ごとの電流', separator: true, onClick: () => setCurrentDialog(true) },
     {
       label: '要求 PL（安全機能）',
       hint: settings.requiredPL ? `PL ${settings.requiredPL}` : '指定なし',
@@ -1271,8 +1576,9 @@ function Editor() {
   };
 
   // --- キー操作（入力欄・配線言語のエディタで文字を打っている間は効かせない） ---
-  const keyActions = useRef({ undo, redo, saveFile, chooseFile, openQuickAddHere, setKeyHelp, mode, quickOpen: !!quickAdd });
-  keyActions.current = { undo, redo, saveFile, chooseFile, openQuickAddHere, setKeyHelp, mode, quickOpen: !!quickAdd };
+  const duplicateSelected = () => duplicateDevices(copyTargets());
+  const keyActions = useRef({ undo, redo, saveFile, chooseFile, openQuickAddHere, setKeyHelp, mode, quickOpen: !!quickAdd || !!find, duplicateSelected, openFind });
+  keyActions.current = { undo, redo, saveFile, chooseFile, openQuickAddHere, setKeyHelp, mode, quickOpen: !!quickAdd || !!find, duplicateSelected, openFind };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -1295,6 +1601,14 @@ function Editor() {
         } else if (k === 'o' && !e.shiftKey && !e.altKey) {
           e.preventDefault();
           if (!modalOpen) a.chooseFile();
+        } else if (k === 'd' && !e.shiftKey && !e.altKey && a.mode === 'diagram' && !modalOpen) {
+          // ブラウザのブックマークを止めて、選んだ機器を複製する
+          e.preventDefault();
+          a.duplicateSelected();
+        } else if (k === 'f' && !e.shiftKey && !e.altKey && a.mode === 'diagram' && !modalOpen) {
+          // ブラウザのページ内検索の代わりに、図面の中を探す
+          e.preventDefault();
+          a.openFind();
         }
         return;
       }
@@ -1516,6 +1830,8 @@ function Editor() {
             elevateNodesOnSelect={false}
             connectionLineStyle={{ stroke: '#2563eb', strokeWidth: 2, strokeDasharray: '6 4' }}
             deleteKeyCode={['Delete', 'Backspace']}
+            // Ctrl（Mac は ⌘）か Shift を押しながらクリックで、機器・電線を足して選ぶ（Shift+ドラッグは範囲選択）
+            multiSelectionKeyCode={['Meta', 'Control', 'Shift']}
             snapToGrid
             snapGrid={[10, 10]}
             minZoom={0.2}
@@ -1541,6 +1857,9 @@ function Editor() {
                   <li>
                     左の一覧から<b>ドラッグ</b>（クリックで中央に置く）
                   </li>
+                  <li>
+                    <kbd>Ctrl+V</kbd>: コピーした機器や、配線言語・図面 JSON の文字を貼り付ける
+                  </li>
                 </ul>
                 <div className="empty-guide__actions">
                   <button type="button" className="primary" onClick={openQuickAddHere}>
@@ -1561,6 +1880,43 @@ function Editor() {
             </div>
           )}
           {toast && <div className="toast">{toast}</div>}
+          {numberConflicts && (
+            <div className="number-conflicts" role="region" aria-label="同じ線に違う線番">
+              <div className="number-conflicts__head">
+                <strong>同じ線に違う線番 {numberConflicts.length} 組</strong>
+                <button type="button" className="io-dialog__close" onClick={() => setNumberConflicts(null)} aria-label="閉じる">
+                  ✕
+                </button>
+              </div>
+              <p className="muted small">線番を 1 つにそろえてから、もう一度「線番を自動で付ける」を使うと残りの電線にも写します。</p>
+              <ul>
+                {numberConflicts.map((c, i) => (
+                  <li key={i}>
+                    <button type="button" className="number-conflicts__row" onClick={() => selectWire(c.wires[0])} title="この線の電線を選んで見せる">
+                      同じ線に違う線番:{' '}
+                      {c.numbers.map((no, j) => (
+                        <span key={no}>
+                          {j > 0 && '・'}
+                          <span
+                            className="number-conflicts__no"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const w = c.wires.find((id) => edges.find((x) => x.id === id)?.data?.wireNo?.trim() === no);
+                              if (w) selectWire(w);
+                            }}
+                            title={`線番 ${no} の電線を選ぶ`}
+                          >
+                            {no}
+                          </span>
+                        </span>
+                      ))}
+                      （電線 {c.wires.length} 本）
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {bulkFrom !== null && (
             <div className="toast is-sticky">
               {bulkFrom ? `${bulkFrom} とまとめてつなぐ相手の機器をクリックしてください` : 'まとめてつなぐ 1 台目の機器をクリックしてください'}
@@ -1593,6 +1949,8 @@ function Editor() {
           onPickMate={pickMate}
           onChangeType={(id) => setDevicePicker({ mode: 'replace', deviceId: id })}
           onWireChange={changeWire}
+          selectedEdges={multiWire ? selectedEdges : undefined}
+          onWiresChange={changeWires}
           onDelete={deleteSelected}
         />
         </>
@@ -1706,10 +2064,12 @@ function Editor() {
           last={placeMemory.mem.last}
           recent={placeMemory.mem.recent}
           extras={quickExtras}
+          heading={quickAdd.connectFrom ? `${quickAdd.connectFrom.device}.${quickAdd.connectFrom.terminal} につなぐ機器を置く` : undefined}
           onClose={closeQuickAdd}
           onPlace={(type, at) => {
             setQuickAdd(null);
-            placeType(type, at);
+            const id = placeType(type, at, { avoid: true });
+            if (id && quickAdd.connectFrom) pendingConnect.current = { from: quickAdd.connectFrom, id };
             // 親の機器のエディタから足すほうがよい部品（PLC の増設ユニットなど）は、置いたうえで案内する
             const family = familyOf(type);
             const guide = family && hiddenGuide(family);
@@ -1722,6 +2082,7 @@ function Editor() {
         />
       )}
       {keyHelp && <KeyHelp onClose={() => setKeyHelp(false)} />}
+      {find && mode === 'diagram' && <FindPopup x={find.x} y={find.y} diagram={diagram} sheet={sheet} onPick={pickFind} onClose={closeFind} />}
       {picker && (
         <ConnectPicker
           x={picker.x}
@@ -1729,6 +2090,14 @@ function Editor() {
           from={`${picker.from.device}.${picker.from.terminal}`}
           suggestions={picker.suggestions}
           mates={picker.mates}
+          onFindDevice={
+            picker.findable
+              ? () => {
+                  setPicker(null);
+                  setQuickAdd({ x: picker.x, y: picker.y, at: picker.at, connectFrom: picker.from });
+                }
+              : undefined
+          }
           onClose={() => setPicker(null)}
           onMate={(c) => {
             setPicker(null);
