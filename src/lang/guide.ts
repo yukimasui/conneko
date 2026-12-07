@@ -24,7 +24,7 @@ R1: ELB1.2 -- MC1.1/L1  black 3.5sq KIV
 - \`線番: 端子 -- 端子 属性…\`。端子は \`機器名.端子ID\`。**\`--\` の前後は空白**。電線に向きはない。
 - 属性は順不同: 色（\`black\`・\`赤\`）、太さ（\`3.5sq\`）、電線の種類（\`KIV\`）、端末処理（\`ferrule\`）。書かなければ KIV 2sq 黒。
 - 書ける値: 色 black red blue white gray yellow orange brown green green-yellow など、種類 KIV IV HIV VCT CV など、端末処理 ferrule ring fork bare。全部は \`npm run cnk -- values\`。
-- 線番は省ける。空白を含む線番・端子は \`"…"\` で囲む。
+- 線番は省ける。分岐した電線には同じ線番を書く（\`R1: ELB1.2 -- MC1.L1\` と \`R1: ELB1.2 -- CP1.1\`）。空白を含む線番・端子は \`"…"\` で囲む。
 
 ## 端子の書きやすい書き方
 \`\`\`cnk

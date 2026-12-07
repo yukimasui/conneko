@@ -2692,15 +2692,6 @@ textarea {
   display: flex;
   flex-direction: column;
 }
-.lang__badge {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--warning);
-  border: 1px solid var(--warning);
-  border-radius: 4px;
-  padding: 0 5px;
-  vertical-align: middle;
-}
 .lang p {
   margin: 0 0 8px;
   font-size: 12px;

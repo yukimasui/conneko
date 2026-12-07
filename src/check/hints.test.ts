@@ -67,3 +67,32 @@ R9: PS1.R -- CP1.1
     expect(m?.message).toBe('同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 R・R9 が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください）');
   });
 });
+
+describe('指摘から、次に書くことが分かる', () => {
+  const read = (source: string) => readSource(source, { lookup: getDeviceDefinition, defs: deviceDefinitions });
+
+  it('未接続の端子は、印字と端子 ID が違うとき ID を添える（PLC の電源は + ではなく 24V+ と書く）', () => {
+    const r = read('PLC1 = keyence.kv-8000.cpu\n');
+    const texts = r.issues.filter((i) => i.rule === 'unconnected').map((i) => i.message);
+    expect(texts.some((t) => t.includes('端子 +（24V+） が未接続です'))).toBe(true);
+  });
+
+  it('印字の −・+ は、半角の - + で書ける', () => {
+    const r = read('PSU1 = generic.psu.dc24v\nPLC1 = keyence.kv-8000.cpu\nPSU1.+V1 -- PLC1.+\nPSU1.-V1 -- PLC1.-\n');
+    expect(r.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(r.diagram.wires.map((w) => w.to.terminal)).toEqual(['24V+', '24V-']);
+  });
+
+  it('電線が細いときは、必要な太さを言う', () => {
+    const r = read(`PS1 = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20)
+CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=5)
+[R, S, T]: PS1.[R, S, T] -- ELB1.[1, 3, 5]  3.5sq
+ELB1.2 -- CP1.1  1.25sq
+ELB1.4 -- CP1.3  1.25sq
+`);
+    const thin = r.issues.filter((i) => i.rule === 'wire-too-thin');
+    expect(thin).toHaveLength(2);
+    expect(thin[0].message).toContain('20A には 3.5sq 以上の電線にするか、保護機器の定格を下げてください');
+  });
+});

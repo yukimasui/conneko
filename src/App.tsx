@@ -1547,7 +1547,8 @@ function Editor() {
 
   /**
    * 「開く」（ファイル選択・ドラッグ＆ドロップ）: 図面 JSON・配線言語を読む。
-   * 指摘が 1 件もなければそのまま読み込み、エラー・警告があれば読み込みの窓で見せる
+   * 読めたファイルはそのまま読み込む（配線チェックの指摘は、読み込んだあと「配線チェック」に出るので、件数だけ知らせる）。
+   * 構文・名前の誤りや、読み飛ばした所があるときだけ、読み込みの窓で見せる
    */
   const openFile = async (file: File) => {
     let text: string;
@@ -1563,7 +1564,7 @@ function Editor() {
     } catch {
       r = null;
     }
-    if (r?.ok && !r.diagnostics.some((d) => d.severity !== 'info')) {
+    if (r?.ok && r.diagram.devices.length > 0 && !r.diagnostics.some((d) => d.phase === 'compile' && d.severity !== 'info')) {
       replaceWith(r, 'file', file.name);
       return;
     }
@@ -1576,7 +1577,10 @@ function Editor() {
     // 図面 JSON のファイルは保存済みとみなす（配線言語は配置を含まないので、保存していない変更として扱う）
     if (origin === 'file' && r.format === 'json') markLoaded();
     const what = r.format === 'cnk' ? '配線言語' : '図面 JSON';
-    notify(fileName ? `${fileName} を読み込みました（${what}）` : `${what}を読み込みました（Ctrl+Z で元に戻せます）`);
+    // 配線チェックの指摘（エラー・警告）は、右の「配線チェック」に出る。ファイルを開いたときは件数だけ添える
+    const found = r.issues.filter((i) => i.severity !== 'info').length;
+    const note = found ? `。配線チェックの指摘 ${found} 件` : '';
+    notify(fileName ? `${fileName} を読み込みました（${what}${note}）` : `${what}を読み込みました（Ctrl+Z で元に戻せます）`);
   };
 
   /** 読み込みの窓の「いまの図面に追加する」: 断片として空いている場所に入れる。読めなければ窓に出す文を返す */

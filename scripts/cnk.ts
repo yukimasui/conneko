@@ -69,7 +69,7 @@ const USAGE = `使い方: npm run cnk -- <コマンド> …
   check <ファイル|->          構文・名前・配線を検査して指摘を出す（--strict で警告も失敗扱い）
   build <入力|-> [出力.json]  図面 JSON に書き出す（入力の次が出力。例: build in.cnk out.json）
   print <図面.json|->         図面 JSON を配線言語にする（--positions で位置も）
-  devices [検索語 …] [--all]  機器種別を探す（型式・種別に完全一致するものを先頭に）
+  devices [検索語 …] [--all]  機器種別を探す（1 語ずつ探すのが確実。複数の語は「すべてに合う」で絞り込む）
   terminals <機器種別> [名前=値 …]  端子・ピン・パラメータを見る
   values                      電線の色・太さ・種類、端末処理など、書ける値の一覧
   guide                       配線言語の書き方ガイド（最初に読む）
@@ -77,7 +77,7 @@ const USAGE = `使い方: npm run cnk -- <コマンド> …
   prompt <ファイル> [--json] [--catalog] [--task "依頼文"]  生成AIに貼るプロンプト
   io <ファイル> [--all]       PLC の入出力の表
   nets <ファイル> [機器名.端子] [--through] [--pins]  同じ電位でつながる端子のまとまり
-  templates / template <id>   回路テンプレートの一覧 / ソース
+  templates / template <id>   回路テンプレート（よくある回路の見本）の一覧 / ソース。書き方の手本になる
 ファイル名の代わりに - と書くと標準入力から読む（check・build・print）。詳しくは scripts/cnk.ts の先頭と docs/wiring-language.md`;
 
 function usage(): never {
@@ -386,7 +386,7 @@ const commands: Record<string, () => void> = {
   guide: () => {
     process.stdout.write(LANGUAGE_GUIDE);
     // ガイドの末尾に、コマンドの案内を足す（プロンプトに入れるガイド本体には含めない）
-    console.log("\n---\n（コマンド: 配線の決まり（電気的な約束事）は `npm run cnk -- rules`、書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`）");
+    console.log("\n---\n（コマンド: 配線の決まり（電気的な約束事）は `npm run cnk -- rules`、書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`）");
   },
   /** 配線の決まり（生成AI に渡す文面と同じもの） */
   rules: () => {

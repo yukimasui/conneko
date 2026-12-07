@@ -11,7 +11,7 @@
  * - 信号の種類の相性（signals.ts）と、安全回路のルール（safety.ts）も確認する。
  */
 import { checkPneumatic } from './pneumatic';
-import { allowableCurrent, CIRCUIT_COLOR_RULES, getWireColor, type CircuitKind } from '../data/wires';
+import { allowableCurrent, CIRCUIT_COLOR_RULES, getWireColor, minSizeFor, type CircuitKind } from '../data/wires';
 import type { Diagram } from '../model/diagram';
 import { fedUnitLoad } from '../model/bus';
 import { hasEstimates } from '../devices/estimates';
@@ -193,7 +193,7 @@ function checkUnconnected(m: Model, push: Push) {
     if (t.role === 'ground') {
       push({ severity: 'warning', rule: 'ground-missing', message: `${device.id}: 接地端子 ${t.id} が接地されていません`, devices: [device.id], wires: [], key: `unconnected:${k}` });
     } else {
-      push({ severity: 'warning', rule: 'unconnected', message: `${device.id}: 端子 ${t.label ?? t.id} が未接続です`, devices: [device.id], wires: [], key: `unconnected:${k}` });
+      push({ severity: 'warning', rule: 'unconnected', message: `${device.id}: 端子 ${shownName(t)} が未接続です`, devices: [device.id], wires: [], key: `unconnected:${k}` });
     }
   }
 }
@@ -307,6 +307,14 @@ function checkDistinctGroups(m: Model, push: Push) {
   }
 }
 
+/** 指摘に出す端子の名前: 印字。印字と端子 ID が違うときは、配線言語で書くときの端子 ID を添える（「+（24V+）」） */
+const shownName = (t: { id: string; label?: string }): string => {
+  if (!t.label || t.label === t.id) return t.id;
+  // 印字の −・＋ は、端子 ID の - + と同じものとして扱う（「−（-）」とは書かない）
+  const plain = (x: string) => x.replace(/[−－]/g, '-').replace(/＋/g, '+');
+  return plain(t.label.split(/[\s(（]/)[0]) === plain(t.id) ? t.label : `${t.label}（${t.id}）`;
+};
+
 /** 電線の許容電流 */
 function checkWireCurrents(m: Model, push: Push, protection: Map<string, number>) {
   for (const w of m.wires) {
@@ -322,7 +330,8 @@ function checkWireCurrents(m: Model, push: Push, protection: Map<string, number>
     if (allowable === undefined) {
       push({ severity: 'info', rule: 'wire-unknown', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流データがないため太さを確認できません`, devices: [], wires: [w.id], key: `wire-unknown:${w.id}` });
     } else if (allowable < prot) {
-      push({ severity: 'warning', rule: 'wire-too-thin', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流 ${allowable}A が保護電流 ${prot}A を下回っています（太い電線にするか、保護機器の定格を下げてください）`, devices: [], wires: [w.id], key: `wire-too-thin:${w.id}` });
+      const need = minSizeFor(w.wireType, prot);
+      push({ severity: 'warning', rule: 'wire-too-thin', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流 ${allowable}A が保護電流 ${prot}A を下回っています（${need ? `${prot}A には ${need}sq 以上の電線にするか` : '太い電線にするか'}、保護機器の定格を下げてください）`, devices: [], wires: [w.id], key: `wire-too-thin:${w.id}` });
     }
   }
 }

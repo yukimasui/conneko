@@ -131,11 +131,11 @@ export function LangDialog({ diagram, onApply, onClose }: Props) {
         onKeyDown={(e) => {
           // Ctrl+Z / Ctrl+Y は、ダイアログのボタンにフォーカスがあっても裏の図面の取り消しにしない（エディタの中ではエディタの取り消し）
           if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key)) e.stopPropagation();
+          // Esc で閉じる（入力候補が出ているときは、エディタが先に候補を閉じて preventDefault する）
+          if (e.key === 'Escape' && !e.defaultPrevented) close();
         }}
       >
-        <h2>
-          配線言語 <span className="lang__badge">試験的</span>
-        </h2>
+        <h2>配線言語</h2>
         <p className="muted">
           いまの図面を、機器と電線を文字で書いた形にしたものです。書き換えるとその場でコンパイルし、誤りを行番号つきで示します。
           機器の位置などの配置は書きません（「図面に反映」で、同じ名前の機器・同じ端子の電線の配置を引き継ぎます）。

@@ -278,7 +278,9 @@ interface Candidate {
 
 /** 1・3 の手順（表示名・表示名の先頭の語）で当たる端子とピン */
 function byLabel(r: ResolvedDevice, device: string, name: string): { terminals: Candidate[]; pins: Candidate[] } {
-  const hit = (label: string | undefined) => !!label && (label === name || firstWord(label) === name);
+  // 印字の −・＋（全角や数学記号）は、半角の - + でも書ける（PLC1.- は印字「−」の端子）
+  const plain = (x: string) => x.replace(/[−－]/g, '-').replace(/＋/g, '+');
+  const hit = (label: string | undefined) => !!label && (plain(label) === plain(name) || plain(firstWord(label)) === plain(name));
   return {
     terminals: r.terminals.filter((t) => hit(t.label)).map((t) => ({ device, terminal: t.id, label: t.label, pin: false })),
     pins: r.pins.filter((p) => hit(p.label)).map((p) => ({ device, terminal: p.id, label: p.label, pin: true })),
