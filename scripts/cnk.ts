@@ -30,7 +30,7 @@ import { buildFamilies } from '../src/devices/familyRules';
 import { resolveDevice } from '../src/devices/resolve';
 import type { DeviceDefinition, ParamValues } from '../src/devices/types';
 import { CATEGORY_NAMES, score, searchEntries, type Entry } from '../src/editor/paletteSearch';
-import { buildPrompt } from '../src/io/prompt';
+import { buildPrompt, WIRING_RULES } from '../src/io/prompt';
 import { readSource, type SourceFormat, type SourceResult } from '../src/io/source';
 import { checkNote, formatDiagnostic, summarize } from '../src/lang/check';
 import { LANGUAGE_GUIDE } from '../src/lang/guide';
@@ -72,7 +72,8 @@ const USAGE = `使い方: npm run cnk -- <コマンド> …
   devices [検索語 …] [--all]  機器種別を探す（型式・種別に完全一致するものを先頭に）
   terminals <機器種別> [名前=値 …]  端子・ピン・パラメータを見る
   values                      電線の色・太さ・種類、端末処理など、書ける値の一覧
-  guide                       配線言語の書き方ガイド
+  guide                       配線言語の書き方ガイド（最初に読む）
+  rules                       配線の決まり（保護・接地・線番・インタロック・PLC のコモンなど、電気的な約束事）
   prompt <ファイル> [--json] [--catalog] [--task "依頼文"]  生成AIに貼るプロンプト
   io <ファイル> [--all]       PLC の入出力の表
   nets <ファイル> [機器名.端子] [--through] [--pins]  同じ電位でつながる端子のまとまり
@@ -278,6 +279,20 @@ const commands: Record<string, () => void> = {
       .map((e, i) => ({ e, i, exact: Math.max(...e.family.members.map(exactOf)) }))
       .sort((a, b) => b.exact - a.exact || a.i - b.i)
       .map((x) => x.e);
+    // 「接地」で探す人は、接地用の機器を探している。機器ではなく電線でつなぐことを、結果の有無にかかわらず伝える
+    const groundHint = () => {
+      if (words.some((w) => /接地|アース|^pe$|ground|earth/.test(w))) console.log('  接地は、電源（受電）の PE 端子へ電線でつなぎます（例: PS1.PE -- M1.E  green 2sq）。接地用の機器を置かなくても書けます。接地線が多いときは、接地の端子台（phoenix.pt-2.5-pe）で中継します。');
+    };
+    if (!results.length) {
+      // 語は「すべてに合う」で絞り込む。合うものがなければ、1 語ずつの結果を出して手がかりにする
+      console.log(words.length > 1 ? `「${rest.join(' ')}」のすべてに合う機器はありません（複数の語は絞り込みです）。1 語ずつ探すと:` : `「${rest[0]}」に合う機器はありません。別の呼び名・型式で試すか、語なしの \`devices\` で全機種を出せます。`);
+      for (const w of words.length > 1 ? words : []) {
+        const found = searchEntries(entries, [w]).slice(0, 3);
+        console.log(`  ${w}: ${found.length ? found.map((e) => `${e.family.name}（${e.def.type}）`).join('、') : 'なし'}`);
+      }
+      groundHint();
+      return;
+    }
     const shown = all ? results : results.slice(0, MAX_FAMILIES);
     const paramsText = (d: DeviceDefinition) => {
       const ps = (d.params ?? []).map((p) => `${p.key}=${p.default}`);
@@ -296,6 +311,7 @@ const commands: Record<string, () => void> = {
       if (hits.length > list.length) console.log(`  … ほか ${hits.length - list.length} 機種（--all で全部。型式を語に足すと絞れます）`);
     }
     console.log(`${results.length} 種類${results.length > shown.length ? `（上位 ${shown.length} 種類を表示。--all で全部）` : ''}`);
+    groundHint();
   },
   /** 機器の端子・ピン・パラメータを見る */
   terminals: () => {
@@ -320,6 +336,17 @@ const commands: Record<string, () => void> = {
     for (const t of r.terminals) {
       const spec = t.supply ? `電源出力 ${t.supply.system}` : t.connector ? `コネクタ ${t.connector.kind}（${t.connector.pins} ピン）` : t.air ? `エア ${t.air.kind}` : t.signal ? `信号 ${t.signal.dir} ${t.signal.kind}` : '';
       console.log(`  ${t.id.padEnd(12)} ${t.role.padEnd(9)} ${[t.label && t.label !== t.id ? t.label : '', t.note ?? '', spec].filter(Boolean).join(' / ')}`);
+    }
+    // 接点: どの端子の間が、何で開閉するか（補助接点とサーマルの接点を取り違えないように）
+    const contacts = r.links.filter((l) => (l.switch === 'NO' || l.switch === 'NC') && !l.from.includes('#') && !l.to.includes('#'));
+    if (contacts.length) {
+      const loads = typeof def.internalLoads === 'function' ? def.internalLoads(r.params) : (def.internalLoads ?? []);
+      console.log('  接点（端子の間が開閉する）:');
+      for (const l of contacts.slice(0, 40)) {
+        const by = l.actor ? `${loads.find((x) => x.id === l.actor)?.label ?? l.actor}で動く（この機器のコイルでは動かない）` : l.safetyContact ? '機器の外のもので開く' : l.positions ? `位置 ${l.positions.join('・')} で閉じる` : '';
+        console.log(`    ${`${l.from} – ${l.to}`.padEnd(14)} ${l.switch === 'NO' ? 'a 接点（動作で閉じる）' : 'b 接点（動作で開く）'}${by ? `  ${by}` : ''}`);
+      }
+      if (contacts.length > 40) console.log(`    … ほか ${contacts.length - 40} 組`);
     }
     // コネクタのピンとネジ端子が常時導通している機器（MIL 変換端子台など）は、ピン ↔ ネジ端子の対応を出す
     const pinIds = new Set(r.pins.map((p) => p.id));
@@ -359,7 +386,11 @@ const commands: Record<string, () => void> = {
   guide: () => {
     process.stdout.write(LANGUAGE_GUIDE);
     // ガイドの末尾に、コマンドの案内を足す（プロンプトに入れるガイド本体には含めない）
-    console.log("\n---\n（コマンド: 書ける値の一覧は `npm run cnk -- values`、機器の端子は `terminals <種別>`、機器探しは `devices <語>`）");
+    console.log("\n---\n（コマンド: 配線の決まり（電気的な約束事）は `npm run cnk -- rules`、書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`）");
+  },
+  /** 配線の決まり（生成AI に渡す文面と同じもの） */
+  rules: () => {
+    process.stdout.write(WIRING_RULES);
   },
   /** 生成AIに貼るプロンプト */
   prompt: () => {

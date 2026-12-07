@@ -155,9 +155,11 @@ function terminalLines(terminals: TerminalDef[], r: ReturnType<typeof resolveDev
   return [...groups].map(([rest, ids]) => `    - ${[joinIds(ids), rest].filter(Boolean).join(' / ')}`);
 }
 
-function linkText(l: InternalLink): string {
+function linkText(l: InternalLink, actorLabel?: (id: string) => string): string {
   const arrow = l.directed || l.switch === 'output' ? '→' : '↔';
-  const tags = [l.switch && SWITCH_TEXT[l.switch], l.directOpening && '直接開路', l.safetyContact && '機器の外で開く安全接点', l.linked === 'mirror' && 'ミラー接点', l.linked === 'force-guided' && '強制ガイド'].filter(Boolean);
+  // 機器のコイルではなく、中の別の負荷（サーマルリレーなど）で動く接点は、何で動くかを書く
+  const actor = l.actor && actorLabel ? `${actorLabel(l.actor)}で動く` : '';
+  const tags = [l.switch && SWITCH_TEXT[l.switch], actor, l.directOpening && '直接開路', l.safetyContact && '機器の外で開く安全接点', l.linked === 'mirror' && 'ミラー接点', l.linked === 'force-guided' && '強制ガイド'].filter(Boolean);
   return `${l.from}${arrow}${l.to}${tags.length ? `(${tags.join('・')})` : ''}`;
 }
 
@@ -251,7 +253,8 @@ function deviceSection(ids: string[], d: DiagramDevice, def: DeviceDefinition, p
   // 配線言語では、コネクタのピンどうしの導通（コネクタ内のコモンなど）は書かない
   const links = r.links.filter((l) => !isPinToScrew(l) && l.switch !== 'output' && !(cnk && (l.from.includes('#') || l.to.includes('#'))));
   if (links.length) {
-    const shown = links.slice(0, 24).map(linkText);
+    const loads = typeof def.internalLoads === 'function' ? def.internalLoads(r.params) : (def.internalLoads ?? []);
+    const shown = links.slice(0, 24).map((l) => linkText(l, (id) => loads.find((x) => x.id === id)?.label ?? id));
     lines.push(`  内部の導通: ${shown.join(', ')}${links.length > shown.length ? ` ほか ${links.length - shown.length} 件` : ''}`);
   }
   for (const c of r.commonLimits) {
@@ -338,8 +341,8 @@ const ALLOWABLE_TEXT = [0.5, 0.75, 1.25, 2, 3.5, 5.5, 8, 14]
   .map(([sq, a]) => `${sq}sq ${a}A`)
   .join('、');
 
-/** 配線言語で意味のある、電気的な配線の決まり */
-const CNK_RULES = `# 配線の決まり
+/** 配線言語で意味のある、電気的な配線の決まり（生成AI に渡す文面と、コマンド `cnk rules` で同じものを出す） */
+export const WIRING_RULES = `# 配線の決まり
 - 電源出力から保護機器（ブレーカー・サーキットプロテクタ）を通して負荷へ給電する。
 - 三相の負荷には R/S/T の 3 相を、それぞれ別の端子に接続する。直流は +/- の極性に注意する。
 - 接地端子は電源の PE へ接続する。
@@ -387,7 +390,7 @@ ${options.catalog ? '- 機器が足りなければ、「よく使う機器種別
 
 ${LANGUAGE_GUIDE.trimEnd()}
 
-${CNK_RULES}
+${WIRING_RULES}
 # 機器と端子
 端子 ID は下の一覧のものだけを使う（印字の一部でも書ける）。
 ${devicesText(diagram, options, true, source)}
