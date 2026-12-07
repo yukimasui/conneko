@@ -9,12 +9,13 @@
  */
 import type { CheckIssue } from '../check/checkDiagram';
 import { TUBE_COLORS, TUBE_ODS, TUBE_TYPES } from '../data/tubes';
-import { CIRCUIT_COLOR_RULES, WIRE_COLORS, WIRE_TYPES } from '../data/wires';
+import { allowableCurrent, CIRCUIT_COLOR_RULES, WIRE_COLORS, WIRE_TYPES } from '../data/wires';
 import { buildFamilies } from '../devices/familyRules';
 import { functionsOf, ioName, resolveDevice, type ResolvedAccept, type ResolvedAirPort } from '../devices/resolve';
 import { deviceModel, paramsWithDefaults, resolveNum, type AirPortKind, type DeviceDefinition, type InternalLink, type ParamValues, type PinDef, type TerminalDef } from '../devices/types';
 import { checkSource } from '../lang/check';
 import { LANGUAGE_GUIDE } from '../lang/guide';
+import { firstWord } from '../lang/names';
 import { printDiagram } from '../lang/print';
 import { computeBus, effectiveParams } from '../model/bus';
 import { sheetOf, sheetsOf, toDiagramFile, type Diagram, type DiagramDevice } from '../model/diagram';
@@ -200,6 +201,19 @@ function deviceSection(ids: string[], d: DiagramDevice, def: DeviceDefinition, p
     const text = [head('in', Number(r.params.ioIn ?? 0), io.inputs), head('out', Number(r.params.ioOut ?? 0), io.outputs), reserve].filter(Boolean).join('、');
     lines.push(cnk ? `  入出力番号（${ids[0]}.${ioName(io.format, io.inputs ? 'in' : 'out', Number(io.inputs ? r.params.ioIn ?? 0 : r.params.ioOut ?? 0))} のように書く。電線は、ケーブルでつないだ変換端子台の端子につながる）: ${text}` : `  入出力番号: ${text}`);
   }
+  if (cnk) {
+    // 入出力点のほかに電線をつなぐピン（コモン・電源）。配線言語では名前（COM0 など）で書く
+    const commons = r.pins.filter((p) => p.id.includes('#') && (p.role === 'input' || p.role === 'supply') && p.label);
+    if (commons.length) {
+      const text = commons.map((p) => {
+        const label = p.label!.replace(/\s*[(（]No\.\d+[)）]/, '');
+        const name = firstWord(label);
+        const rest = label.slice(name.length).trim().replace(/^[(（]|[)）]$/g, '');
+        return rest ? `${name}（${rest}）` : name;
+      });
+      lines.push(`  コモン・電源（${ids[0]}.${firstWord(commons[0].label!)} のように名前で書く。入出力番号と同じく、変換端子台の端子につながる）: ${[...new Set(text)].join('、')}`);
+    }
+  }
   lines.push('  端子:');
   lines.push(...terminalLines(r.terminals, r, cnk));
   if (r.airLinks.length) {
@@ -233,7 +247,7 @@ function deviceSection(ids: string[], d: DiagramDevice, def: DeviceDefinition, p
   for (const l of r.links) if (l.switch === 'output') outputs.set(l.to, [...(outputs.get(l.to) ?? []), l.from]);
   // 配線言語では、出力はピンの ID ではなく入出力番号で書く
   const pinName = (id: string) => (cnk ? (r.pin(id)?.label ?? id).split(/[\s(（]/)[0] || id : id);
-  for (const [com, points] of outputs) lines.push(`  出力（ON で ${com} と導通）: ${points.map(pinName).join(', ')}`);
+  for (const [com, points] of outputs) lines.push(`  出力（ON で ${pinName(com)} と導通）: ${points.map(pinName).join(', ')}`);
   // 配線言語では、コネクタのピンどうしの導通（コネクタ内のコモンなど）は書かない
   const links = r.links.filter((l) => !isPinToScrew(l) && l.switch !== 'output' && !(cnk && (l.from.includes('#') || l.to.includes('#'))));
   if (links.length) {
@@ -317,14 +331,24 @@ const WIRE_TYPES_TEXT = WIRE_TYPES.map((t) => `${t.id}(${t.sizes.join('/')}sq)`)
 const COLOR_RULES_TEXT = CIRCUIT_COLOR_RULES.map((r) => `${r.name}=${r.colors.join('/')}`).join(', ');
 const TUBE_TEXT = `チューブ種類ID: ${TUBE_TYPES.map((t) => `${t.id}(${t.name}、最高 ${t.maxPressure}MPa)`).join(', ')}、外径: ${TUBE_ODS.join('/')}mm、チューブ色ID: ${TUBE_COLORS.map((c) => `${c.id}(${c.name})`).join(', ')}`;
 
+/** 盤内配線でよく使う太さの許容電流（電線の太さを選ぶ目安） */
+const ALLOWABLE_TEXT = [0.5, 0.75, 1.25, 2, 3.5, 5.5, 8, 14]
+  .map((sq) => [sq, allowableCurrent('KIV', sq)] as const)
+  .filter(([, a]) => a !== undefined)
+  .map(([sq, a]) => `${sq}sq ${a}A`)
+  .join('、');
+
 /** 配線言語で意味のある、電気的な配線の決まり */
 const CNK_RULES = `# 配線の決まり
 - 電源出力から保護機器（ブレーカー・サーキットプロテクタ）を通して負荷へ給電する。
 - 三相の負荷には R/S/T の 3 相を、それぞれ別の端子に接続する。直流は +/- の極性に注意する。
 - 接地端子は電源の PE へ接続する。
-- 電線の太さは、上流の保護機器の定格電流以上の許容電流をもつものを選ぶ。
+- 電線の太さは、上流の保護機器の定格電流以上の許容電流をもつものを選ぶ。許容電流の目安（KIV）: ${ALLOWABLE_TEXT}
+- 分岐は機器の端子から取る（1 つの端子に電線 2 本まで）。制御回路の電源は、主幹の遮断器の二次側（負荷側）の端子から、サーキットプロテクタを通して取る。
+- 線番は、導通している範囲（端子を共有してつながった電線）で 1 つ。分岐した先の電線にも同じ線番を書く。接点・コイル・保護機器を通るたびに線番を変える。
 - PLC の入出力の電線は、線番を入出力番号（例: R000）にする。\`comment\` に用途を書く。
-- PLC の DC 入力は、コモンを +24V にした場合（プラスコモン）は NPN 出力のセンサーを、0V にした場合（マイナスコモン）は PNP 出力のセンサーをつなぐ。出力は「出力ON で導通」と書かれた経路で出力点とコモンがつながる。
+- PLC の DC 入力は、コモンを +24V にした場合（プラスコモン）は NPN 出力のセンサーを、0V にした場合（マイナスコモン）は PNP 出力のセンサーをつなぐ。
+- PLC の出力は「出力（ON で COM0 と導通）」と書かれたコモンとつながる。コモンにも電線をつなぐ（NPN/シンク出力は 0V へ、PNP/ソース出力は +24V へ）。負荷の反対側は、その逆の極へつなぐ。
 - 安全回路: 2 チャンネルの安全入力は両方のチャンネルを、それぞれのテスト出力から非常停止などの b 接点を通して戻す（1 つの接点を 2 チャンネルで共用しない）。安全出力で接触器を駆動したら、接触器のミラー接点（b 接点）を EDM に直列に戻す。OSSD どうしをつながない。
 - コネクタ（MIL40・RJ45 など）どうしは、同じ種類（または変換ケーブルでつなげると書かれた種類）のコネクタ間を、電線と同じ \`--\` の文でつなぐ（ケーブルになる。色・太さは書かない）。通信ポートは通信方式が同じものどうしをつなぐ。
 - エア回路: エアのポート（「エアのポート」と書かれた端子）どうしを、電線と同じ \`--\` の文でつなぐ（チューブになる）。外径は \`6mm\` のように書く（省くとポートの適合外径）。エアのポートと電気の端子はつながない。

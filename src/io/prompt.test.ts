@@ -89,6 +89,25 @@ describe('プロンプト（配線言語）', () => {
     expect(cnk).not.toMatch(/CN1#\d+=/);
   });
 
+  it('入出力ユニットのコモンは、ピンの ID ではなく名前（COM0）で書けることが分かる', () => {
+    const src = 'PLC1 = keyence.kv-8000.cpu {\n  IN1 = keyence.kv-c32xc.input\n  OUT1 = keyence.kv-c32tc.output\n}\n';
+    const p = buildPrompt(readSource(src, options).diagram, [], options);
+    expect(p).toMatch(/コモン・電源（IN1\.COM0 のように名前で書く[^\n]*: COM0（±共用）、COM1（±共用）/);
+    expect(p).toMatch(/コモン・電源（OUT1\.COM0 のように名前で書く[^\n]*: COM0（0V）、COM1（0V）/);
+    expect(p).toMatch(/出力（ON で COM0 と導通）: R200,/);
+    expect(p).not.toMatch(/ON で CN1#/);
+    // 書いた名前は、そのまま端子として解決できる
+    const wired = readSource(`${src}TB2 = generic.mil-terminal-block.34p\nPSU1 = generic.psu.dc24v\nOUT1.CN1 -- TB2.CN\nN24: PSU1.-V1 -- OUT1.COM0\n`, options);
+    expect(wired.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+  });
+
+  it('配線の決まりに、許容電流の目安・分岐と線番の決まり・出力のコモンのつなぎ先がある', () => {
+    expect(cnk).toMatch(/許容電流の目安（KIV）: 0\.5sq \d+A、0\.75sq \d+A、1\.25sq \d+A、2sq \d+A/);
+    expect(cnk).toContain('分岐は機器の端子から取る');
+    expect(cnk).toContain('分岐した先の電線にも同じ線番を書く');
+    expect(cnk).toContain('NPN/シンク出力は 0V へ');
+  });
+
   it('同じ種類の機器は 1 つにまとめる', () => {
     const src = 'PL1 = generic.pilot-lamp.dc24v\nPL2 = generic.pilot-lamp.dc24v\nPL3 = generic.pilot-lamp.dc24v\n';
     const d = readSource(src, options).diagram;
