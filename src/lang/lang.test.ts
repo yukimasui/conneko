@@ -159,6 +159,21 @@ sheet "表示" {
     ]);
   });
 
+  it('リンクの名前の並び <[R1, S1, T1]> は、[<R1>, <S1>, <T1>] と同じ（端子の並びと順につなぐ）', () => {
+    const r = build(`
+PS1  = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20)
+MC1  = mitsubishi.s-t10.ac200v
+PS1.[R, S, T] -- ELB1.[1, 3, 5]
+ELB1.[2, 4, 6] -- <[R1, S1, T1]>
+<[R1, S1, T1]> -- MC1.[1/L1, 3/L2, 5/L3]`);
+    expect(r.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(r.diagram.devices.filter((d) => d.type === LINK_TYPE).map((d) => d.params?.name)).toEqual(['R1', 'S1', 'T1', 'R1', 'S1', 'T1']);
+    expect(r.diagram.wires.slice(3).map((w) => w.wireNo)).toEqual(['R1', 'S1', 'T1', 'R1', 'S1', 'T1']);
+    // 3 本が 1 つの名前につながって短絡、とは読まない
+    expect(checkDiagram(r.diagram, getDeviceDefinition).filter((i) => i.rule === 'short-circuit')).toEqual([]);
+  });
+
   it('リンクの種類は相手で決まる（LAN → ネットワークリンク、エア → エアのリンク）', () => {
     const r = build('SW1 = generic.ethernet-switch.5p\nAIR1 = generic.air-source\nSW1.P1 -- <制御LAN>\nAIR1.OUT -- <元圧>');
     expect(r.diagnostics).toEqual([]);

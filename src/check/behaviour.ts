@@ -7,6 +7,8 @@
  * - estop-reset-start: リセットを押しただけで、電動機・電磁弁が動き出す
  * - overload-reset-start: サーマルリレーをリセットしただけで、再び動く
  * - coil-flutter: リレー・電磁接触器が、入り切りを繰り返す（ばたつき）
+ * - run-not-held: 電動機が、押しボタンを押している間だけ動く（自己保持の入れ忘れか、寸動）
+ * - contact-race: 押しボタンの a 接点と b 接点の切り換わりの早さで、電動機・電磁弁が動くかどうかが変わる
  * - estop-not-to-plc: PLC の出力で動かしているのに、非常停止の状態が PLC の入力に入っていない
  *
  * 操作するのは、押しボタン（押して離す）・切り換えスイッチの位置・タイマーの時間がたつこと。リミットスイッチ・センサーの検出は操作しない
@@ -15,7 +17,7 @@
  */
 import { isDetector, type LoadLogic } from './logic';
 import type { CheckIssue, Model, Push } from './model';
-import { createSimulator, type SimControl, type SimSnapshot } from './simulate';
+import { createSimulator, selectorPath, type SimControl, type SimSnapshot } from './simulate';
 
 /** たどる状態の数と、接点の状態を求め直す回数の上限 */
 const MAX_NODES = 32;
@@ -99,6 +101,22 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
   const seen = new Set([keyOf(nodes[0])]);
   /** リセットを押しただけで動き出した（リセットのボタン → その前の操作・動き出した負荷） */
   const resetStarts: { reset: SimControl; node: Node; loads: string[] }[] = [];
+  /** 押しボタンを押している間に回った電動機（電動機 → 押したボタン・そのとき入った電磁接触器・その前の操作） */
+  const whilePressed = new Map<string, { button: SimControl; coils: string[]; path: string[] }>();
+  const motorsOn = (snap: SimSnapshot) => snap.loads.filter((l) => l.on && l.load === 'motor').map((l) => l.name);
+  /** a 接点・b 接点の切り換わりの早さで結果が変わる押しボタン（ボタン → 離したときか押したときか・変わる負荷・その前の操作） */
+  const races = new Map<string, { button: SimControl; when: 'press' | 'release'; fast: string[]; slow: string[]; path: string[] }>();
+  /** 接点が同時に切り換わった結果 fast と、両方開いている間にリレーが落ち着いた結果を比べる */
+  const noteRace = (c: SimControl, when: 'press' | 'release', x: Node, from: SimSnapshot, fast: SimSnapshot) => {
+    if (!c.changeover || races.has(c.id) || !fast.stable) return;
+    const on = when === 'press' ? [c.id] : [];
+    steps += 2;
+    const mid = sim.step({ on: new Set(on), positions: x.positions, mid: new Set([c.id]) }, from.state);
+    const slow = sim.step({ on: new Set(on), positions: x.positions }, mid.state);
+    const a = movingOn(fast);
+    const b = movingOn(slow);
+    if ([...a].some((n) => !b.has(n)) || [...b].some((n) => !a.has(n))) races.set(c.id, { button: c, when, fast: [...a].filter((n) => !b.has(n)), slow: [...b].filter((n) => !a.has(n)), path: x.path });
+  };
   const visit = (from: Node, snap: SimSnapshot, positions: Map<string, string>, what: string, switched: boolean) => {
     const path = [...from.path, what];
     noteFlutter(snap, path);
@@ -114,6 +132,14 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
       const pressed = step([c.id], x.positions, x.snap);
       noteFlutter(pressed, [...x.path, `${c.label} を押す`]);
       const released = step([], x.positions, pressed);
+      noteRace(c, 'press', x, x.snap, pressed);
+      noteRace(c, 'release', x, pressed, released);
+      const was = new Set(motorsOn(x.snap));
+      for (const name of motorsOn(pressed)) {
+        if (was.has(name) || whilePressed.has(name)) continue;
+        const coils = [...pressed.state.coils].filter((u) => !x.snap.state.coils.has(u) && mainPoles.has(u.split('[')[0])).sort();
+        whilePressed.set(name, { button: c, coils, path: x.path });
+      }
       // 安全機器が入り、同じ操作で危ない負荷が動き出した: リセットしただけで動く
       const reset = sim.safety.some((id) => !x.snap.state.safety.has(id) && pressed.state.safety.has(id));
       const up = reset ? started(x.snap, released) : [];
@@ -121,17 +147,60 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
       visit(x, released, x.positions, `${c.label} を押す`, false);
     }
     for (const c of selectors) {
-      const now = x.positions.get(c.device) ?? c.positions![0];
+      const now = x.positions.get(c.device) ?? c.home ?? c.positions![0];
       for (const pos of c.positions!) {
         if (pos === now) continue;
-        const positions = new Map(x.positions).set(c.device, pos);
-        visit(x, step([], positions, x.snap), positions, `${c.label} を ${pos} にする`, true);
+        // つまみは、間の位置を通って動く
+        let snap = x.snap;
+        let positions = x.positions;
+        for (const p of selectorPath(c, now, pos)) {
+          positions = new Map(positions).set(c.device, p);
+          snap = step([], positions, snap);
+        }
+        visit(x, snap, positions, `${c.label} を ${pos} にする`, true);
       }
     }
     for (const c of timers) {
       steps++;
       visit(x, sim.elapse(c.id, { on: new Set(), positions: x.positions }, x.snap.state), x.positions, `${c.label} の時間がたつ`, false);
     }
+  }
+
+  // --- 押している間だけ動く電動機（どの操作のあとも、手を離すと止まっている） ---
+  if (nodes.length < MAX_NODES && steps < MAX_STEPS) {
+    const keeps = new Set(nodes.flatMap((n) => motorsOn(n.snap)));
+    // 自己保持・運転の接点の誤りを先に警告している電磁接触器には、重ねて言わない
+    const flagged = new Set(issues.filter((i) => i.severity !== 'info' && ['stop-bypassed', 'coil-always-on', 'hold-other-device', 'nc-contact-bypass', 'coil-own-nc'].includes(i.rule)).flatMap((i) => i.devices));
+    for (const [name, w] of whilePressed) {
+      if (keeps.has(name) || w.coils.some((u) => flagged.has(u.split('[')[0]))) continue;
+      const mc = w.coils.length ? w.coils.join('・') : '電磁接触器';
+      push({
+        severity: 'info',
+        rule: 'run-not-held',
+        message: `${name}: ${named(w.button)}${named(w.button).endsWith('）') ? '' : ' '}を押している間だけ動き、離すと止まります（自己保持がありません${w.path.length ? `。${after(w.path)}` : ''}）。運転を続ける回路なら、${mc} の補助 a 接点を ${w.button.label} の a 接点と並列に入れます。押している間だけ動かす回路（寸動）なら、このままでかまいません`,
+        devices: [deviceOf.get(name) ?? name, w.button.device, ...w.coils.map((u) => u.split('[')[0])],
+        wires: [],
+        key: `run-not-held:${name}`,
+      });
+    }
+  }
+
+  // --- 押しボタンの a 接点・b 接点の切り換わりの早さで、結果が変わる ---
+  for (const r of races.values()) {
+    const c = r.button;
+    const did = r.when === 'release' ? '離した' : '押した';
+    // 同時に切り換わると入ったまま・間にリレーが落ちると切れる（寸動ボタンの b 接点で自己保持を切る回路）
+    const outcome = r.fast.length
+      ? `${r.fast.join('・')} が入ったままになることがあります（a 接点と b 接点の両方が開いている間に、リレー・電磁接触器が落ちれば切れ、落ちなければ入ったままです）`
+      : `${r.slow.join('・')} が入ることがあります（a 接点と b 接点の両方が開いている間に、リレー・電磁接触器が落ちると入ります）`;
+    push({
+      severity: 'info',
+      rule: 'contact-race',
+      message: `${c.label}: a 接点と b 接点の両方を使っていて、2 つの接点は同時には切り換わりません（開くほうが先です）。${r.path.length ? `${after(r.path)}、` : ''}${named(c)}${named(c).endsWith('）') ? '' : ' '}を${did}ときに、${outcome}。接点の早さに頼らない回路にします（押している間だけ動かす寸動なら、切り換えスイッチで自己保持の回路を切るか、寸動用のリレーを使います）`,
+      devices: [c.device, ...new Set([...r.fast, ...r.slow].map((n) => deviceOf.get(n) ?? n))],
+      wires: [],
+      key: `contact-race:${c.device}`,
+    });
   }
 
   // --- 動いている状態で、非常停止・安全センサー・サーマルリレーを動作させて戻す ---

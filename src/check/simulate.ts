@@ -14,7 +14,7 @@
 import { functionsOf } from '../devices/resolve';
 import { liveStates, type LiveState } from './live';
 import { internalLoadsOf, isManualSwitch, isMechanicalActor, loadLogic, loadName, type LoadKind, type LoadLogic } from './logic';
-import { key, netIsWired, terminalName, type Model, type SwitchLink } from './model';
+import { CONDUCTOR_NAMES, key, netIsWired, terminalName, type Model, type Supply, type SwitchLink } from './model';
 import { isAdjustableOverload } from './protection';
 
 export interface SimControl {
@@ -34,8 +34,12 @@ export interface SimControl {
    * - timer: タイマーの限時（「時間がたつ」を進める。操作ではなく、出来事）
    */
   kind: 'momentary' | 'toggle' | 'selector' | 'output' | 'trip' | 'timer';
-  /** selector の位置 */
+  /** selector の位置（つまみの並びの順。接点が閉じない位置（3 ノッチの中央など）も含む） */
   positions?: string[];
+  /** selector の、はじめの位置 */
+  home?: string;
+  /** a 接点と b 接点の両方に電線をつないである（切り換わりの順で、結果が変わることがある） */
+  changeover?: boolean;
   /** 動作させる・戻すときの言い方（機器名に続ける。例: 「を押す」「がトリップする」） */
   onText: string;
   offText: string;
@@ -49,8 +53,10 @@ export interface SimControl {
 export interface SimInput {
   /** 動作させている操作（押している・入れている・ON にしている・トリップさせている） */
   on: ReadonlySet<string>;
-  /** セレクタの位置（機器名 → 位置。なければ最初の位置） */
+  /** セレクタの位置（機器名 → 位置。なければ、はじめの位置） */
   positions?: ReadonlyMap<string, string>;
+  /** 切り換わりの途中の操作（a 接点も b 接点も開いている。押しボタンは b 接点が開いてから a 接点が閉じ、離すと a 接点が開いてから b 接点が閉じる） */
+  mid?: ReadonlySet<string>;
 }
 
 /** 回路が覚えている状態 */
@@ -92,6 +98,8 @@ export interface SimSnapshot {
   flutter: string[];
   /** 電源が来ていない PLC（電源の端子のあるユニット）。電源が切れた PLC は、出力も切れる */
   plcOff: string[];
+  /** この状態で短絡する電源の導体（例: 'S相 と T相'。同時に入ると短絡する電磁接触器が、両方入っているときなど）。なければ空 */
+  shorts: string[];
 }
 
 export interface Simulator {
@@ -164,9 +172,10 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
       continue;
     }
     if (l.positions?.length) {
-      const c = controls.get(s.device) ?? { id: s.device, label: s.device, device: s.device, note: note(s.device), kind: 'selector' as const, positions: [], ...WORDS.none };
-      for (const p of l.positions) if (!c.positions!.includes(p)) c.positions!.push(p);
-      controls.set(s.device, c);
+      if (controls.has(s.device)) continue;
+      // つまみの位置は、機器の定義（接点が閉じない位置も含む）から。なければ、接点（電線をつないでいないものも含む）に出てくる位置
+      const all = info.def.schematic?.positions ?? [...new Set(info.r.links.flatMap((x) => x.positions ?? []))];
+      controls.set(s.device, { id: s.device, label: s.device, device: s.device, note: note(s.device), kind: 'selector' as const, positions: all, home: info.def.schematic?.home ?? all[0], ...WORDS.none });
       continue;
     }
     const unit = unitOf(s);
@@ -196,6 +205,12 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
         kind === 'trip' ? WORDS.trip : kind === 'momentary' ? WORDS.momentary : actuator === 'emergency' || actuator === 'pull' ? WORDS.emergency : actuator === 'selector' ? WORDS.selector : actuator === 'limit' ? WORDS.limit : category === 'sensor' ? WORDS.sensor : WORDS.other;
       controls.set(unit, { id: unit, label: s.device, device: s.device, note: note(s.device), kind, ...words });
     }
+  }
+  // a 接点と b 接点の両方をつないだ押しボタン・スイッチ
+  for (const c of controls.values()) {
+    if (c.kind !== 'momentary' && c.kind !== 'toggle') continue;
+    const own = m.switchLinks.filter((s) => unitOf(s) === c.id && wired(s) && !s.link.safetyContact);
+    if (own.some((s) => s.link.switch === 'NO') && own.some((s) => s.link.switch === 'NC')) c.changeover = true;
   }
   // 安全センサー（OSSD 出力）: 遮ると、出力が止まる
   for (const id of ossd) if (!controls.has(id) && !safetyUnits.has(id)) controls.set(id, { id, label: id, device: id, note: note(id), kind: 'toggle', ...WORDS.ossd });
@@ -227,7 +242,7 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
   const closed = (s: SwitchLink, input: SimInput, st: SimState): boolean => {
     const l = s.link;
     if (l.switch === 'output') return input.on.has(`out:${s.a}`);
-    if (l.positions?.length) return l.positions.includes(input.positions?.get(s.device) ?? controls.get(s.device)?.positions?.[0] ?? '');
+    if (l.positions?.length) return l.positions.includes(input.positions?.get(s.device) ?? controls.get(s.device)?.home ?? '');
     if (l.safetyContact) return true;
     const unit = unitOf(s);
     let active: boolean;
@@ -236,7 +251,11 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
       active = st.coils.has(unit);
       if (l.timed === 'on-delay') active = active && st.elapsed.has(s.device);
       if (l.timed === 'off-delay') active = active || st.held.has(s.device);
-    } else active = input.on.has(unit);
+    } else {
+      // 切り換わりの途中は、a 接点も b 接点も開いている
+      if (input.mid?.has(unit)) return false;
+      active = input.on.has(unit);
+    }
     return l.switch === 'NC' ? !active : active;
   };
 
@@ -257,6 +276,23 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
     if (was) return true;
     // フィードバック・リセットの端子: 電源が来ているか、相手の端子と（閉じた接点を通って）つながっている
     return t.loop.every((k) => lit(live, k) || t.loop.some((x) => x !== k && group(live, x) === group(live, k)));
+  };
+
+  /** 同じ電源の、違う導体（R 相と S 相、+ と - など）が、閉じた接点を通ってつながっている */
+  const powerSupplies = [...m.supplies.values()].filter((x) => x.kind === 'power' && x.conductor !== 'PE');
+  const shortsOf = (live: LiveState): string[] => {
+    const byGroup = new Map<string, Supply[]>();
+    for (const x of powerSupplies) {
+      const g = group(live, x.terminal);
+      byGroup.set(g, [...(byGroup.get(g) ?? []), x]);
+    }
+    const out = new Set<string>();
+    for (const list of byGroup.values()) {
+      const same = list.filter((x) => x.device === list[0].device);
+      const names = [...new Set(same.map((x) => CONDUCTOR_NAMES[x.conductor]))];
+      if (names.length >= 2) out.add(names.join(' と '));
+    }
+    return [...out];
   };
 
   const settle = (input: SimInput, prev: SimState): SimSnapshot => {
@@ -291,6 +327,7 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
       stable,
       flutter: stable ? [] : [...new Set(recent.slice(-8))],
       plcOff: plcPowered.filter((id) => inputsOf(id).filter((k) => lit(live, k)).length < 2),
+      shorts: shortsOf(live),
     };
   };
 
@@ -349,10 +386,17 @@ export function operate(sim: Simulator, session: SimSession, c: SimControl, acti
   const input = () => ({ on: new Set(on), positions: new Map(positions) });
   const before = session.snap;
   if (c.kind === 'selector') {
-    const pos = typeof action === 'object' ? action.position : c.positions![(c.positions!.indexOf(positions.get(c.device) ?? c.positions![0]) + 1) % c.positions!.length];
-    positions.set(c.device, pos);
-    const snap = sim.step(input(), before.state);
-    return { session: { on, positions, snap }, text: `${c.label} を ${pos} にする → ${changeText(before, snap)}` };
+    const now = positions.get(c.device) ?? c.home ?? c.positions![0];
+    const pos = typeof action === 'object' ? action.position : c.positions![(c.positions!.indexOf(now) + 1) % c.positions!.length];
+    // つまみは、間の位置を通って動く（3 ノッチの 1 → 2 は、中央の 0 を通る）
+    const via = selectorPath(c, now, pos);
+    let snap = before;
+    for (const p of via) {
+      positions.set(c.device, p);
+      snap = sim.step(input(), snap.state);
+    }
+    const through = via.slice(0, -1);
+    return { session: { on, positions, snap }, text: `${c.label} を ${pos} にする${through.length ? `（${through.join('・')} を通る）` : ''} → ${via.length ? changeText(before, snap) : 'いまの位置です'}` };
   }
   if (c.kind === 'timer') {
     const snap = sim.elapse(c.id, input(), before.state);
@@ -361,19 +405,21 @@ export function operate(sim: Simulator, session: SimSession, c: SimControl, acti
   if (c.kind === 'momentary' && action === 'tap') {
     on.add(c.id);
     const pressed = sim.step(input(), before.state);
+    const race1 = raceNote(sim, c, input(), before, pressed);
     on.delete(c.id);
     const snap = sim.step(input(), pressed.state);
+    const race2 = race1 ? '' : raceNote(sim, c, input(), pressed, snap);
     const after = changeText(pressed, snap);
     return {
       session: { on, positions, snap },
-      text: `${c.label} を押して離す → 押している間 ${changeText(before, pressed)}${pressed.stable ? '' : `（${pressed.flutter.join('・')} が入り切りを繰り返す）`}、離したあと ${after === '変わらない' ? 'そのまま' : after}`,
+      text: `${c.label} を押して離す → 押している間 ${changeText(before, pressed)}${pressed.stable ? '' : `（${pressed.flutter.join('・')} が入り切りを繰り返す）`}、離したあと ${after === '変わらない' ? 'そのまま' : after}${race1 || race2}`,
     };
   }
   const to = action === 'on' ? true : action === 'off' ? false : !on.has(c.id);
   if (to) on.add(c.id);
   else on.delete(c.id);
   const snap = sim.step(input(), before.state);
-  let change = changeText(before, snap);
+  let change = changeText(before, snap) + raceNote(sim, c, input(), before, snap);
   // 非常停止・安全センサー・サーマルリレーを戻したとき: 戻しただけで機械が動き出さないかを言う
   if (!to && c.guard) {
     const how = c.kind === 'trip' ? 'リセットした' : '戻した';
@@ -387,6 +433,35 @@ export function operate(sim: Simulator, session: SimSession, c: SimControl, acti
     else if (change === '変わらない') change = `変わらない（${how}だけでは動き出しません）`;
   }
   return { session: { on, positions, snap }, text: `${c.label} ${to ? c.onText : c.offText} → ${change}` };
+}
+
+/** つまみを from から to へ回すときに通る位置（from は含めず、to を含める。同じ位置なら空） */
+export function selectorPath(c: SimControl, from: string, to: string): string[] {
+  const all = c.positions ?? [];
+  const i = all.indexOf(from);
+  const j = all.indexOf(to);
+  if (i < 0 || j < 0) return from === to ? [] : [to];
+  return i <= j ? all.slice(i + 1, j + 1) : all.slice(j, i).reverse();
+}
+
+/**
+ * a 接点と b 接点の両方をつないだ押しボタン・スイッチ: 接点は同時には切り換わらない（開くほうが先。両方開いている間がある）。
+ * その間にリレー・電磁接触器が落ちるかどうかで結果が変わる回路なら、そのことを言う。
+ * 表示する結果は「同時に切り換わった（その間には落ちない）」ほう。
+ */
+function raceNote(sim: Simulator, c: SimControl, input: SimInput, before: SimSnapshot, after: SimSnapshot): string {
+  if (!c.changeover || !after.stable) return '';
+  const mid = sim.step({ ...input, mid: new Set([c.id]) }, before.state);
+  const slow = sim.step(input, mid.state);
+  const names = (s: SimSnapshot) => s.loads.filter((l) => l.on).map((l) => l.name);
+  const a = new Set(names(after));
+  const b = new Set(names(slow));
+  const differ = [...new Set([...a, ...b])].filter((n) => a.has(n) !== b.has(n));
+  if (!differ.length) return '';
+  const on = differ.filter((n) => b.has(n));
+  const off = differ.filter((n) => !b.has(n));
+  const other = [on.length ? `${on.join('・')} が入り` : '', off.length ? `${off.join('・')} が切れ` : ''].filter(Boolean).join('、');
+  return `（※ ${c.label} の a 接点と b 接点は同時には切り換わりません。切り換わる間にリレー・電磁接触器が落ちると、${other}ます。接点の早さで結果が変わる回路です）`;
 }
 
 /**

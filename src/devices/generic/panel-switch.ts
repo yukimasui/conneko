@@ -23,7 +23,10 @@ export interface ContactBlock {
   bottomLabel?: string;
   /** 接点の説明（セレクタの「右で閉」など） */
   note?: string;
-  /** セレクタスイッチの a 接点が閉じる位置（positions の名前） */
+  /**
+   * セレクタスイッチの接点が閉じる位置（positions の名前）。b 接点（kind: 'NC'）のブロックは、つまみを回していない位置で閉じる
+   * （内部の経路は「その位置で閉じる接点」として持つ。表示は b 接点のまま）
+   */
   closedAt?: string[];
 }
 
@@ -235,7 +238,7 @@ export function buildPanelSwitch(s: PanelSwitchSpec): DeviceDefinition {
     );
   });
 
-  const links: InternalLink[] = s.units.filter(isBlock).map((b) => ({ from: b.top, to: b.bottom, switch: b.kind, ...(b.closedAt ? { positions: b.closedAt } : {}) }));
+  const links: InternalLink[] = s.units.filter(isBlock).map((b) => (b.closedAt ? { from: b.top, to: b.bottom, switch: 'NO' as const, positions: b.closedAt } : { from: b.top, to: b.bottom, switch: b.kind }));
   const params: ParamDef[] = [
     {
       key: 'color',
@@ -247,6 +250,8 @@ export function buildPanelSwitch(s: PanelSwitchSpec): DeviceDefinition {
   const hasLed = s.units.some((u) => !isBlock(u));
   const schematic = {
     ...(s.actuator ? { actuator: s.actuator } : {}),
+    // セレクタのつまみの位置（3 ノッチは中央から始める）
+    ...(s.positions?.length ? { positions: s.positions, ...(s.positions.length === 3 ? { home: s.positions[1] } : {}) } : {}),
     ...(hasLed ? { elements: [{ kind: 'lamp' as const, terminals: ['X1', 'X2'] }] } : {}),
   };
 

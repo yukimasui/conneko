@@ -282,6 +282,8 @@ function Editor() {
   const revealRef = useRef<(ids: string[]) => void>(() => {});
   const flowStore = useStoreApi<DeviceFlowNode, WireFlowEdge>();
 
+  /** サンプル図面を開いている（起動した直後もサンプル）ことの案内を出す */
+  const [sampleNote, setSampleNote] = useState(true);
   const notify = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 3000);
@@ -1067,6 +1069,12 @@ function Editor() {
 
   const onConnect = useCallback(
     (c: Connection) => {
+      // 同じ 2 つの端子の間には、2 本目を引かない（気づかずに重ねて引くと、線番表・部品表に余分な電線が出る）
+      const same = (e: WireFlowEdge, a: string, ah: string | null | undefined, b: string, bh: string | null | undefined) => e.source === a && e.sourceHandle === ah && e.target === b && e.targetHandle === bh;
+      if (edgesRef.current.some((e) => same(e, c.source, c.sourceHandle, c.target, c.targetHandle) || same(e, c.target, c.targetHandle, c.source, c.sourceHandle))) {
+        notify('この 2 つの端子の間には、もう電線があります（2 本目は引きません）');
+        return false;
+      }
       const isCable = !!terminalOf(c.source, c.sourceHandle)?.connector;
       // エアのポートどうしはチューブ（種類・色は前回引いたチューブに合わせる）
       const air = isAirPort(terminalOf(c.source, c.sourceHandle)) && isAirPort(terminalOf(c.target, c.targetHandle));
@@ -1087,8 +1095,9 @@ function Editor() {
           data: tube ? { ...tube } : isCable ? { color: 'black', sizeSq: 0, wireType: CABLE_WIRE_TYPE } : { ...wireDefaults },
         },
       ]);
+      return true;
     },
-    [setEdges, wireDefaults, wireAuto, terminalOf, edges, diagram],
+    [setEdges, wireDefaults, wireAuto, terminalOf, edges, diagram, notify],
   );
 
   /** 指摘の電線を、指摘に付いた直し方（色・太さ）で直す。only を渡すと、その電線だけ */
@@ -1137,13 +1146,8 @@ function Editor() {
       const only = node ? resolvedOf(node.id, node.data.deviceType)?.terminals : undefined;
       if (node && only?.length === 1) {
         const c: Connection = { source: from.device, sourceHandle: from.terminal, target: node.id, targetHandle: only[0].id };
-        const exists = edgesRef.current.some(
-          (e) =>
-            (e.source === c.source && e.sourceHandle === c.sourceHandle && e.target === c.target && e.targetHandle === c.targetHandle) ||
-            (e.source === c.target && e.sourceHandle === c.targetHandle && e.target === c.source && e.targetHandle === c.sourceHandle),
-        );
-        if (!exists && isValidConnection(c)) {
-          onConnect(c);
+        // すでに電線がある 2 つの端子なら、onConnect が知らせて引かない
+        if (isValidConnection(c) && onConnect(c)) {
           // 箱の上で離してつないだときは、つながったことを知らせる（電線が短く、見て分かりにくい）
           const name = String(node.data.params?.name ?? '').trim();
           notify(name ? `リンク〈${name}〉につなぎました` : `${node.id} につなぎました`);
@@ -1566,6 +1570,8 @@ function Editor() {
       // コマンド（npm run cnk -- check）・読み込みの窓と同じ正規化（電線の種類を端子から決め、シートをまたぐ電線をリンクに置き換える）。
       // readSource で読んだ図面はもう正規化してあるが、二重に掛けても変わらない
       const d = normalizeDiagram(raw, getDeviceDefinition);
+      // サンプルを開いている間は、そのことを画面に出す（気づかずにサンプルの上に描き足さないように）
+      setSampleNote(raw === sampleDiagram);
       // 直前の操作とくっつかず、1 回の「元に戻す」で読み込む前に戻せるようにする
       checkpoint();
       skipPromote.current = true;
@@ -2169,6 +2175,17 @@ function Editor() {
             </div>
           )}
           {toast && <div className="toast">{toast}</div>}
+          {sampleNote && nodes.length > 0 && (
+            <div className="sample-note" role="status">
+              <span title="見本の図面です。そのまま描き足すこともできます">サンプルの図面を開いています</span>
+              <button type="button" onClick={newDiagram} title="サンプルを閉じて、何もない図面から始めます（Ctrl+Z で戻せます）">
+                空の図面から始める
+              </button>
+              <button type="button" className="sample-note__close" onClick={() => setSampleNote(false)} aria-label="この案内を閉じる">
+                ✕
+              </button>
+            </div>
+          )}
           {numberConflicts && (
             <div className="number-conflicts" role="region" aria-label="同じ線に違う線番">
               <div className="number-conflicts__head">

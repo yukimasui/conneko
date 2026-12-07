@@ -720,6 +720,11 @@ export interface DeviceDefinition {
    */
   coilSurgeSuppressed?: boolean;
   /**
+   * サーマルリレーを二次側に直結できる（組み合わせる）電磁接触器の形名（例: ['S-T10', 'S-T12']）。メーカーの資料にあるものだけを書く。
+   * 同じメーカーの、ここにない形名の電磁接触器に直接つなぐと、注意を出す（overload-pairing）
+   */
+  mountsOn?: string[];
+  /**
    * 電源をもらって、外のもの（液面・温度・圧力など）を検出し、その結果で接点を開閉する機器が、検出するもの（例: '液面が上限に達する'）。
    * 書いた機器の接点は、コイルで動くリレーの接点ではなく、検出で動く接点として扱う
    * （「電源を入れると同時に励磁される」と言わない。動かして確かめるときは、検出する・しないを人が切り換える）
@@ -872,6 +877,13 @@ export interface SchematicHint {
   fuse?: boolean;
   /** 明示する要素（コイル・表示灯・電動機・ブザー）。ここに書いた端子は自動の切り出しに使わない */
   elements?: { kind: 'coil' | 'lamp' | 'motor' | 'buzzer'; terminals: string[] }[];
+  /**
+   * 切り換えスイッチのつまみの位置の名前（左から順。接点が 1 つも閉じない位置（3 ノッチの中央など）も含める）。
+   * 動きの確認では、ここに書いた位置を選べる。省略すると、接点の positions に出てくる位置だけ
+   */
+  positions?: string[];
+  /** 動きの確認を始めるときのつまみの位置（省略すると positions の先頭） */
+  home?: string;
 }
 
 export type ParamValues = Record<string, number | string>;

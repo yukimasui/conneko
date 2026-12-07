@@ -74,6 +74,13 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
     if (t.kind === 'link') {
       next();
       if (!t.text) fail('リンクの名前がありません（<P24> のように書きます）', t.span);
+      // <[R3, S3, T3]> … リンクの名前の並び（[<R3>, <S3>, <T3>] と同じ。端子の並び 機器名.[…] と同じ感覚で書ける）
+      const list = /^\[(.*)\]$/.exec(t.text);
+      if (list) {
+        const names = list[1].split(',').map((x) => x.trim());
+        if (names.some((x) => !x)) fail('リンクの名前の並びに、空の名前があります（<[R3, S3, T3]> のように書きます）', t.span);
+        return names.map((n) => ({ kind: 'link' as const, name: { value: n, span: t.span }, span: t.span }));
+      }
       return [{ kind: 'link', name: text(t), span: t.span }];
     }
     if (t.kind !== 'word') fail(`端子（機器名.端子ID）かリンク（<名前>）が必要です（${describe(t)} があります）`, t.span);

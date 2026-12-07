@@ -384,9 +384,21 @@ const commands: Record<string, () => void> = {
     const contactText = (d: DeviceDefinition) => {
       if (d.category !== 'control') return '';
       const links = resolveDevice(d, undefined).links;
+      // 切り換えスイッチ（位置で閉じる接点）は、a・b ではなく、閉じる位置を出す
+      const byPos = links.filter((l) => l.positions?.length);
+      if (byPos.length) return `  [切り換えの接点: ${byPos.map((l) => `位置 ${l.positions!.join('・')} で閉`).join('、')}]`;
       const a = links.filter((l) => l.switch === 'NO').length;
       const b = links.filter((l) => l.switch === 'NC').length;
       return a + b ? `  [接点 ${a ? `${a}a` : ''}${b ? `${b}b` : ''}]` : '';
+    };
+    /** 組み合わせる相手（サーマルリレーには直結できる電磁接触器、電磁接触器には合うサーマルリレー）。選ぶ前に分かるように、一覧に出す */
+    const fitsOf = new Map<string, string[]>();
+    for (const t of defs) for (const c of t.mountsOn ?? []) fitsOf.set(`${t.maker}|${c}`, [...(fitsOf.get(`${t.maker}|${c}`) ?? []), t.model.split(/\s/)[0]]);
+    const pairText = (d: DeviceDefinition) => {
+      if (d.mountsOn?.length) return `  [直結できる電磁接触器: ${d.mountsOn.join('・')}]`;
+      // 電磁開閉器（サーマルリレー付き）には出さない
+      const fit = d.protectionCurrent === undefined ? fitsOf.get(`${d.maker}|${d.model.split(/\s/)[0]}`) : undefined;
+      return fit?.length ? `  [合うサーマルリレー: ${fit.join('・')}]` : '';
     };
     const leadOf = (f: Entry['family'], d: DeviceDefinition) => {
       const i = f.lead.indexOf(d.type);
@@ -402,7 +414,7 @@ const commands: Record<string, () => void> = {
         .sort((a, b) => exactOf(b.d) - exactOf(a.d) || b.s - a.s || Number(b.d.type === e.def.type) - Number(a.d.type === e.def.type) || leadOf(f, a.d) - leadOf(f, b.d));
       const list = all ? hits : hits.slice(0, MAX_MEMBERS);
       console.log(`${f.name}（${CATEGORY_NAMES[f.category]}${f.hidden ? '。パレットには出ない' : ''}）`);
-      for (const { d } of list) console.log(`  ${d.type}${paramsText(d)}  ${d.name} ${d.model}${rangeText(d)}${contactText(d)}`);
+      for (const { d } of list) console.log(`  ${d.type}${paramsText(d)}  ${d.name} ${d.model}${rangeText(d)}${contactText(d)}${pairText(d)}`);
       if (hits.length > list.length) {
         // 絞り込みの観点（入力・出力など）があれば、その内訳を添える（語に足すと、その機種が先に出る）
         const facet = f.facets.find((x) => x.label !== 'メーカー');
@@ -511,7 +523,9 @@ const commands: Record<string, () => void> = {
       console.log('  接点（端子の間が開閉する）:');
       for (const l of contacts.slice(0, 40)) {
         const by = l.actor ? `${loads.find((x) => x.id === l.actor)?.label ?? l.actor}で動く（この機器のコイルでは動かない）` : l.safetyContact ? '機器の外のもので開く' : l.positions ? `位置 ${l.positions.join('・')} で閉じる` : '';
-        console.log(`    ${`${l.from} – ${l.to}`.padEnd(14)} ${l.switch === 'NO' ? 'a 接点（動作で閉じる）' : 'b 接点（動作で開く）'}${by ? `  ${by}` : ''}`);
+        // 切り換えスイッチの接点は、どの位置で閉じるかだけを言う（a 接点・b 接点の別は、端子の説明にある）
+        const kind = l.positions ? '切り換えの接点' : l.switch === 'NO' ? 'a 接点（動作で閉じる）' : 'b 接点（動作で開く）';
+        console.log(`    ${`${l.from} – ${l.to}`.padEnd(14)} ${kind}${by ? `  ${by}` : ''}`);
       }
       if (contacts.length > 40) console.log(`    … ほか ${contacts.length - 40} 組`);
     }
@@ -765,7 +779,8 @@ const commands: Record<string, () => void> = {
         hit((c) => c.device.toLowerCase() === lower)
       );
     };
-    let shownInputs = '';
+    // PLC の入力がある図面では、はじめにも入力の行を出す（どれも OFF でも「なし」と出す）
+    let shownInputs: string | undefined;
     let shownHints = '';
     const now = (session: SimSession) => {
       const snap = session.snap;
@@ -773,12 +788,13 @@ const commands: Record<string, () => void> = {
       console.log(`   いま電圧がかかっているもの: ${on.length ? on.map((l) => `${l.name}${l.note ? `（${l.note}）` : ''}`).join('、') : 'なし'}`);
       // PLC の入力は、変わったときだけ出す
       const ins = snap.inputs.filter((x) => x.on).map((x) => x.name).join('、');
-      if (ins !== shownInputs) console.log(`   PLC の入力で ON のもの: ${ins || 'なし'}`);
+      if (snap.inputs.length && ins !== shownInputs) console.log(`   PLC の入力で ON のもの: ${ins || 'なし'}`);
       shownInputs = ins;
       // 入っていない安全機器と、そのリセット（変わったときだけ出す）
       const hints = safetyHints(sim, session).map((h) => h.text).join('。');
       if (hints && hints !== shownHints) console.log(`   ${hints}`);
       shownHints = hints;
+      if (snap.shorts.length) console.log(`   ※ この状態では短絡します: ${snap.shorts.join('、')} がつながっています（同時に入ってはいけない電磁接触器が、両方入っていないかを確かめます。相手の b 接点でインタロックします）`);
       if (!snap.stable) console.log(`   ※ 落ち着きません: ${snap.flutter.join('・')} が入り切りを繰り返します（ばたつき。自分の b 接点が自分のコイルの回路に入っていないかなどを確かめます）`);
     };
     let session = startSession(sim);
@@ -789,7 +805,7 @@ const commands: Record<string, () => void> = {
           c.kind === 'momentary'
             ? `${c.label}（押して離す）  +${c.label}（押したまま）  -${c.label}（離す）`
             : c.kind === 'selector'
-              ? c.positions!.map((x) => `${c.label}=${x}`).join('  ')
+              ? `${c.positions!.map((x) => `${c.label}=${x}`).join('  ')}（はじめは ${c.home}）`
               : c.kind === 'timer'
                 ? `${c.label}（時間がたつ）`
                 : `+${c.kind === 'trip' ? c.device : c.label}（${c.onText.replace(/^[をが]\s?/, '')}）  -${c.kind === 'trip' ? c.device : c.label}（${c.offText.replace(/^[をが]\s?/, '')}）`;
@@ -799,7 +815,7 @@ const commands: Record<string, () => void> = {
       now(session);
       const first = sim.controls.find((c) => c.kind === 'momentary' && /運転|起動|始動|正転|スタート|START|RUN|ON/i.test(c.note)) ?? sim.controls.find((c) => c.kind === 'momentary') ?? sim.controls.find((c) => c.kind === 'output') ?? sim.controls[0];
       // 例: リセットが要るならリセット → 運転 → 非常停止（なければサーマル）を動作させて戻す
-      const token = (c: SimControl) => (c.kind === 'momentary' || c.kind === 'timer' ? c.label : c.kind === 'selector' ? `${c.label}=${c.positions![0]}` : `+${c.kind === 'trip' ? c.device : c.label}`);
+      const token = (c: SimControl) => (c.kind === 'momentary' || c.kind === 'timer' ? c.label : c.kind === 'selector' ? `${c.label}=${c.positions!.find((x) => x !== c.home) ?? c.home}` : `+${c.kind === 'trip' ? c.device : c.label}`);
       const resets = safetyHints(sim, session).flatMap((h) => h.resets.slice(0, 1));
       const stop = sim.controls.find((c) => c.guard && c.kind === 'toggle') ?? sim.controls.find((c) => c.kind === 'trip');
       const example = [...new Set([...resets.map(token), ...(resets.includes(first) ? [] : [token(first)]), ...(stop && stop !== first ? [token(stop), token(stop).replace(/^\+/, '-')] : [])])];

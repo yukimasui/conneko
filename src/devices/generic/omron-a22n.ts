@@ -90,8 +90,9 @@ export function buildA22nl100() {
 }
 
 /** セレクタスイッチ（つまみ形、手動復帰）。2 ノッチ 1a（右で閉）A22NS-2BM-□A-G100-NN / 3 ノッチ 2a（左・右）A22NS-3BM-□A-G101-NN */
-export function buildA22ns(positions: 2 | 3) {
+export function buildA22ns(positions: 2 | 3, contacts: '1a' | '1a1b' = '1a') {
   const two = positions === 2;
+  if (two && contacts === '1a1b') return buildA22ns2ab();
   const units: Unit[] = two
     ? [{ ...NO, note: '「2」（右）で閉、「1」（左）で開', closedAt: ['2'] }]
     : [
@@ -118,5 +119,31 @@ export function buildA22ns(positions: 2 | 3) {
     units,
     caption: (c) => (two ? `A22NS-2BM-${c}A-G100-NN` : `A22NS-3BM-${c}A-G101-NN`),
     rating: A22N_RATING,
+  });
+}
+
+/** セレクタスイッチ（つまみ形、手動復帰）2 ノッチ 1a1b: 「1」（左）で b 接点 1-2 が閉じ、「2」（右）で a 接点 3-4 が閉じる */
+function buildA22ns2ab() {
+  return buildPanelSwitch({
+    type: 'omron.a22ns-2bm-g102',
+    name: 'セレクタスイッチ（2 ノッチ・1a1b）',
+    model: 'A22NS-2BM-□A-G102-NN',
+    maker: 'オムロン',
+    description:
+      'オムロンの Φ22 セレクタスイッチ A22N（つまみ形、2 ノッチ 90°、手動復帰、照光なし）。接点 1a1b: b 接点 1-2 が「1」（左）で閉じ、a 接点 3-4 が「2」（右）で閉じる（どちらか片方だけが閉じる）。' +
+      `手動／自動のように、どちらの位置でも回路をつなぐ切換に使う（1-2 を手動の回路、3-4 を自動の回路へ）。つまみの色はパラメータの color。接点定格 ${A22N_RATING}。`,
+    labelPrefix: 'COS',
+    operator: 'selector2',
+    positions: ['1', '2'],
+    actuator: 'selector',
+    colors: A22NS_KNOB,
+    // 裏から見て左がユニット位置 3（b 接点）、右がユニット位置 1（a 接点）。押しボタン A22NN-BNM-□A-G102 と同じ並び
+    units: [
+      { ...NC, note: '「1」（左）で閉、「2」（右）で開', closedAt: ['1'] },
+      { ...NO, note: '「2」（右）で閉、「1」（左）で開', closedAt: ['2'] },
+    ],
+    caption: (c) => `A22NS-2BM-${c}A-G102-NN`,
+    rating: A22N_RATING,
+    estimated: '形式の接点構成の記号（G102 = a 接点 1 個・b 接点 1 個）と接点ブロックの並びは、同じシリーズの押しボタン A22NN-BNM-□A-G102 と同じとした（手配するときは、メーカーの形式表で確かめる）。',
   });
 }

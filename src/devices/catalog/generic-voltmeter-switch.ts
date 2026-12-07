@@ -47,7 +47,7 @@ const def: DeviceDefinition = {
     { from: 'S', to: 'V2', switch: 'NO', positions: ['RS'] },
   ],
   distinctGroups: [['R', 'S', 'T']],
-  schematic: { actuator: 'selector' },
+  schematic: { actuator: 'selector', positions: ['OFF', 'RS', 'ST', 'TR'] },
 };
 
 export default def;

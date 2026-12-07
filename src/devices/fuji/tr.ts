@@ -109,6 +109,7 @@ export function buildFujiTr(spec: FujiTrSpec): DeviceDefinition {
     description: spec.description,
     estimated: spec.estimated,
     labelPrefix: 'THR',
+    mountsOn: spec.contactors.split('・'),
     width: W,
     height: H,
     svg,

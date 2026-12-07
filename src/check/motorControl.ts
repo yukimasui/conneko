@@ -5,6 +5,7 @@
  * - overload-contact-unused: サーマルリレーの b 接点（95-96）が、どの回路にも入っていない
  * - overload-contact-bypass: b 接点は配線してあるが、開いても電磁接触器のコイルが切れない
  * - overload-setting: サーマルリレーのヒーター呼びが、つないだ電動機の定格電流に合っていない
+ * - overload-pairing: サーマルリレーが、すぐ上の電磁接触器（同じメーカー）に直結できる形名でない
  * - nc-contact-bypass: 押しボタン・非常停止スイッチの b 接点の両側が、別の経路でつながっている（押しても切れない）
  * - estop-bypass: セーフティリレーなどの安全出力で切る接触器を通らずに、電源につながっている電動機がある
  * - estop-restart: 安全出力が切れても、電動機の電磁接触器のコイルの回路には電圧が残る（解除したときに再び動く）
@@ -130,6 +131,28 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
     const down = contactors.filter((c) => c !== id && (mains.get(c) ?? []).some((s) => loadRoots.has(root(lineEnd(s)))));
     const up = contactors.filter((c) => c !== id && (mains.get(c) ?? []).some((s) => lineRoots.has(root(loadEnd(s)))));
     const series = hasCoil ? [...(contactors.includes(id) ? [id] : []), ...down] : down.length ? down : up;
+
+    // 電磁接触器との組み合わせ: 一次側のすぐ上の電磁接触器が、同じメーカーで、直結できる形名でない
+    if (def.mountsOn?.length && !hasCoil) {
+      const wrong = up.flatMap((c) => {
+        const cdef = m.devices.get(c)?.def;
+        const model = (cdef?.model ?? '').split(/\s/)[0];
+        if (!cdef || !model || cdef.maker !== def.maker || cdef.protectionCurrent !== undefined || def.mountsOn!.includes(model)) return [];
+        return [{ id: c, model, fit: /組み合わせるサーマルリレーは ([A-Z0-9/-]+)/.exec(cdef.description ?? '')?.[1] }];
+      });
+      if (wrong.length) {
+        const models = [...new Set(wrong.map((w) => w.model))].join('・');
+        const fits = [...new Set(wrong.map((w) => w.fit).filter(Boolean))].join('・');
+        push({
+          severity: 'info',
+          rule: 'overload-pairing',
+          message: `${id}（${def.model}）: ${wrong.map((w) => `${w.id}（${w.model}）`).join('・')} の二次側に直結できるサーマルリレーではありません（${def.model} を組み合わせるのは ${def.mountsOn.join('・')}）。${models} に合うサーマルリレー${fits ? `（${fits}）` : ''}に替えるか、サーマルリレーを単独で取り付けて電線でつなぎます（部品表の形名どおりに手配するときに困ります。概念図としては、このままでもかまいません）`,
+          devices: [id, ...wrong.map((w) => w.id)],
+          wires: [],
+          key: `overload-pairing:${id}`,
+        });
+      }
+    }
     const safetyCoils = new Set([...safetyDriven.values()].flat());
     if (!nc.some(bothWired)) {
       const no = trip.filter((s) => s.link.switch === 'NO' && bothWired(s));

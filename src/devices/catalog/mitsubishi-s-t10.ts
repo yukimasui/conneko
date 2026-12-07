@@ -118,7 +118,7 @@ const def: DeviceDefinition = {
   maker: '三菱電機',
   category: 'contactor',
   description:
-    '三菱電機 MS-Tシリーズの電磁接触器（AC-3 220V 2.2kW / 11A クラス）。操作コイル A1-A2 に AC200V（200〜240V）を加えると主接点 3極と補助接点 13-14（1a）が閉じる。',
+    '三菱電機 MS-Tシリーズの電磁接触器（AC-3 220V 2.2kW / 11A クラス）。操作コイル A1-A2 に AC200V（200〜240V）を加えると主接点 3極と補助接点 13-14（1a）が閉じる。組み合わせるサーマルリレーは TH-T18。',
   labelPrefix: 'MC',
   width: W,
   height: H,

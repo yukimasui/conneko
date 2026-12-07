@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { loadName, logicReport, type LoadLogic } from '../check/logic';
 import { buildModel } from '../check/model';
-import { createSimulator, operate, startSession, type SimAction, type SimControl, type SimSession } from '../check/simulate';
+import { createSimulator, operate, safetyHints, startSession, type SimAction, type SimControl, type SimSession } from '../check/simulate';
 import { getDeviceDefinition } from '../devices/registry';
 import type { Diagram } from '../model/diagram';
 
@@ -58,10 +58,14 @@ export function LogicList({
   const act = (c: SimControl, action: SimAction) => {
     const r = operate(sim, session, c, action);
     setSession(r.session);
-    setLast(r.session.snap.stable ? r.text : `${r.text}（落ち着きません: ${r.session.snap.flutter.join('・')} が入り切りを繰り返します）`);
+    const snap = r.session.snap;
+    const short = snap.shorts.length ? `（※ この状態では短絡します: ${snap.shorts.join('、')} がつながっています。同時に入ってはいけない電磁接触器が、両方入っています）` : '';
+    setLast(`${snap.stable ? r.text : `${r.text}（落ち着きません: ${snap.flutter.join('・')} が入り切りを繰り返します）`}${short}`);
   };
   const title = (c: SimControl) => `${c.label}${c.note ? ` ${c.note}` : ''}`;
   const plcOn = session.snap.inputs.filter((x) => x.on).map((x) => x.name);
+  // 入っていない安全機器と、押せば入るリセットのボタン（最初の一手が分かるようにする）
+  const hints = useMemo(() => safetyHints(sim, session), [sim, session]);
 
   if (!rows.length && !quiet.length && !inputs.length) return <div className="conn-list logic-list muted small">電線をつないだ負荷（コイル・表示灯・電磁弁・モーターなど）がありません</div>;
   return (
@@ -111,7 +115,7 @@ export function LogicList({
                 return (
                   <label key={c.id} className="sim__chip sim__select">
                     {title(c)}
-                    <select value={session.positions.get(c.device) ?? c.positions![0]} onChange={(e) => act(c, { position: e.target.value })}>
+                    <select value={session.positions.get(c.device) ?? c.home ?? c.positions![0]} onChange={(e) => act(c, { position: e.target.value })}>
                       {c.positions!.map((p) => (
                         <option key={p} value={p}>
                           {p}
@@ -128,6 +132,20 @@ export function LogicList({
               );
             })}
           </div>
+          {hints.length > 0 && (
+            <div className="sim__hint small">
+              {hints.map((h) => (
+                <span key={h.device}>
+                  {h.text}{' '}
+                  {h.resets.slice(0, 1).map((c) => (
+                    <button key={c.id} type="button" className="sim__chip" onClick={() => act(c, 'tap')}>
+                      {c.label} を押す
+                    </button>
+                  ))}
+                </span>
+              ))}
+            </div>
+          )}
           {(last || plcOn.length > 0) && (
             <div className="sim__last small">
               {last}

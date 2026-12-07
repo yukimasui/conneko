@@ -114,7 +114,7 @@ export const FAMILY_RULES: FamilyRule[] = [
       { label: 'フレーム', value: series },
     ],
   },
-  { id: 'thr', name: 'サーマルリレー', keywords: ['THR', '過負荷', 'thermal overload relay'], test: named(/^サーマルリレー/), default: 'mitsubishi.th-t18' },
+  { id: 'thr', name: 'サーマルリレー', keywords: ['THR', '過負荷', 'thermal overload relay'], test: named(/^サーマルリレー/), default: 'mitsubishi.th-t25' },
   { id: 'contactor-relay', name: 'コンタクタリレー', keywords: ['電磁継電器'], test: named(/^電磁継電器/), facets: [{ label: '操作コイル', value: coil }] },
   {
     id: 'relay',

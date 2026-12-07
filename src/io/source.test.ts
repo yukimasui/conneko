@@ -116,6 +116,20 @@ describe('図面 JSON の読み込み', () => {
     expect(r.diagnostics.find((d) => d.message.includes('"prams"'))?.path).toBe('devices[0].prams');
   });
 
+  it('同じリンクの記号と同じ端子の間に 2 本目の電線があれば、重複として警告する（画面で重ねて引いた電線）', () => {
+    const wire = { from: { device: 'M1', terminal: 'E' }, to: { device: 'LK1', terminal: 'T' } };
+    const text = json({
+      devices: [
+        { id: 'M1', type: 'generic.motor.3p' },
+        { id: 'LK1', type: 'generic.link', params: { name: 'E' } },
+      ],
+      wires: [wire, wire],
+    });
+    const dup = readSource(text, options).diagnostics.filter((d) => d.code === 'duplicate-wire');
+    expect(dup.map((d) => d.severity)).toEqual(['warning']);
+    expect(dup[0].path).toBe('wires[1]');
+  });
+
   it('打ち間違えた wirNo は警告して読み飛ばす（線番は付かない）', () => {
     const text = `{
   "devices": [

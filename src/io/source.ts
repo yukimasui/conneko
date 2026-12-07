@@ -313,7 +313,6 @@ function readJson(text: string, options: CompileOptions): Core {
 
   // ---- 電線 ----
   const pairSeen = new Map<string, number>();
-  const isLink = (id: string) => !!lookup(byId.get(id)?.type ?? '')?.netLabel;
   const dropped = new Set<number>();
   diagram.wires.forEach((w, i) => {
     const path = `wires[${i}]`;
@@ -336,7 +335,8 @@ function readJson(text: string, options: CompileOptions): Core {
     }
     const pair = [refKey(w.from), refKey(w.to)].sort().join('\u0001');
     const dup = pairSeen.get(pair);
-    if (dup !== undefined && !isLink(w.from.device) && !isLink(w.to.device)) report('warning', 'duplicate-wire', duplicateWireMessage(w.from, w.to, where(`wires[${dup}]`)), path);
+    // 同じ 2 つの端子の間の 2 本目（リンクの記号につないだ電線も、同じ記号・同じ端子なら重複）
+    if (dup !== undefined) report('warning', 'duplicate-wire', duplicateWireMessage(w.from, w.to, where(`wires[${dup}]`)), path);
     pairSeen.set(pair, i);
 
     // 属性

@@ -213,3 +213,168 @@ wire KIV 1.25sq red {
     expect(on).toEqual([]);
   });
 });
+
+describe('サーマルリレーと電磁接触器の組み合わせ（overload-pairing）', () => {
+  const control = `PB1 = fuji.ar22f0r-11(color=R) "停止"
+PB2 = fuji.ar22f0r-11(color=G) "運転"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- PB1.1
+  1:  PB1.2 -- PB2.3 -- MC1.13
+  2:  PB2.4 -- MC1.14 -- THR1.95
+  3:  THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2
+}
+`;
+
+  it('S-T21 に TH-T25（直結できる組み合わせ）は、何も言わない', () => {
+    expect(found(`${BASE}${control}`, ['overload-pairing'])).toEqual([]);
+  });
+
+  it('S-T21 に TH-T18 は、直結できないことと、合うサーマルリレーを注意で知らせる', () => {
+    const r = read(`${BASE.replace('mitsubishi.th-t25', 'mitsubishi.th-t18')}${control}`);
+    const issues = r.issues.filter((i) => i.rule === 'overload-pairing');
+    expect(issues.map((i) => `${i.severity} ${i.devices.join(',')}`)).toEqual(['info THR1,MC1']);
+    expect(issues[0].message).toContain('THR1（TH-T18）: MC1（S-T21） の二次側に直結できるサーマルリレーではありません');
+    expect(issues[0].message).toContain('S-T21 に合うサーマルリレー（TH-T25）');
+  });
+
+  it('S-T10 に TH-T18（直結できる組み合わせ）は、何も言わない', () => {
+    const source = `${BASE.replace('mitsubishi.th-t25', 'mitsubishi.th-t18').replace('mitsubishi.s-t21.ac200v', 'mitsubishi.s-t10.ac200v')}${control}`;
+    expect(found(source, ['overload-pairing'])).toEqual([]);
+  });
+});
+
+describe('動かして確かめる: 実物との差を小さくする', () => {
+  it('3 ノッチの切り換えスイッチは、中央（接点がどれも開く位置）から始まり、間の位置を通って動く', () => {
+    // 位置 2 = 連続（自己保持の経路が生きる）、位置 1・中央 = 寸動
+    const source = `${BASE}PB1 = fuji.ar22f0r-11(color=R) "停止"
+PB2 = fuji.ar22f0r-11(color=G) "運転"
+COS1 = omron.a22ns-3bm-g101 "寸動／連続"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- PB1.1
+  1:  PB1.2 -- PB2.3 -- MC1.13
+  5:  MC1.14 -- COS1.P3-3
+  2:  COS1.P3-4 -- PB2.4
+  2:  PB2.4 -- THR1.95
+  3:  THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2
+}
+`;
+    const { sim } = run(source, []);
+    const cos = sim.controls.find((c) => c.device === 'COS1')!;
+    expect(cos.positions).toEqual(['1', '0', '2']);
+    expect(cos.home).toBe('0');
+    // はじめ（中央）は寸動: 離すと切れる。位置 2 にすると自己保持する。1 へ戻すと、中央を通って自己保持が切れる
+    const r = run(source, ['PB2', 'COS1=2', 'PB2', 'COS1=1', 'COS1=1']);
+    expect(r.texts[0]).toContain('離したあと 切れる: MC1・M1');
+    expect(r.texts[2]).toContain('離したあと そのまま');
+    expect(r.texts[3]).toBe('COS1 を 1 にする（0 を通る） → 切れる: MC1・M1');
+    expect(r.texts[4]).toBe('COS1 を 1 にする → いまの位置です');
+  });
+
+  it('2 ノッチ 1a1b の切り換えスイッチ: 位置 1 で 1-2、位置 2 で 3-4 が閉じる（手動／自動）', () => {
+    const source = `${BASE}PB2 = fuji.ar22f0r-11(color=G) "手動運転"
+COS1 = omron.a22ns-2bm-g102 "手動／自動"
+LS1 = generic.float-switch(contact=a) "下限"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- COS1.1
+  R2: COS1.1 -- COS1.3
+  10: COS1.2 -- PB2.3
+  11: COS1.4 -- LS1.BK
+  2:  PB2.4 -- THR1.95
+  2:  LS1.WH -- THR1.95
+  3:  THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2
+}
+`;
+    expect(found(source, ['short-circuit', 'coil-always-on', 'unconnected'])).toEqual([]);
+    // 位置 1（手動）: 押している間だけ動く。位置 2（自動）: 手動のボタンは効かず、フロートスイッチで動く
+    const r = run(source, ['+PB2', '-PB2', 'COS1=2', '+PB2', '+LS1']);
+    expect(r.texts[0]).toContain('入る: MC1・M1');
+    expect(r.texts[3]).toContain('変わらない');
+    expect(r.texts[4]).toContain('入る: MC1・M1');
+  });
+
+  it('寸動ボタン（1a1b）の b 接点で自己保持を切る回路は、接点の切り換わりの早さで結果が変わることを言う', () => {
+    const source = `${BASE}PB1 = fuji.ar22f0r-11(color=R) "停止"
+PB2 = fuji.ar22f0r-11(color=G) "運転"
+PB3 = fuji.ar22f0r-11(color=W) "寸動"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- PB1.1
+  1:  PB1.2 -- PB2.3 -- MC1.13
+  1:  PB2.3 -- PB3.3
+  6:  MC1.14 -- PB3.1
+  2:  PB3.2 -- PB2.4
+  2:  PB2.4 -- PB3.4
+  2:  PB3.4 -- THR1.95
+  4:  THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2
+}
+`;
+    const r = run(source, ['PB3', 'PB1', 'PB2']);
+    expect(r.texts[0]).toContain('離したあと そのまま（※ PB3 の a 接点と b 接点は同時には切り換わりません。切り換わる間にリレー・電磁接触器が落ちると、MC1・M1 が切れます');
+    // ふつうの運転ボタン（a 接点だけ）には付かない
+    expect(r.texts[2]).not.toContain('※');
+    const issues = read(source).issues.filter((i) => i.rule === 'contact-race');
+    expect(issues.map((i) => `${i.severity} ${i.devices[0]}`)).toEqual(['info PB3']);
+    expect(issues[0].message).toContain('PB3（寸動）を離したときに、M1 が入ったままになることがあります');
+  });
+
+  it('自己保持のない運転ボタン（押している間だけ動く）は、注意で知らせる。自己保持があれば出ない', () => {
+    const control = (hold: string) => `${BASE}PB1 = fuji.ar22f0r-11(color=R) "停止"
+PB2 = fuji.ar22f0r-11(color=G) "運転"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- PB1.1
+  1:  PB1.2 -- PB2.3${hold}
+  2:  PB2.4 -- THR1.95
+  3:  THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2
+}
+`;
+    const issues = read(control('')).issues.filter((i) => i.rule === 'run-not-held');
+    expect(issues.map((i) => `${i.severity} ${i.devices.join(',')}`)).toEqual(['info M1,PB2,MC1']);
+    expect(issues[0].message).toContain('PB2（運転）を押している間だけ動き、離すと止まります');
+    expect(found(control(' -- MC1.13\n  2:  MC1.14 -- PB2.4'), ['run-not-held'])).toEqual([]);
+  });
+
+  it('正転・逆転の電磁接触器が両方入った状態は、短絡することを知らせる', () => {
+    const source = `PS1  = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20)
+CP1  = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+MCF  = mitsubishi.s-t10.ac200v "正転"
+MCR  = mitsubishi.s-t10.ac200v "逆転"
+THR1 = mitsubishi.th-t18(heater=3.6)
+M1   = generic.motor.3p(ratedCurrent=3.6)
+PB0  = fuji.ar22f0r-11(color=R) "停止"
+PBF  = fuji.ar22f0r-11(color=G) "正転"
+PBR  = fuji.ar22f0r-11(color=G) "逆転"
+wire KIV 2sq black {
+  PS1.[R, S, T] -- ELB1.[1, 3, 5]
+  ELB1.[2, 4] -- CP1.[1, 3]
+  ELB1.[2, 4, 6] -- MCF.[1/L1, 3/L2, 5/L3]
+  MCF.[1/L1, 3/L2, 5/L3] -- MCR.[1/L1, 3/L2, 5/L3]
+  MCF.[2/T1, 4/T2, 6/T3] -- THR1.[1/L1, 3/L2, 5/L3]
+  MCR.[2/T1, 4/T2, 6/T3] -- THR1.[1/L1, 5/L3, 3/L2]
+  THR1.[2/T1, 4/T2, 6/T3] -- M1.[U, V, W]
+}
+E: PS1.PE -- M1.E green 2sq
+wire KIV 1.25sq red {
+  R2: CP1.2 -- PB0.1
+  1:  PB0.2 -- THR1.95
+  2:  THR1.96 -- PBF.3 -- PBR.3
+  2:  PBF.3 -- MCF.13
+  2:  PBR.3 -- MCR.13
+  3:  PBF.4 -- MCF.14 -- MCF.A1
+  4:  PBR.4 -- MCR.14 -- MCR.A1
+  S2: CP1.4 -- MCF.A2 -- MCR.A2
+}
+`;
+    const r = read(source);
+    const sim = createSimulator(buildModel(r.diagram!, getDeviceDefinition, () => {}));
+    let session = startSession(sim);
+    session = operate(sim, session, sim.controls.find((c) => c.device === 'PBF')!, 'tap').session;
+    expect(session.snap.shorts).toEqual([]);
+    session = operate(sim, session, sim.controls.find((c) => c.device === 'PBR')!, 'tap').session;
+    expect(session.snap.shorts).toEqual(['S相 と T相']);
+  });
+});
