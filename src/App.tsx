@@ -241,6 +241,8 @@ function Editor() {
   const [connecting, setConnecting] = useState(false);
   const [showMarkers, setShowMarkers] = useState(() => loadToggle('conneko.markers'));
   const [showNotes, setShowNotes] = useState(() => loadToggle('conneko.notes'));
+  // 「動きの確認」で動かしているときに、電圧がかかっている機器（図面の上で光らせる）
+  const [energized, setEnergized] = useState<Set<string>>(() => new Set());
   const [picker, setPicker] = useState<null | {
     x: number;
     y: number;
@@ -427,8 +429,8 @@ function Editor() {
       i.devices.forEach((d) => worst(deviceSeverity, d, i.severity));
       i.wires.forEach((w) => worst(wireSeverity, w, i.severity));
     }
-    return { deviceSeverity, wireSeverity, lanes, geometry, issues, params: shownParams, hosts: new Set(bus.groups.keys()), labelLefts, linkPeers, onJump: focusDevice, showMarkers, showNotes };
-  }, [issues, lanes, geometry, shownParams, bus, labelLefts, linkPeers, focusDevice, showMarkers, showNotes]);
+    return { deviceSeverity, wireSeverity, lanes, geometry, issues, params: shownParams, hosts: new Set(bus.groups.keys()), labelLefts, linkPeers, onJump: focusDevice, showMarkers, showNotes, energized };
+  }, [issues, lanes, geometry, shownParams, bus, labelLefts, linkPeers, focusDevice, showMarkers, showNotes, energized]);
 
   // シートごとの最も重い指摘（タブに印を付ける）
   const sheetSeverity = useMemo(() => {
@@ -2248,6 +2250,8 @@ function Editor() {
         <IssuePanel
           issues={issues}
           diagram={diagram}
+          topoKey={topo}
+          onEnergized={setEnergized}
           onSelect={selectIssue}
           onSelectWire={selectWire}
           onJump={focusDevice}

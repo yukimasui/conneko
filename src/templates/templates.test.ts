@@ -201,11 +201,12 @@ describe('組み合わせて配線チェックにかける', () => {
     const source = `${circuitTemplates.map((t) => t.source).join('\n')}\n${AIR_STUB}`;
     const { errors, others } = diagnose(source);
     expect(errors.map((d) => `${d.code}: ${d.message}`)).toEqual([]);
-    expect(others.filter((d) => !ALLOWED_CODES.has(d.code)).map((d) => `${d.code}: ${d.message}`)).toEqual([]);
+    // 非常停止と PLC の両方を入れると、非常停止の状態を PLC の入力へつなぐよう注意が出る（どの入力に入れるかは、使う人が決める。テンプレートの説明にも書いてある）
+    expect(others.filter((d) => !ALLOWED_CODES.has(d.code)).map((d) => d.code)).toEqual(['estop-not-to-plc']);
     // 相手のないリンク: PLC の入出力のうち、センサー・リレー・電磁弁などをつないでいない点。予備なので警告にはならず、注意 1 件にまとまる
     expect(others.filter((d) => d.severity === 'warning').map((d) => d.message)).toEqual([]);
-    expect(others).toHaveLength(1);
-    expect(others[0].message).toBe(
+    expect(others).toHaveLength(2);
+    expect(others.find((d) => d.code === 'link-alone')!.message).toBe(
       '相手のないリンク 11 個: R003〜R007、R202〜R207（電源の取り出し口や、予備の入出力なら、このままでかまいません。つなぐときは、相手の端子にも同じ名前のリンクを付けます）',
     );
     expect(aloneOf(others).spare).toEqual(['R003', 'R004', 'R005', 'R006', 'R007', 'R202', 'R203', 'R204', 'R205', 'R206', 'R207'].sort());

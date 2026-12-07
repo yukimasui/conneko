@@ -11,6 +11,10 @@ type Tab = 'issues' | 'connections' | 'logic';
 interface Props {
   issues: CheckIssue[];
   diagram: Diagram;
+  /** 位置を除いた図面の内容のキー（動きの確認を、機器の移動や選択でやり直さないため） */
+  topoKey: string;
+  /** 「動きの確認」で動かしているときに、電圧がかかっている機器を知らせる */
+  onEnergized: (devices: Set<string>) => void;
   onSelect: (issue: CheckIssue) => void;
   onSelectWire: (id: string) => void;
   onJump: (deviceId: string) => void;
@@ -19,7 +23,7 @@ interface Props {
 }
 
 /** 画面下のパネル（配線チェックの結果、接続リスト、動きの確認） */
-export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, onFix }: Props) {
+export function IssuePanel({ issues, diagram, topoKey, onEnergized, onSelect, onSelectWire, onJump, onFix }: Props) {
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<Tab>('issues');
   const count = (s: Severity) => issues.filter((i) => i.severity === s).length;
@@ -98,7 +102,7 @@ export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, on
         </ul>
       )}
       {open && tab === 'connections' && <ConnectionList diagram={diagram} onSelectWire={onSelectWire} onJump={onJump} />}
-      {open && tab === 'logic' && <LogicList diagram={diagram} errors={count('error')} onJump={onJump} />}
+      {open && tab === 'logic' && <LogicList diagram={diagram} topoKey={topoKey} errors={count('error')} onJump={onJump} onEnergized={onEnergized} />}
     </section>
   );
 }

@@ -95,7 +95,7 @@ function DeviceNodeView({ id, data, selected }: NodeProps<DeviceFlowNode>) {
   const def = getDeviceDefinition(data.deviceType);
   // マウスを乗せている端子（ポップアップを出す）
   const [hover, setHover] = useState<{ id: string; rect: DOMRect } | null>(null);
-  const { deviceSeverity, params: effective, hosts, labelLefts, linkPeers, onJump, showNotes } = useEditorContext();
+  const { deviceSeverity, params: effective, hosts, labelLefts, linkPeers, onJump, showNotes, energized } = useEditorContext();
   const severity = deviceSeverity.get(id);
   const params = effective.get(id) ?? data.params;
   const svg = useMemo(() => (def ? instantiateSvg(def, id, params) : ''), [def, id, params]);
@@ -125,7 +125,7 @@ function DeviceNodeView({ id, data, selected }: NodeProps<DeviceFlowNode>) {
 
   return (
     <div
-      className={`device-node${selected ? ' is-selected' : ''}${severity ? ` has-${severity}` : ''}${data.mount ? ' is-mounted' : ''}${hosts.has(id) ? ' has-mounted' : ''}${def.netLabel ? ' is-link' : ''}${labelBelow(terminals) ? ' is-label-below' : ''}`}
+      className={`device-node${selected ? ' is-selected' : ''}${severity ? ` has-${severity}` : ''}${energized.has(id) ? ' is-energized' : ''}${data.mount ? ' is-mounted' : ''}${hosts.has(id) ? ' has-mounted' : ''}${def.netLabel ? ' is-link' : ''}${labelBelow(terminals) ? ' is-label-below' : ''}`}
       style={{ width: resolved?.width ?? def.width, height: resolved?.height ?? def.height }}
     >
       <div

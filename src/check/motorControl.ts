@@ -15,17 +15,14 @@
  * （安全出力で切る接触器の下流から受電する電源装置は、接触器が開くと出力も止まる）。
  * シーケンスの論理（どの順に動くか）までは見ない。
  */
+import { functionsOf } from '../devices/resolve';
 import { resolveNum } from '../devices/types';
-import { key, loadCurrentOf, netIsWired, UnionFind, wiresOfNet, type DeviceInfo, type Model, type Push, type Supply, type SwitchLink } from './model';
+import { key, loadCurrentOf, netIsWired, wiresOfNet, type DeviceInfo, type Model, type Push, type SwitchLink } from './model';
+import { liveStates, type LiveState } from './live';
 import type { LoadLogic } from './logic';
 import { SETTING_RANGE } from './protection';
 
-interface State {
-  uf: UnionFind;
-  /** 電源につながっているグループ（uf の代表） */
-  live: Set<string>;
-}
-
+type State = LiveState;
 
 const round = (n: number) => Math.round(n * 100) / 100;
 
@@ -38,12 +35,7 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
   /** 機器そのもの（コイル）で動く接点 */
   const own = (s: SwitchLink) => !s.link.actor && !s.link.positions && !s.link.safetyContact;
   const isMainPole = (s: SwitchLink) => s.link.switch === 'NO' && own(s) && (role(s.a) === 'line' || role(s.a) === 'load');
-  /** 受電端子（コイル・電源入力） */
-  const inputsOf = (id: string) => {
-    const d = m.devices.get(id);
-    if (!d) return [];
-    return d.r.terminals.filter((t) => t.role === 'input' && (m.terminals.get(key(id, t.id))?.accepts.length ?? 0) > 0).map((t) => key(id, t.id));
-  };
+  const { inputsOf, stateOf } = liveStates(m);
 
   /** 人が操作する開閉器（コイルで動くもの・安全リレーなどを除く。照光式のランプは受電端子があってもよい） */
   const manual = (id: string) => {
@@ -53,34 +45,6 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
     return !inputsOf(id).length || (elements.length > 0 && elements.every((e) => e.kind === 'lamp'));
   };
 
-  // 電源出力を、元の電源（受電端子のない機器）と、電源装置（受電端子のある機器）に分ける
-  const origin: string[] = [];
-  const derived = new Map<string, Supply[]>();
-  for (const [k, s] of m.supplies) {
-    if (s.conductor === 'PE') continue;
-    if (inputsOf(s.device).length) derived.set(s.device, [...(derived.get(s.device) ?? []), s]);
-    else origin.push(k);
-  }
-
-  /** closed の接点を閉じた状態。off の機器の OSSD 出力は止まっているとみなす */
-  const stateOf = (closed: (s: SwitchLink) => boolean, off?: Set<string>): State => {
-    const uf = new UnionFind();
-    for (const s of m.switchLinks) if (closed(s)) uf.union(root(s.a), root(s.b));
-    const group = (k: string) => uf.find(root(k));
-    const live = new Set(origin.map(group));
-    const pending = new Map(derived);
-    for (let changed = true; changed; ) {
-      changed = false;
-      for (const [device, supplies] of pending) {
-        const inputs = inputsOf(device);
-        if (inputs.filter((k) => live.has(group(k))).length < Math.min(2, inputs.length)) continue;
-        for (const s of supplies) if (!(off?.has(device) && s.kind === 'ossd')) live.add(group(s.terminal));
-        pending.delete(device);
-        changed = true;
-      }
-    }
-    return { uf, live };
-  };
   /** 電源につながっている受電端子の、電位のグループ */
   const liveGroups = (st: State, id: string) => inputsOf(id).map((k) => st.uf.find(root(k))).filter((g) => st.live.has(g));
   /** 受電端子の 2 つ以上に電源が来ている（接点をすべて閉じた状態の判定に使う。相の入れ替えで電位がまとまっても数える） */
@@ -299,6 +263,60 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
         wires: [...new Set([s.a, s.b].flatMap((t) => m.wiresAt.get(t)?.map((w) => w.id) ?? []))],
         key: k,
       });
+    }
+  }
+
+  // --- 非常停止・安全機器の状態が、PLC の入力に入っているか ---
+  // PLC の出力でコイル（リレー・接触器・電磁弁）を動かしているのに、非常停止で止まったことが PLC に分からないと、
+  // 出力が入ったままになり、解除・リセットしたときに再び動く
+  {
+    const plcOut = (x: { id: string; device: string }) => x.id.startsWith('out:') && m.devices.get(x.device)?.def.category === 'plc';
+    const driven = logic.filter((l) => l.load === 'coil' && l.kind === 'when' && l.terms.some((t) => t.some(plcOut)));
+    const wired = (id: string) => m.switchLinks.some((s) => s.device === id && netIsWired(m, s.a) && netIsWired(m, s.b));
+    const estops = [...m.devices.values()].filter((d) => ['emergency', 'pull'].includes(d.def.schematic?.actuator ?? '') && wired(d.device.id)).map((d) => d.device.id);
+    // セーフティリレーユニットなど（コイル・電源で動く安全機器で、接点の出力があるもの）
+    const relays = [...m.devices.values()].filter((d) => d.def.category === 'safety' && !manual(d.device.id) && wired(d.device.id)).map((d) => d.device.id);
+    const plcs = [...m.devices.values()].filter((d) => d.def.category === 'plc');
+    const points = plcs.flatMap((d) => [...d.r.terminals, ...d.r.pins].filter((t) => t.signal?.dir === 'in' && !functionsOf(t).length).map((t) => key(d.device.id, t.id)));
+    if (driven.length && (estops.length || relays.length)) {
+      // 非常停止・安全機器と、その接点がなければ励磁されないコイル
+      const rows = new Map(logic.filter((l) => l.load === 'coil' && l.kind === 'when' && !l.part).map((l) => [l.device, l] as const));
+      const stops = new Set([...estops, ...relays]);
+      for (let changed = true; changed; ) {
+        changed = false;
+        for (const [id, l] of rows) {
+          if (stops.has(id) || !l.terms.every((t) => t.some((x) => !x.actor && stops.has(x.device)))) continue;
+          stops.add(id);
+          changed = true;
+        }
+      }
+      const rel = new Set(relays);
+      const es = new Set(estops);
+      // 運転中（非常停止を押していない・安全出力が入っている）と、止まったときとで、接点の状態を入れ替える
+      const at = (stopped: boolean) =>
+        stateOf((s) => {
+          if (es.has(s.device)) return (s.link.switch === 'NC') !== stopped;
+          if (rel.has(s.device)) return (s.link.switch === 'NC') === stopped;
+          if (stops.has(s.device) && own(s)) return (s.link.switch === 'NC') === stopped;
+          return true;
+        }, stopped ? rel : undefined);
+      const [run, halt] = [at(false), at(true)];
+      const lit = (st: State, k: string) => st.live.has(st.uf.find(root(k)));
+      // PLC の電源が非常停止で切れるなら、出力も切れる
+      const plcKept = plcs.some((d) => fed(halt, d.device.id));
+      if (plcKept && !points.some((k) => netIsWired(m, k) && lit(run, k) !== lit(halt, k))) {
+        const who = estops.length ? `非常停止 ${estops.join('・')}` : `安全機器 ${relays.join('・')}`;
+        const loads = [...new Set(driven.map((l) => l.device))];
+        const how = relays.length ? `${relays.join('・')} の補助接点か、安全出力で切る接触器の補助接点` : `${estops.join('・')} の空いている接点`;
+        push({
+          severity: 'info',
+          rule: 'estop-not-to-plc',
+          message: `${who} の状態が、PLC の入力に入っていません。PLC は止まったことが分からないので、出力（${loads.slice(0, 4).join('・')}${loads.length > 4 ? ' など' : ''}）を入れたままにすると、解除・リセットしたときに再び動くことがあります（${how}を PLC の入力につなぎ、プログラムで、止まっている間は出力を切ります）`,
+          devices: [...plcs.map((d) => d.device.id), ...estops, ...relays],
+          wires: [],
+          key: 'estop-not-to-plc',
+        });
+      }
     }
   }
 

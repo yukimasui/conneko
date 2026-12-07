@@ -1,0 +1,363 @@
+/**
+ * 動かして確かめる（シミュレーション）。押しボタン・非常停止・PLC の出力などを操作したときに、
+ * どのコイル・表示灯・電磁弁・電動機に電圧がかかるかを、配線から順に求める。
+ *
+ * 配線チェックと動きの読み返しは「意図した動きかどうか」を判定できないので、書いた人が実際に操作して確かめられるようにする
+ * （運転を押して離しても入ったままか、停止で切れるか、非常停止で止まるか、解除しただけで動かないか）。
+ *
+ * 求め方: 操作と、いま励磁されているコイルから、接点の開閉を決める → 電源の来ている線を求める（live.ts）→ 励磁されるコイルを求める、
+ * を落ち着くまで繰り返す。切れるコイルを先に、入るコイルは 1 つずつ動かす（同時に入れようとした正転・逆転は、先の 1 台だけが入る）。
+ *
+ * 見ないもの: PLC のプログラム（出力は、人が ON / OFF する）、タイマーの時間（「時間がたつ」を人が進める）、接点の動作の時間差、機械的な連動、
+ * セーフティリレーの中の細かい動き（安全入力がすべて入り、フィードバック・リセットのループが閉じたときに入り、安全入力が切れると切れる、とみなす）。
+ */
+import { functionsOf } from '../devices/resolve';
+import { liveStates, type LiveState } from './live';
+import { internalLoadsOf, isManualSwitch, isMechanicalActor, loadLogic, loadName, type LoadKind, type LoadLogic } from './logic';
+import { key, netIsWired, terminalName, type Model, type SwitchLink } from './model';
+import { isAdjustableOverload } from './protection';
+
+export interface SimControl {
+  /** 操作の ID（機器名、機器名[部分]、out:<端子キー>（出力）、time:<機器名>（限時）） */
+  id: string;
+  /** 表示名（機器名、出力の名前） */
+  label: string;
+  device: string;
+  /** 機器の名称・コメント */
+  note: string;
+  /**
+   * - momentary: 押しボタン（押している間だけ動作する）
+   * - toggle: 入れたままになるもの（非常停止、セレクタ、リミットスイッチ、センサーの検出）
+   * - selector: 位置を選ぶスイッチ
+   * - output: PLC・センサーの出力（ON / OFF）
+   * - trip: サーマルリレーのトリップ
+   * - timer: タイマーの限時（「時間がたつ」を進める。操作ではなく、出来事）
+   */
+  kind: 'momentary' | 'toggle' | 'selector' | 'output' | 'trip' | 'timer';
+  /** selector の位置 */
+  positions?: string[];
+  /** 動作させる・戻すときの言い方（機器名に続ける。例: 「を押す」「がトリップする」） */
+  onText: string;
+  offText: string;
+  /** 動作させている間の、短い状態の名前（例: 押している、ON、トリップ） */
+  onLabel: string;
+}
+
+/** 人が決める操作の状態 */
+export interface SimInput {
+  /** 動作させている操作（押している・入れている・ON にしている・トリップさせている） */
+  on: ReadonlySet<string>;
+  /** セレクタの位置（機器名 → 位置。なければ最初の位置） */
+  positions?: ReadonlyMap<string, string>;
+}
+
+/** 回路が覚えている状態 */
+export interface SimState {
+  /** 励磁されているコイル（機器名、または 機器名[部分]） */
+  coils: Set<string>;
+  /** 入っている安全機器（セーフティリレーユニットなど） */
+  safety: Set<string>;
+  /** 限時がたった限時動作（オンディレー）のタイマー */
+  elapsed: Set<string>;
+  /** 接点がまだ動作したままの限時復帰（オフディレー）のタイマー */
+  held: Set<string>;
+}
+
+export interface SimLoad {
+  /** 機器名（機器の中の負荷は、機器名（部分）） */
+  name: string;
+  device: string;
+  note: string;
+  load: LoadKind;
+  on: boolean;
+}
+
+export interface SimPoint {
+  /** PLC の入力の名前（例: IN1.R000） */
+  name: string;
+  device: string;
+  on: boolean;
+}
+
+export interface SimSnapshot {
+  state: SimState;
+  /** 動かす・表示する負荷（コイル・表示灯・ブザー・電磁弁・電動機）に、電圧がかかっているか */
+  loads: SimLoad[];
+  /** 電線をつないだ PLC の入力に、信号が入っているか */
+  inputs: SimPoint[];
+  /** 落ち着いたか（false: 入り切りを繰り返す。flutter に、繰り返しているコイル） */
+  stable: boolean;
+  flutter: string[];
+}
+
+export interface Simulator {
+  controls: SimControl[];
+  /** 何も操作していない最初の状態 */
+  start(input?: SimInput): SimSnapshot;
+  /** 操作を変えたあと、落ち着くまで進める */
+  step(input: SimInput, prev: SimState): SimSnapshot;
+  /** タイマーの時間がたつ（限時動作は、励磁中なら接点が動作する。限時復帰は、励磁が切れていれば接点が戻る） */
+  elapse(timer: string, input: SimInput, prev: SimState): SimSnapshot;
+}
+
+type Words = Pick<SimControl, 'onText' | 'offText' | 'onLabel'>;
+const WORDS = {
+  momentary: { onText: 'を押したままにする', offText: 'を離す', onLabel: '押したまま' },
+  emergency: { onText: 'を押す', offText: 'を戻す（解除する）', onLabel: '押している' },
+  selector: { onText: 'を切り換える', offText: 'を戻す', onLabel: '切り換え中' },
+  limit: { onText: 'が動作する', offText: 'が戻る', onLabel: '動作中' },
+  sensor: { onText: 'が検出する', offText: 'が検出をやめる', onLabel: '検出中' },
+  ossd: { onText: 'を遮る', offText: 'を遮るのをやめる', onLabel: '遮っている' },
+  output: { onText: 'を ON にする', offText: 'を OFF にする', onLabel: 'ON' },
+  trip: { onText: 'がトリップする', offText: 'をリセットする', onLabel: 'トリップ' },
+  other: { onText: 'を動作させる', offText: 'を戻す', onLabel: '動作中' },
+  none: { onText: '', offText: '', onLabel: '' },
+} satisfies Record<string, Words>;
+
+const emptyState = (): SimState => ({ coils: new Set(), safety: new Set(), elapsed: new Set(), held: new Set() });
+const copy = (s: SimState): SimState => ({ coils: new Set(s.coils), safety: new Set(s.safety), elapsed: new Set(s.elapsed), held: new Set(s.held) });
+const natural = (a: string, b: string) => a.localeCompare(b, 'ja', { numeric: true });
+
+export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Simulator {
+  const { inputsOf, stateOf } = liveStates(m);
+  const root = (k: string) => m.fixed.find(k);
+  const wired = (s: SwitchLink) => netIsWired(m, s.a) || netIsWired(m, s.b);
+  const note = (id: string) => {
+    const info = m.devices.get(id);
+    return info?.device.note || info?.def.name || '';
+  };
+
+  // --- 接点を動かすもの: コイル・安全機器・人が操作するもの ---
+  /** コイルの単位（機器名、または 機器名[部分]）→ コイルの端子 */
+  const coilUnits = new Map<string, string[]>();
+  const safetyUnits = new Set<string>();
+  const controls = new Map<string, SimControl>();
+  const timers = new Map<string, { on: boolean; off: boolean }>();
+  const ossd = new Set([...m.supplies.values()].filter((s) => s.kind === 'ossd').map((s) => s.device));
+
+  // PLC の出力は、負荷の条件に出てくるものだけを、操作できるものに並べる（つないだだけの予備の出力点は出さない）
+  const usedOutputs = new Set(logic.flatMap((l) => l.terms.flat().map((x) => x.id)));
+  const anyComplex = logic.some((l) => l.kind === 'complex');
+
+  const unitOf = (s: SwitchLink) => (s.link.actor ? `${s.device}[${s.link.actor}]` : s.device);
+  for (const s of m.switchLinks) {
+    const l = s.link;
+    const info = m.devices.get(s.device);
+    if (!info || !wired(s) || l.safetyContact) continue;
+    if (l.switch === 'output') {
+      const id = `out:${s.a}`;
+      const sensor = info.def.category !== 'plc';
+      // センサーの出力は、PLC の入力へ行くだけでも並べる
+      if (controls.has(id) || !(sensor || usedOutputs.has(id) || anyComplex)) continue;
+      // センサーは機器名で呼ぶ。出力がいくつかある機器（シリンダのオートスイッチなど）は、端子の名前も付ける
+      const single = m.switchLinks.filter((x) => x.device === s.device && x.link.switch === 'output' && wired(x)).length === 1;
+      const label = sensor && single ? s.device : terminalName(m, s.a).split(/[\s(（]/)[0];
+      controls.set(id, { id, label, device: s.device, note: info.device.comments?.[m.terminals.get(s.a)?.terminal.id ?? ''] || note(s.device), kind: 'output', ...(sensor ? { ...WORDS.sensor, onText: 'が検出する（出力 ON）', offText: 'が検出をやめる（出力 OFF）' } : WORDS.output) });
+      continue;
+    }
+    if (l.positions?.length) {
+      const c = controls.get(s.device) ?? { id: s.device, label: s.device, device: s.device, note: note(s.device), kind: 'selector' as const, positions: [], ...WORDS.none };
+      for (const p of l.positions) if (!c.positions!.includes(p)) c.positions!.push(p);
+      controls.set(s.device, c);
+      continue;
+    }
+    const unit = unitOf(s);
+    if (l.timed) {
+      const t = timers.get(s.device) ?? { on: false, off: false };
+      if (l.timed === 'on-delay') t.on = true;
+      else t.off = true;
+      timers.set(s.device, t);
+    }
+    if (coilUnits.has(unit) || safetyUnits.has(unit) || controls.has(unit)) continue;
+    if (l.actor) {
+      const part = internalLoadsOf(info).find((x) => x.id === l.actor);
+      const terminals = part?.terminals ?? [];
+      if (part && !isMechanicalActor(info, terminals)) coilUnits.set(unit, terminals.map((t) => key(s.device, t)));
+      else controls.set(unit, { id: unit, label: `${s.device}（${(part?.label ?? l.actor).split(/[（(]/)[0]}）`, device: s.device, note: note(s.device), kind: 'trip', ...WORDS.trip });
+      continue;
+    }
+    const manual = isManualSwitch(m, info);
+    const category = info.def.category;
+    if (category === 'safety' && !manual) safetyUnits.add(unit);
+    else if (category !== 'sensor' && !manual && inputsOf(s.device).length >= 2) coilUnits.set(unit, inputsOf(s.device));
+    else {
+      const actuator = info.def.schematic?.actuator;
+      const kind: SimControl['kind'] = isAdjustableOverload(info.def) || actuator === 'thermal' ? 'trip' : actuator === 'pushbutton' || (!actuator && category === 'control') ? 'momentary' : 'toggle';
+      const words =
+        kind === 'trip' ? WORDS.trip : kind === 'momentary' ? WORDS.momentary : actuator === 'emergency' || actuator === 'pull' ? WORDS.emergency : actuator === 'selector' ? WORDS.selector : actuator === 'limit' ? WORDS.limit : category === 'sensor' ? WORDS.sensor : WORDS.other;
+      controls.set(unit, { id: unit, label: s.device, device: s.device, note: note(s.device), kind, ...words });
+    }
+  }
+  // 安全センサー（OSSD 出力）: 遮ると、出力が止まる
+  for (const id of ossd) if (!controls.has(id) && !safetyUnits.has(id)) controls.set(id, { id, label: id, device: id, note: note(id), kind: 'toggle', ...WORDS.ossd });
+  for (const [id, t] of timers) if (coilUnits.has(id) && (t.on || t.off)) controls.set(`time:${id}`, { id: `time:${id}`, label: id, device: id, note: note(id), kind: 'timer', ...WORDS.none });
+
+  const order: Record<SimControl['kind'], number> = { momentary: 0, toggle: 1, selector: 2, trip: 3, timer: 4, output: 5 };
+  const controlList = [...controls.values()].sort((a, b) => order[a.kind] - order[b.kind] || natural(a.label, b.label));
+
+  // --- 安全機器の端子 ---
+  const safetyTerminals = new Map(
+    [...safetyUnits].map((id) => {
+      const r = m.devices.get(id)!.r;
+      const keys = (fns: string[]) => r.terminals.filter((t) => functionsOf(t).some((f) => fns.includes(f)) && netIsWired(m, key(id, t.id))).map((t) => key(id, t.id));
+      return [id, { inputs: keys(['safety-input']), loop: keys(['edm', 'reset']) }] as const;
+    }),
+  );
+
+  // --- PLC の入力 ---
+  const points = [...m.devices.values()]
+    .filter((d) => d.def.category === 'plc')
+    .flatMap((d) => [...d.r.terminals, ...d.r.pins].filter((t) => t.signal?.dir === 'in' && !functionsOf(t).length).map((t) => key(d.device.id, t.id)))
+    .filter((k) => netIsWired(m, k));
+
+  const rows = logic.filter((l) => l.actuator);
+
+  /** いまの操作と状態で、接点が閉じているか */
+  const closed = (s: SwitchLink, input: SimInput, st: SimState): boolean => {
+    const l = s.link;
+    if (l.switch === 'output') return input.on.has(`out:${s.a}`);
+    if (l.positions?.length) return l.positions.includes(input.positions?.get(s.device) ?? controls.get(s.device)?.positions?.[0] ?? '');
+    if (l.safetyContact) return true;
+    const unit = unitOf(s);
+    let active: boolean;
+    if (safetyUnits.has(unit)) active = st.safety.has(unit);
+    else if (coilUnits.has(unit)) {
+      active = st.coils.has(unit);
+      if (l.timed === 'on-delay') active = active && st.elapsed.has(s.device);
+      if (l.timed === 'off-delay') active = active || st.held.has(s.device);
+    } else active = input.on.has(unit);
+    return l.switch === 'NC' ? !active : active;
+  };
+
+  const liveOf = (input: SimInput, st: SimState) => {
+    const off = new Set([...ossd].filter((id) => input.on.has(id)));
+    return stateOf((s) => closed(s, input, st), off);
+  };
+  const group = (live: LiveState, k: string) => live.uf.find(root(k));
+  const lit = (live: LiveState, k: string) => live.live.has(group(live, k));
+  /** 端子に、別々の電位の電源が来ている */
+  const energized = (live: LiveState, terminals: string[]) => new Set(terminals.map((k) => group(live, k)).filter((g) => live.live.has(g))).size >= 2;
+
+  const safetyOn = (live: LiveState, id: string, was: boolean) => {
+    const power = inputsOf(id);
+    if (power.length >= 2 && !energized(live, power)) return false;
+    const t = safetyTerminals.get(id)!;
+    if (!t.inputs.length || !t.inputs.every((k) => lit(live, k))) return false;
+    if (was) return true;
+    // フィードバック・リセットの端子: 電源が来ているか、相手の端子と（閉じた接点を通って）つながっている
+    return t.loop.every((k) => lit(live, k) || t.loop.some((x) => x !== k && group(live, x) === group(live, k)));
+  };
+
+  const settle = (input: SimInput, prev: SimState): SimSnapshot => {
+    const st = copy(prev);
+    const limit = 3 * (coilUnits.size + safetyUnits.size) + 12;
+    const recent: string[] = [];
+    let stable = false;
+    let live = liveOf(input, st);
+    for (let i = 0; i < limit; i++) {
+      const wantSafety = new Set([...safetyUnits].filter((id) => safetyOn(live, id, st.safety.has(id))));
+      const wantCoils = new Set([...coilUnits].filter(([, terminals]) => energized(live, terminals)).map(([u]) => u));
+      const drops = [...[...st.safety].filter((u) => !wantSafety.has(u)).map((u) => ['safety', u] as const), ...[...st.coils].filter((u) => !wantCoils.has(u)).map((u) => ['coils', u] as const)];
+      const picks = [...[...wantSafety].filter((u) => !st.safety.has(u)).map((u) => ['safety', u] as const), ...[...wantCoils].filter((u) => !st.coils.has(u)).map((u) => ['coils', u] as const)];
+      if (!drops.length && !picks.length) {
+        stable = true;
+        break;
+      }
+      // 切れるものを先に、入るものは 1 つずつ
+      if (drops.length) for (const [k, u] of drops) (st[k].delete(u), recent.push(u));
+      else (st[picks[0][0]].add(picks[0][1]), recent.push(picks[0][1]));
+      // 限時動作は、励磁が切れると戻る。限時復帰は、励磁されると接点が動作する
+      for (const [id, t] of timers) {
+        if (!st.coils.has(id)) st.elapsed.delete(id);
+        else if (t.off) st.held.add(id);
+      }
+      live = liveOf(input, st);
+    }
+    return {
+      state: st,
+      loads: rows.map((l) => ({ name: loadName(l), device: l.device, note: note(l.device), load: l.load, on: energized(live, l.terminals) })),
+      inputs: points.map((k) => ({ name: terminalName(m, k).split(/[\s(（]/)[0], device: k.split(':')[0], on: lit(live, k) })),
+      stable,
+      flutter: stable ? [] : [...new Set(recent.slice(-8))],
+    };
+  };
+
+  return {
+    controls: controlList,
+    start: (input = { on: new Set() }) => settle(input, emptyState()),
+    step: settle,
+    elapse: (timer, input, prev) => {
+      const st = copy(prev);
+      const id = timer.replace(/^time:/, '');
+      const t = timers.get(id);
+      if (t?.on && st.coils.has(id)) st.elapsed.add(id);
+      if (t?.off && !st.coils.has(id)) st.held.delete(id);
+      return settle(input, st);
+    },
+  };
+}
+
+/** 操作の続き（いまの操作の状態と、回路の状態） */
+export interface SimSession {
+  on: Set<string>;
+  positions: Map<string, string>;
+  snap: SimSnapshot;
+}
+
+/**
+ * - tap: 押しボタンは「押して離す」。ほかは、入・切の切り替え
+ * - on / off: 動作させたままにする / 戻す
+ * - elapse: タイマーの時間がたつ
+ * - position: セレクタの位置を選ぶ
+ */
+export type SimAction = 'tap' | 'on' | 'off' | 'elapse' | { position: string };
+
+export function startSession(sim: Simulator): SimSession {
+  const on = new Set<string>();
+  const positions = new Map<string, string>();
+  return { on, positions, snap: sim.start({ on, positions }) };
+}
+
+/** 2 つの状態の間で、電圧がかかるようになった・かからなくなった負荷 */
+export function changeText(before: SimSnapshot, after: SimSnapshot): string {
+  const was = new Set(before.loads.filter((l) => l.on).map((l) => l.name));
+  const is = new Set(after.loads.filter((l) => l.on).map((l) => l.name));
+  const up = after.loads.filter((l) => l.on && !was.has(l.name)).map((l) => l.name);
+  const down = before.loads.filter((l) => l.on && !is.has(l.name)).map((l) => l.name);
+  if (!up.length && !down.length) return '変わらない';
+  return [up.length ? `入る: ${up.join('・')}` : '', down.length ? `切れる: ${down.join('・')}` : ''].filter(Boolean).join(' / ');
+}
+
+/** 操作を 1 つ行う。戻り値の text は、何をして、何が変わったか */
+export function operate(sim: Simulator, session: SimSession, c: SimControl, action: SimAction): { session: SimSession; text: string } {
+  const on = new Set(session.on);
+  const positions = new Map(session.positions);
+  const input = () => ({ on: new Set(on), positions: new Map(positions) });
+  const before = session.snap;
+  if (c.kind === 'selector') {
+    const pos = typeof action === 'object' ? action.position : c.positions![(c.positions!.indexOf(positions.get(c.device) ?? c.positions![0]) + 1) % c.positions!.length];
+    positions.set(c.device, pos);
+    const snap = sim.step(input(), before.state);
+    return { session: { on, positions, snap }, text: `${c.label} を ${pos} にする → ${changeText(before, snap)}` };
+  }
+  if (c.kind === 'timer') {
+    const snap = sim.elapse(c.id, input(), before.state);
+    return { session: { on, positions, snap }, text: `${c.label} の時間がたつ → ${changeText(before, snap)}` };
+  }
+  if (c.kind === 'momentary' && action === 'tap') {
+    on.add(c.id);
+    const pressed = sim.step(input(), before.state);
+    on.delete(c.id);
+    const snap = sim.step(input(), pressed.state);
+    const after = changeText(pressed, snap);
+    return {
+      session: { on, positions, snap },
+      text: `${c.label} を押して離す → 押している間 ${changeText(before, pressed)}${pressed.stable ? '' : `（${pressed.flutter.join('・')} が入り切りを繰り返す）`}、離したあと ${after === '変わらない' ? 'そのまま' : after}`,
+    };
+  }
+  const to = action === 'on' ? true : action === 'off' ? false : !on.has(c.id);
+  if (to) on.add(c.id);
+  else on.delete(c.id);
+  const snap = sim.step(input(), before.state);
+  return { session: { on, positions, snap }, text: `${c.label} ${to ? c.onText : c.offText} → ${changeText(before, snap)}` };
+}

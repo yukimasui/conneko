@@ -376,6 +376,14 @@ textarea {
 .device-node.is-selected .device-node__svg {
   filter: drop-shadow(0 0 0 2px var(--accent)) drop-shadow(0 0 6px rgba(37, 99, 235, 0.7));
 }
+/* 「動きの確認」で動かしているときに、電圧がかかっている機器 */
+.device-node.is-energized .device-node__svg {
+  filter: drop-shadow(0 0 3px rgba(245, 158, 11, 1)) drop-shadow(0 0 9px rgba(245, 158, 11, 0.75));
+}
+.device-node.is-energized .device-node__label {
+  background: #fde68a;
+  box-shadow: 0 0 0 1px #f59e0b;
+}
 .device-node.has-error .device-node__label {
   background: #fee2e2;
   color: var(--error);
@@ -3620,4 +3628,86 @@ kbd {
 .modal__actions > button:disabled:not(.primary) {
   opacity: 0.5;
   cursor: default;
+}
+
+/* 動かして確かめる（動きの確認の上の操作ボタン） */
+.sim {
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--border);
+  background: #fffbeb;
+}
+.sim__head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sim__title {
+  font-weight: 600;
+}
+.sim__reset {
+  margin-left: auto;
+  font-size: 12px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+.sim__controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.sim__pair {
+  display: inline-flex;
+}
+.sim__pair .sim__chip:first-child {
+  border-radius: 14px 0 0 14px;
+}
+.sim__pair .sim__hold {
+  border-left: 0;
+  border-radius: 0 14px 14px 0;
+  color: var(--muted, #6b7280);
+  padding: 3px 8px;
+}
+.sim__chip {
+  font-size: 12px;
+  padding: 3px 10px;
+  border: 1px solid #d6b45a;
+  border-radius: 14px;
+  background: #fff;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sim__chip:hover {
+  background: #fef3c7;
+}
+.sim__chip:active {
+  background: #fde68a;
+}
+.sim__chip.is-on {
+  background: #f59e0b;
+  border-color: #b45309;
+  color: #fff;
+  font-weight: 600;
+}
+.sim__select select {
+  margin-left: 6px;
+  font-size: 12px;
+}
+.sim__last {
+  margin-top: 6px;
+}
+.conn-table th.sim__col {
+  width: 22px;
+}
+.conn-table td.sim__lamp {
+  width: 22px;
+  text-align: center;
+  color: #c4c9d1;
+}
+.conn-table td.sim__lamp.is-on {
+  color: #f59e0b;
 }

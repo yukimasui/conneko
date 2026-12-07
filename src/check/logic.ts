@@ -79,7 +79,7 @@ interface Path {
 }
 
 /** 機器の中の負荷（internalLoads）。パラメータで変わるものは、その機器の値で求める */
-function internalLoadsOf(info: DeviceInfo | undefined) {
+export function internalLoadsOf(info: DeviceInfo | undefined) {
   if (!info) return [];
   const { def, r } = info;
   return typeof def.internalLoads === 'function' ? def.internalLoads(r.params) : (def.internalLoads ?? []);
@@ -89,7 +89,7 @@ function internalLoadsOf(info: DeviceInfo | undefined) {
  * 電気の負荷でない動作の単位か（電磁開閉器のサーマルリレーのトリップなど）。
  * 接点の両端をそのまま端子にした internalLoads は、接点を別に動かすための目印で、電圧をかけて動かすコイルではない。
  */
-function isMechanicalActor(info: DeviceInfo, terminals: readonly string[]): boolean {
+export function isMechanicalActor(info: DeviceInfo, terminals: readonly string[]): boolean {
   return info.r.links.some((l) => !!l.switch && terminals.includes(l.from) && terminals.includes(l.to));
 }
 
@@ -536,5 +536,98 @@ export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLo
       });
       break;
     }
+  }
+
+  // --- 接点の取り違え（自己保持・片側だけの b 接点・表示灯の名前と接点） ---
+  // 条件の式から、動きの誤りを推しはかる。意図は図面から分からないので、形がはっきりしているものだけを言う
+  const coilRows = new Map(logic.filter((l) => l.load === 'coil' && l.kind === 'when' && !l.part).map((l) => [l.device, l] as const));
+  /** リレー・電磁接触器のコイルで動く、限時でない接点 */
+  const plain = (x: LogicLiteral) => !!x.contact && !x.actor && !x.timed && coilRows.has(x.device) && !manual(x.device);
+  const selfHeld = (id: string) => !!coilRows.get(id)?.terms.some((t) => t.some((x) => x.device === id && x.contact === 'a' && plain(x)));
+  /** a のコイルの条件が、b の接点に（ほかのリレーを介しても）よっているか */
+  const dependsOn = (a: string, b: string, seen = new Set<string>()): boolean => {
+    if (a === b) return true;
+    if (seen.has(a)) return false;
+    seen.add(a);
+    return !!coilRows.get(a)?.terms.flat().some((x) => plain(x) && dependsOn(x.device, b, seen));
+  };
+  const inAll = (l: LoadLogic, x: LogicLiteral) => l.terms.every((t) => t.some((y) => y.id === x.id));
+
+  for (const [id, l] of coilRows) {
+    // 自己保持に、別の（それ自身が自己保持する）機器の a 接点を使っている:
+    // 運転ボタンの a 接点だけを別の機器の a 接点に置き換えた経路があり、自分の a 接点がどこにもない
+    if (!selfHeld(id)) {
+      for (const s of l.terms) {
+        const starts = s.filter((x) => x.contact === 'a' && manual(x.device));
+        if (starts.length !== 1) continue;
+        const rest = new Set(s.filter((x) => x !== starts[0]).map((x) => x.id));
+        const q = l.terms
+          .map((t) => (t !== s && t.length === s.length ? t.filter((x) => !rest.has(x.id)) : []))
+          .map((d) => (d.length === 1 ? d[0] : undefined))
+          // 同じ運転ボタンと自己保持の並列から、いくつかのコイルへ分けている回路（スターデルタの主・スター・タイマーなど）は、相手のコイルの条件にも同じ運転ボタンが入る
+          .find((x) => !!x && x.contact === 'a' && plain(x) && x.device !== id && selfHeld(x.device) && !dependsOn(x.device, id) && !coilRows.get(x.device)!.terms.flat().some((y) => y.device === starts[0].device));
+        if (!q) continue;
+        const pb = starts[0].device;
+        const power = contactors.has(id) && contactors.has(q.device);
+        push({
+          severity: power ? 'warning' : 'info',
+          rule: 'hold-other-device',
+          message: `${id}: 運転ボタン ${pb} と並列に入っているのは ${q.device} の a 接点で、${id} 自身の a 接点ではありません。${id} は自己保持せず（${pb} を離すと切れます）、${q.device} が入っている間は、${pb} を押さなくても入ります。${id} の自己保持なら、${id} の補助 a 接点を ${pb} と並列につなぎます${power ? '' : `（${q.device} が入っている間だけ動かす意図なら、このままでかまいません）`}`,
+          devices: [id, q.device, pb],
+          wires: [],
+          key: `hold-other-device:${id}`,
+        });
+        break;
+      }
+    }
+    // 電磁接触器のコイルに、別の電磁接触器の b 接点が片側だけ入っている（順序起動の a 接点との取り違え、または相手側の入れ忘れ）。
+    // 同時に入ると短絡する組は interlock-missing が言う（checkDiagram で、重なるほうを除く）
+    if (!contactors.has(id)) continue;
+    for (const q of l.terms[0] ?? []) {
+      if (q.contact !== 'b' || !plain(q) || q.device === id || !contactors.has(q.device) || !inAll(l, q)) continue;
+      const other = coilRows.get(q.device);
+      if (!other || other.terms.every((t) => t.some((y) => y.device === id && y.contact === 'b' && plain(y)))) continue;
+      push({
+        severity: 'info',
+        rule: 'one-sided-nc',
+        message: `${id}: ${q.device} の b 接点が直列に入っているので、${q.device} が入っている間は ${id} が入りません（${q.device} のコイルの回路には ${id} の b 接点がなく、片側だけです）。${q.device} が入ってから ${id} を入れる順序起動なら、b 接点でなく a 接点を使います。同時に入れないためのインタロックなら、${q.device} のコイルの回路にも ${id} の b 接点を入れます（${q.device} を優先して ${id} を止める意図なら、このままでかまいません）`,
+        devices: [id, q.device],
+        wires: [],
+        key: `one-sided-nc:${id}:${q.device}`,
+      });
+    }
+  }
+
+  // 表示灯の名前（運転・停止）と、通っている接点（a・b）が合っていない
+  const RUN = /運転|稼働|稼動|動作中|RUN/i;
+  const NOT_RUN = /停止|準備|可|異常|故障|過負荷|トリップ|警報|非常|待機|切|完了|選択|モード|手動|自動|STOP|OFF/i;
+  const STOP = /停止|STOP/i;
+  const NOT_STOP = /非常|運転|異常|故障|一時|RUN/i;
+  for (const l of logic) {
+    if (l.load !== 'lamp' || l.kind !== 'when' || !l.terms.length) continue;
+    const note = (m.devices.get(l.device)?.device.note ?? '').trim();
+    if (!note) continue;
+    const run = RUN.test(note) && !NOT_RUN.test(note);
+    const stop = STOP.test(note) && !NOT_STOP.test(note);
+    if (!run && !stop) continue;
+    // PLC・センサーの出力で点ける表示灯は、プログラムで決まるので見ない
+    if (l.terms.flat().some((x) => !x.contact)) continue;
+    const want = run ? 'a' : 'b';
+    if (l.terms.flat().some((x) => x.contact === want && plain(x))) continue;
+    const q = l.terms[0].find((x) => x.contact !== want && plain(x) && inAll(l, x));
+    if (!q) continue;
+    // 停止の表示灯をリレーの a 接点で点けるのは、PLC などで動かすリレーならふつうにあるので、電磁接触器だけを見る
+    const power = contactors.has(q.device);
+    if (!power && stop) continue;
+    push({
+      severity: power ? 'warning' : 'info',
+      rule: 'lamp-contact-mismatch',
+      message: run
+        ? `${loadName(l)}: 名前は「${note}」ですが、${q.device} の b 接点を通っているので、${q.device} が動作していない間に点灯し、動作すると消えます。${q.device} が動作している間に点灯させるなら、a 接点につなぎます${power ? '' : '（意図どおりなら、このままでかまいません）'}`
+        : `${loadName(l)}: 名前は「${note}」ですが、${q.device} の a 接点を通っているので、${q.device} が動作している間に点灯します。${q.device} が止まっている間に点灯させるなら、b 接点につなぎます`,
+      devices: [l.device, q.device],
+      wires: [],
+      key: `lamp-contact-mismatch:${l.device}:${l.part ?? ''}`,
+    });
   }
 }

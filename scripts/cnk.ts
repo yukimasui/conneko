@@ -25,6 +25,7 @@ import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadLogic, loadName, logicReport } from '../src/check/logic';
 import { SETTING_RANGE } from '../src/check/protection';
+import { createSimulator, operate, startSession, type SimAction, type SimControl, type SimSnapshot } from '../src/check/simulate';
 import { coilSurgeSuppressed, hasInductiveCoil } from '../src/devices/surge';
 import { buildModel, key, UnionFind, type Model } from '../src/check/model';
 import { CABLE_SPECS } from '../src/data/cables';
@@ -86,6 +87,8 @@ const USAGE = `使い方: npm run cnk -- <コマンド> …
   io <ファイル> [--all]       PLC の入出力の表
   nets <ファイル> [機器名.端子] [--through] [--closed] [--pins]  同じ電位でつながる端子のまとまり（--closed は接点を閉じたとして、直列の先まで）
   logic <ファイル> [機器名]   動きの読み返し（コイル・表示灯・電磁弁・モーターごとに、どの接点・出力が閉じたときに電圧がかかるか）
+  sim <ファイル> [操作 …]     動かして確かめる（操作を順に行い、そのたびに電圧がかかるものを出す。操作を書かなければ、操作できるものの一覧）
+                              操作: PB2（押して離す。押しボタン以外は入・切の切り替え）、+PB2（押したまま・ON）、-PB2（離す・OFF）、SS1=位置、TR1（タイマーの時間がたつ）
   templates / template <id>   回路テンプレート（よくある回路の見本）の一覧 / ソース。書き方の手本になる
 ファイル名の代わりに - と書くと標準入力から読む（check・build・print）。詳しくは scripts/cnk.ts の先頭と docs/wiring-language.md`;
 
@@ -234,7 +237,7 @@ const commands: Record<string, () => void> = {
     // エラーがなくなったら、動きの読み返しを勧める（チェックは「意図した動きかどうか」までは見ないため）
     if (result.ok && file !== STDIN && !result.diagnostics.some((d) => d.severity === 'error')) {
       const loads = loadLogic(buildModel(result.diagram, lookup, () => {})).filter((l) => l.actuator && l.kind !== 'always');
-      if (loads.length) console.log(`動き（どの接点・出力が閉じたときに、コイル・表示灯・電磁弁・モーターに電圧がかかるか）は、npm run cnk -- logic ${file} で読み返せます`);
+      if (loads.length) console.log(`動き（どの接点・出力が閉じたときに、コイル・表示灯・電磁弁・モーターに電圧がかかるか）は、npm run cnk -- logic ${file} で読み返せます。押しボタンなどを操作して動きを確かめるには、npm run cnk -- sim ${file}`);
     }
     process.exit(exitCode(result));
   },
@@ -562,7 +565,7 @@ const commands: Record<string, () => void> = {
     process.stdout.write(`\n${WIRING_RULES}`);
     // ガイドの末尾に、コマンドの案内を足す（プロンプトに入れるガイド本体には含めない）
     console.log(
-      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`。書いたあと、PLC の入出力番号の割り付けは `io <ファイル>`、ある端子がどこへつながっているかは `nets <ファイル> <機器.端子>`（直列に入れた接点の先までたどるなら `--closed` を付ける）で確かめられる。コイル・表示灯・電磁弁・モーターが、どの接点・出力が閉じたときに動くかは `logic <ファイル>` で読み返せる（意図した動きかどうかは、チェックではなくこれで確かめる））',
+      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`。書いたあと、PLC の入出力番号の割り付けは `io <ファイル>`、ある端子がどこへつながっているかは `nets <ファイル> <機器.端子>`（直列に入れた接点の先までたどるなら `--closed` を付ける）で確かめられる。コイル・表示灯・電磁弁・モーターが、どの接点・出力が閉じたときに動くかは `logic <ファイル>` で読み返せる。`sim <ファイル> PB2 PB1 +EMG1` のように操作を並べると、押しボタン・非常停止・PLC の出力を順に操作したときに、何に電圧がかかるかを確かめられる（意図した動きかどうかは、チェックではなく、この 2 つで確かめる））',
     );
   },
   /** 配線の決まり（生成AI に渡す文面と同じもの） */
@@ -730,6 +733,95 @@ const commands: Record<string, () => void> = {
           '意図した動きと合っているかを確かめます（例: 運転表示灯は、接触器の (a) が条件に入っているか。自己保持は「（運転ボタン(a) または 接触器(a)）」になっているか。安全入力の 2 チャンネルは、非常停止の b 接点を 1 つずつ通っているか）。\n' +
           'タイマーの時間、PLC のプログラム、機械的な連動は見ていません。',
       );
+  },
+  /** 動かして確かめる: 操作を順に行い、電圧がかかるものの変化を出す */
+  sim: () => {
+    const file = rest[0] ?? usage();
+    const result = load(file);
+    if (!result.ok) {
+      printDiagnostics(file, { ...result, diagnostics: result.diagnostics.filter((d) => d.phase === 'compile') });
+      process.exit(1);
+    }
+    const m = buildModel(result.diagram, lookup, () => {});
+    const sim = createSimulator(m);
+    const KIND: Record<SimControl['kind'], string> = { momentary: '押しボタン', toggle: 'スイッチ・検出', selector: '切り換え', output: '出力', trip: 'サーマル', timer: 'タイマー' };
+    const errors = result.issues.filter((i) => i.severity === 'error').length;
+    if (errors) console.log(`※ 配線チェックにエラーが ${errors} 件あります（npm run cnk -- check ${shown(file)}）。ここは接点のつながりだけを見るので、先にエラーを直してから、動きを確かめます。\n`);
+    const ops = rest.slice(1);
+    if (!sim.controls.length) {
+      console.log('操作できるもの（電線をつないだ押しボタン・スイッチ・PLC の出力など）がありません');
+      return;
+    }
+    const find = (name: string): SimControl | undefined => {
+      const lower = name.toLowerCase();
+      const hit = (f: (c: SimControl) => boolean) => {
+        const found = sim.controls.filter(f);
+        return found.length === 1 ? found[0] : undefined;
+      };
+      return (
+        hit((c) => c.label.toLowerCase() === lower || c.id.toLowerCase() === lower) ??
+        hit((c) => c.kind !== 'timer' && c.device.toLowerCase() === lower) ??
+        hit((c) => c.kind === 'output' && c.label.split('.').pop()!.toLowerCase() === lower) ??
+        hit((c) => c.device.toLowerCase() === lower)
+      );
+    };
+    let shownInputs = '';
+    const now = (snap: SimSnapshot) => {
+      const on = snap.loads.filter((l) => l.on);
+      console.log(`   いま電圧がかかっているもの: ${on.length ? on.map((l) => `${l.name}${l.note ? `（${l.note}）` : ''}`).join('、') : 'なし'}`);
+      // PLC の入力は、変わったときだけ出す
+      const ins = snap.inputs.filter((x) => x.on).map((x) => x.name).join('、');
+      if (ins !== shownInputs) console.log(`   PLC の入力で ON のもの: ${ins || 'なし'}`);
+      shownInputs = ins;
+      if (!snap.stable) console.log(`   ※ 落ち着きません: ${snap.flutter.join('・')} が入り切りを繰り返します（ばたつき。自分の b 接点が自分のコイルの回路に入っていないかなどを確かめます）`);
+    };
+    let session = startSession(sim);
+    if (!ops.length) {
+      console.log('操作できるもの（sim の後ろに、操作を順に書きます）:');
+      for (const c of sim.controls) {
+        const how =
+          c.kind === 'momentary'
+            ? `${c.label}（押して離す）  +${c.label}（押したまま）  -${c.label}（離す）`
+            : c.kind === 'selector'
+              ? c.positions!.map((x) => `${c.label}=${x}`).join('  ')
+              : c.kind === 'timer'
+                ? `${c.label}（時間がたつ）`
+                : `+${c.kind === 'trip' ? c.device : c.label}（${c.onText.replace(/^[をが]\s?/, '')}）  -${c.kind === 'trip' ? c.device : c.label}（${c.offText.replace(/^[をが]\s?/, '')}）`;
+        console.log(`  ${KIND[c.kind]}: ${how}${c.note ? `   … ${c.note}` : ''}`);
+      }
+      console.log('はじめ（何も操作していない）:');
+      now(session.snap);
+      const first = sim.controls.find((c) => c.kind === 'momentary' && /運転|起動|始動|正転|スタート|START|RUN|ON/i.test(c.note)) ?? sim.controls.find((c) => c.kind === 'momentary') ?? sim.controls.find((c) => c.kind === 'output') ?? sim.controls[0];
+      console.log(`例: npm run cnk -- sim ${shown(file)} ${first.kind === 'momentary' ? first.label : first.kind === 'selector' ? `${first.label}=${first.positions![0]}` : first.kind === 'timer' ? first.label : `+${first.kind === 'trip' ? first.device : first.label}`}`);
+      return;
+    }
+    console.log('はじめ（何も操作していない）:');
+    now(session.snap);
+    ops.forEach((op, i) => {
+      const n = `${i + 1}.`;
+      const eq = /^([^=]+)=(.+)$/.exec(op);
+      const sign = op.startsWith('+') ? '+' : op.startsWith('-') ? '-' : '';
+      const name = eq ? eq[1] : op.slice(sign.length);
+      const c = find(name);
+      if (!c) {
+        console.error(`${n} ${op}: 操作できるもの "${name}" が見つかりません（npm run cnk -- sim ${shown(file)} で一覧を出します。コイルで動くリレー・接触器は、直接は操作できません）`);
+        process.exit(1);
+      }
+      if (c.kind === 'selector' && (!eq || !c.positions!.includes(eq[2]))) {
+        console.error(`${n} ${op}: ${c.label} は、位置を選びます（${c.positions!.map((x) => `${c.label}=${x}`).join('、')}）`);
+        process.exit(1);
+      }
+      const action: SimAction = c.kind === 'selector' ? { position: eq![2] } : c.kind === 'timer' ? 'elapse' : sign === '+' ? 'on' : sign === '-' ? 'off' : 'tap';
+      const r = operate(sim, session, c, action);
+      session = r.session;
+      console.log(`${n} ${r.text}`);
+      now(session.snap);
+    });
+    console.log(
+      '読み方: 操作のたびに、接点の開閉から、電圧がかかる負荷（コイル・表示灯・電磁弁・モーター）を求め直しています（自己保持・インタロックを含む）。\n' +
+        '意図した動きと合っているかを確かめます（例: 運転を押して離しても入ったままか。停止・非常停止で切れるか。非常停止を戻しただけで動き出さないか）。\n' +
+        'PLC のプログラム（出力は自分で ON / OFF します）、タイマーの時間（「時間がたつ」で進めます）、機械的な連動は見ていません。',
+    );
   },
   /** 回路テンプレートの一覧 */
   templates: () => {

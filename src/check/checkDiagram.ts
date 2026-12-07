@@ -91,6 +91,9 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   const mismatched = new Set(issues.filter((i) => i.rule === 'overload-setting').flatMap((i) => i.devices));
   for (let i = issues.length - 1; i >= 0; i--) if (issues[i].rule === 'overload' && issues[i].devices.length === 1 && issues[i].key === `overload:${issues[i].devices[0]}` && mismatched.has(issues[i].devices[0])) issues.splice(i, 1);
   checkLoadLogic(m, push, logic);
+  // 同時に入ると短絡する組（interlock-missing）には、片側だけの b 接点の注意を重ねない
+  const unlocked = issues.filter((i) => i.rule === 'interlock-missing');
+  for (let i = issues.length - 1; i >= 0; i--) if (issues[i].rule === 'one-sided-nc' && unlocked.some((u) => issues[i].devices.every((d) => u.devices.includes(d)))) issues.splice(i, 1);
   checkWireColors(m, push);
   checkWireNumbers(m, push);
   checkWireNoMismatch(m, push);
