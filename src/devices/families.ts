@@ -150,7 +150,7 @@ export const FAMILY_RULES: FamilyRule[] = [
     test: (d) => d.category === 'terminal' && /ケーブル/.test(d.name),
   },
   // --- 負荷 ---
-  { id: 'motor', name: 'モーター', keywords: ['電動機', '誘導電動機'], test: named(/電動機/) },
+  { id: 'motor', name: 'モーター', keywords: ['電動機', '誘導電動機'], test: named(/電動機/), default: 'generic.motor.3p' },
   {
     id: 'inverter',
     name: 'インバーター',
@@ -186,7 +186,7 @@ export const FAMILY_RULES: FamilyRule[] = [
   },
   { id: 'robot-controller', name: 'ロボットコントローラー', keywords: ['ロボット制御装置', 'コントローラ'], test: named(/^ロボットコントローラー/) },
   // --- 操作・表示 ---
-  { id: 'pushbutton', name: '押しボタンスイッチ', keywords: ['PB', '押釦'], test: named(/押しボタンスイッチ/, 'control') },
+  { id: 'pushbutton', name: '押しボタンスイッチ', keywords: ['PB', '押釦'], test: named(/押しボタンスイッチ/, 'control'), default: 'fuji.ar22f0r-11' },
   { id: 'selector', name: 'セレクタスイッチ', keywords: ['切替スイッチ', 'COS'], test: named(/^セレクタスイッチ/) },
   { id: 'lamp', name: '表示灯', keywords: ['パイロットランプ', 'PL'], test: named(/^表示灯/) },
   { id: 'buzzer', name: 'ブザー', test: named(/^ブザー/) },
@@ -274,6 +274,7 @@ export const FAMILY_RULES: FamilyRule[] = [
     name: '光電センサ',
     keywords: ['光電', 'フォトセンサ', '透過', '反射'],
     test: named(/^光電センサ（/),
+    default: 'keyence.pz-g41',
     facets: [
       { label: '検出方式', value: paren },
       { label: 'シリーズ', value: (d) => /^[A-Z]{2}-[A-Z]+/.exec(d.model)?.[0] },
@@ -290,7 +291,7 @@ export const FAMILY_RULES: FamilyRule[] = [
       { label: '接続', value: (d) => (/M12/.test(d.model) ? 'M12 コネクタ' : /M8/.test(d.model) ? 'M8 コネクタ' : 'ケーブル') },
     ],
   },
-  { id: 'proximity', name: '近接センサ', keywords: ['近接スイッチ', '近接'], test: named(/^近接センサ/) },
+  { id: 'proximity', name: '近接センサ', keywords: ['近接スイッチ', '近接'], test: named(/^近接センサ/), default: 'keyence.ez' },
   { id: 'amp', name: 'センサアンプ', keywords: ['ファイバ', 'ファイバアンプ', 'アンプ'], test: (d) => d.category === 'sensor' && /アンプ/.test(d.name) },
   { id: 'limit', name: 'リミットスイッチ', keywords: ['LS'], test: named(/^リミットスイッチ/) },
   { id: 'pressure-sensor', name: '圧力センサ', test: named(/^圧力センサ/) },

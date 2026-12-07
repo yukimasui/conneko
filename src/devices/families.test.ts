@@ -18,6 +18,21 @@ describe('機器のファミリー', () => {
     for (const f of deviceFamilies) expect(f.members.some((m) => m.type === f.defaultType)).toBe(true);
   });
 
+  it('ルールに書いた既定の機種はカタログにあり、そのまま既定になる', () => {
+    for (const r of FAMILY_RULES) {
+      if (!r.default) continue;
+      expect(deviceFamilies.find((f) => f.id === r.id)?.defaultType, r.id).toBe(r.default);
+    }
+  });
+
+  it('すぐ置く操作で、いちばんよく使う機種が置かれる', () => {
+    const def = (id: string) => deviceFamilies.find((f) => f.id === id)?.defaultType;
+    expect(def('motor')).toBe('generic.motor.3p');
+    expect(def('pushbutton')).toBe('fuji.ar22f0r-11');
+    expect(def('photo')).toBe('keyence.pz-g41');
+    expect(def('proximity')).toBe('keyence.ez');
+  });
+
   it('現場の大くくりの名前でまとまる', () => {
     expect(familyOf('mitsubishi.nv32-sv.3p')?.name).toBe('漏電ブレーカー');
     expect(familyOf('mitsubishi.nv30-fa.2p')?.name).toBe('漏電ブレーカー');
