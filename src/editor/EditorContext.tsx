@@ -12,6 +12,9 @@ export interface WireGeometry {
   /** 端子の中心（キャンバス上の座標） */
   sCenter: { x: number; y: number };
   tCenter: { x: number; y: number };
+  /** 両端の機器の外形（折り返す電線を機器の外へ回すのに使う） */
+  sBox: { x: number; y: number; w: number; h: number };
+  tBox: { x: number; y: number; w: number; h: number };
   /** おねじのポートを直接ねじ込んだエアの接続（チューブではなく直結として描く） */
   direct?: boolean;
   /** 両端がコネクタならケーブルとして描く */

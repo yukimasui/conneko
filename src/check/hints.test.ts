@@ -156,3 +156,46 @@ PS1.PE -- M1.E green-yellow
     expect(issues.map((i) => i.message)).toEqual(['M1: 端子 W の上流に保護機器（ブレーカー・サーキットプロテクタなど）がありません']);
   });
 });
+
+describe('使っていない極', () => {
+  // 3 極の漏電遮断器から、2 極のサーキットプロテクタで単相を取る（T 相は使わない）
+  const base = `PS1 = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p
+CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+PSU1 = generic.psu.dc24v
+PL1 = generic.pilot-lamp.dc24v
+wire KIV 3.5sq black {
+  PS1.[R, S, T] -- ELB1.[1, 3, 5]
+  ELB1.[2, 4] -- CP1.[1, 3]
+}
+CP1.[2, 4] -- PSU1.[L, N] black 1.25sq
+PS1.PE -- PSU1.PE green-yellow 2sq
+wire KIV 0.75sq blue {
+  PSU1.+V1 -- PL1.X1
+  PSU1.-V1 -- PL1.X2
+}
+`;
+
+  it('二次側の空いた極は、未接続の警告ではなく注意にする', () => {
+    const issues = issuesOf(base);
+    expect(issues.filter((i) => i.rule === 'unconnected')).toEqual([]);
+    expect(issues.filter((i) => i.rule === 'unused-pole')).toEqual([{ rule: 'unused-pole', message: 'ELB1: 端子 6 は使っていません（使わない極なら、このままでかまいません）' }]);
+  });
+
+  it('一次側・二次側とも空いた極は、まとめて 1 件の注意にする', () => {
+    const issues = issuesOf(base.replace('PS1.[R, S, T] -- ELB1.[1, 3, 5]', 'PS1.[R, S] -- ELB1.[1, 3]'));
+    expect(issues.filter((i) => i.rule === 'unconnected').map((i) => i.message)).toEqual([]);
+    expect(issues.filter((i) => i.rule === 'unused-pole').map((i) => i.message)).toEqual(['ELB1: 端子 5・6 は使っていません（使わない極なら、このままでかまいません）']);
+  });
+
+  it('二次側をつないだ極の一次側が空いていれば、未接続の警告のまま', () => {
+    const issues = issuesOf(base.replace('PS1.[R, S, T] -- ELB1.[1, 3, 5]', 'PS1.[R, T] -- ELB1.[1, 5]'));
+    expect(issues.filter((i) => i.rule === 'unconnected').map((i) => i.message)).toContain('ELB1: 端子 3 が未接続です');
+  });
+
+  it('二次側をどこにもつないでいない機器は、未接続の警告のまま', () => {
+    const issues = issuesOf('PS1 = generic.power-source.3p200v\nELB1 = mitsubishi.nv32-sv.3p\nPS1.[R, S, T] -- ELB1.[1, 3, 5] black 3.5sq\n');
+    expect(issues.filter((i) => i.rule === 'unconnected')).toHaveLength(3);
+    expect(issues.filter((i) => i.rule === 'unused-pole')).toEqual([]);
+  });
+});

@@ -58,7 +58,8 @@ import { KeyHelp } from './editor/KeyHelp';
 import { FindPopup } from './editor/FindPopup';
 import type { FindHit } from './editor/findInDiagram';
 import { fragmentSize, fragmentToText, pasteMessage, textToFragment } from './editor/clipboard';
-import { freeSpot, freeSpotOrBeside, type Box } from './editor/placement';
+import { besideLast, freeSpot, freeSpotOrBeside, type Box } from './editor/placement';
+import { updateHandlePriority } from './editor/handlePriority';
 import { ImportDialog, type ImportOrigin } from './editor/ImportDialog';
 import { AiDialog } from './editor/AiDialog';
 import { TemplateDialog, TEMPLATE_CATEGORY } from './editor/TemplateDialog';
@@ -163,6 +164,9 @@ function saveToggle(key: string, on: boolean) {
 }
 
 /** シートの機器の範囲（置く位置の重なりを避けるのに使う。測った大きさがあればそれを使う） */
+/** 機器を入れたとき、シート全体を見せるのは、全体を入れてもこの拡大率以上で見えるときだけ */
+const WHOLE_SHEET_ZOOM = 0.5;
+
 function deviceBoxes(ns: DeviceFlowNode[], sheetId: string): Box[] {
   return ns
     .filter((n) => n.data.sheet === sheetId)
@@ -261,7 +265,9 @@ function Editor() {
   const [toast, setToast] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
-  const { screenToFlowPosition, fitView, deleteElements, getViewport, setCenter } = useReactFlow<DeviceFlowNode, WireFlowEdge>();
+  const { screenToFlowPosition, fitView, deleteElements, getViewport } = useReactFlow<DeviceFlowNode, WireFlowEdge>();
+  /** 入れた機器を画面に見せる（revealDevices。定義より前の処理から呼ぶための参照） */
+  const revealRef = useRef<(ids: string[]) => void>(() => {});
   const flowStore = useStoreApi<DeviceFlowNode, WireFlowEdge>();
 
   const notify = useCallback((msg: string) => {
@@ -674,36 +680,17 @@ function Editor() {
       }
       setNodes((ns) => {
         const id = nextDeviceId(def.labelPrefix, ns.map((n) => n.id));
-        // クリックで置くときは、同じシートのほかの機器に重ならない位置まで右（端まで行ったら下の段）へずらす
+        // クリックで置くときは、最後に置いた機器の右隣（電線の通る余白をあけて。端まで行ったら下の段）へ並べる
         if (center && pos) {
-          const boxes = ns
-            .filter((n) => n.data.sheet === sheet)
-            .map((n) => {
-              const d = getDeviceDefinition(n.data.deviceType);
-              const size = d ? deviceSize(d, n.data.params) : { width: 100, height: 100 };
-              return { x: n.position.x, y: n.position.y, w: size.width, h: size.height };
-            });
-          const hits = (x: number, y: number) => boxes.some((b) => x < b.x + b.w + 20 && x + def.width + 20 > b.x && y < b.y + b.h + 40 && y + def.height + 40 > b.y);
-          const start = { x: pos.x - def.width / 2, y: pos.y - def.height / 2 };
-          let p = start;
-          for (let i = 0; i < 60 && hits(p.x, p.y); i++) p = { x: start.x + ((i + 1) % 6) * (def.width + 40), y: start.y + Math.floor((i + 1) / 6) * (def.height + 60) };
+          const p = besideLast({ x: pos.x - def.width / 2, y: pos.y - def.height / 2, w: def.width, h: def.height }, deviceBoxes(ns, sheet));
           pos = { x: p.x + def.width / 2, y: p.y + def.height / 2 };
         } else if (options?.avoid && pos) {
           const p = freeSpot({ x: pos.x - def.width / 2, y: pos.y - def.height / 2, w: def.width, h: def.height }, deviceBoxes(ns, sheet));
           pos = { x: p.x + def.width / 2, y: p.y + def.height / 2 };
         }
         const place = pos!;
-        // 置いた機器が画面の外（重ならない位置へずらした結果など）なら、拡大率はそのままで画面をその機器へ移す
-        window.setTimeout(() => {
-          const r = canvasRef.current?.getBoundingClientRect();
-          if (!r) return;
-          const vp = getViewport();
-          const sx = place.x * vp.zoom + vp.x;
-          const sy = place.y * vp.zoom + vp.y;
-          const mx = (def.width * vp.zoom) / 2;
-          const my = (def.height * vp.zoom) / 2;
-          if (sx - mx < 0 || sy - my < 0 || sx + mx > r.width || sy + my > r.height) setCenter(place.x, place.y, { zoom: vp.zoom, duration: 300 });
-        }, 0);
+        // 置いた機器が画面の外（重ならない位置へずらした結果など）なら、見えるところへ画面を移す
+        revealRef.current([id]);
         return [
           ...ns.map((n) => ({ ...n, selected: false })),
           {
@@ -717,7 +704,7 @@ function Editor() {
       });
       return nextDeviceId(def.labelPrefix, nodesRef.current.map((n) => n.id));
     },
-    [screenToFlowPosition, setNodes, sheet, getViewport, setCenter],
+    [screenToFlowPosition, setNodes, sheet],
   );
 
   /** パレット・クイック追加から機器を置く（置いた機種を「最近使った機器」とファミリーの既定に覚える） */
@@ -798,7 +785,11 @@ function Editor() {
     [sheet, applyDiagram, checkpoint, selectAdded],
   );
 
-  /** 入れた機器が画面の外にはみ出すなら、拡大率は上げずに見えるところへ移す */
+  /**
+   * 入れた機器が画面の外にはみ出すなら、拡大率は上げずに見えるところへ移す。
+   * 図面が小さいうちはシート全体を見せる（前に置いた機器が画面の外へ押し出されないように）。
+   * 全体を入れると小さくなりすぎる図面では、入れた機器だけを見せる
+   */
   const revealDevices = useCallback(
     (ids: string[]) => {
       window.setTimeout(() => {
@@ -806,18 +797,25 @@ function Editor() {
         const ns = nodesRef.current.filter((n) => ids.includes(n.id));
         if (!r || !ns.length) return;
         const vp = getViewport();
+        const size = (n: DeviceFlowNode) => ({ w: n.measured?.width ?? 100, h: n.measured?.height ?? 100 });
         const inView = ns.every((n) => {
-          const w = n.measured?.width ?? 100;
-          const h = n.measured?.height ?? 100;
+          const { w, h } = size(n);
           const x = n.position.x * vp.zoom + vp.x;
           const y = n.position.y * vp.zoom + vp.y;
           return x >= 0 && y >= 0 && x + w * vp.zoom <= r.width && y + h * vp.zoom <= r.height;
         });
-        if (!inView) fitView({ nodes: ids.map((id) => ({ id })), padding: 0.25, duration: 300, maxZoom: vp.zoom });
+        if (inView) return;
+        const all = nodesRef.current.filter((n) => n.data.sheet === ns[0].data.sheet);
+        const bw = Math.max(...all.map((n) => n.position.x + size(n).w)) - Math.min(...all.map((n) => n.position.x));
+        const bh = Math.max(...all.map((n) => n.position.y + size(n).h)) - Math.min(...all.map((n) => n.position.y));
+        const zoomAll = Math.min(r.width / (bw * 1.3), r.height / (bh * 1.3));
+        if (zoomAll >= WHOLE_SHEET_ZOOM) fitView({ nodes: all.map((n) => ({ id: n.id })), padding: 0.15, duration: 300, maxZoom: vp.zoom });
+        else fitView({ nodes: ids.map((id) => ({ id })), padding: 0.25, duration: 300, maxZoom: vp.zoom });
       }, 80);
     },
     [getViewport, fitView],
   );
+  revealRef.current = revealDevices;
 
   // --- 回路テンプレート ---
   /** テンプレートの大きさ（重ならない位置を探すのに使う。コンパイルは 1 回だけ） */
@@ -1972,8 +1970,15 @@ function Editor() {
           <div
             className="canvas__flow"
             ref={canvasRef}
-            onMouseMove={(e) => (pointerOnCanvas.current = { x: e.clientX, y: e.clientY })}
-            onMouseLeave={() => (pointerOnCanvas.current = null)}
+            onMouseMove={(e) => {
+              pointerOnCanvas.current = { x: e.clientX, y: e.clientY };
+              // 電線のつながった端子・電線が上を通る端子からも、電線を引き出せるようにする
+              if (e.buttons === 0) updateHandlePriority(e.currentTarget, e.clientX, e.clientY);
+            }}
+            onMouseLeave={(e) => {
+              pointerOnCanvas.current = null;
+              e.currentTarget.classList.remove('handles-first');
+            }}
             onDoubleClick={(e) => {
               // 何もないところのダブルクリックでクイック追加（機器・電線・電線のつまみ・画面の部品の上は除く）
               const t = e.target as Element;

@@ -389,6 +389,13 @@ textarea {
   background: #fff;
 }
 
+/* 端子の上に電線が被さっているとき、端子を先に掴めるようにする（editor/handlePriority.ts） */
+.canvas__flow.handles-first .react-flow__edges,
+.canvas__flow.handles-first .react-flow__edges *,
+.canvas__flow.handles-first .react-flow__edgelabel-renderer * {
+  pointer-events: none !important;
+}
+
 .react-flow__handle.terminal {
   width: 10px;
   height: 10px;

@@ -37,4 +37,15 @@ describe('読み込みの正規化', () => {
     // （保存のときに座標を丸めるので、保存した形どうしで比べる。もう一度保存しても同じファイルになる）
     expect(toDiagramFile(r.diagram)).toEqual(toDiagramFile(app));
   });
+
+  it('以前の版で保存した図面に残る、同じ端子と同じリンクの間の重なった電線は、読み込むと 1 本になる', () => {
+    const link = sampleDiagram.wires.find((w) => getDeviceDefinition(sampleDiagram.devices.find((x) => x.id === w.to.device)?.type ?? '')?.netLabel)!;
+    const old = { ...sampleDiagram, wires: [...sampleDiagram.wires, { ...link, id: 'W9001' }, { ...link, id: 'W9002' }] };
+    const r = readSource(JSON.stringify(toDiagramFile(old)), opts);
+    expect(r.diagram.wires).toHaveLength(sampleDiagram.wires.length);
+    // リンクを通らない電線の重なりは、まとめない（重なりの警告を出す）
+    const plain = sampleDiagram.wires.find((w) => [w.from.device, w.to.device].every((id) => !getDeviceDefinition(sampleDiagram.devices.find((x) => x.id === id)?.type ?? '')?.netLabel))!;
+    const twice = readSource(JSON.stringify(toDiagramFile({ ...sampleDiagram, wires: [...sampleDiagram.wires, { ...plain, id: 'W9003' }] })), opts);
+    expect(twice.diagram.wires).toHaveLength(sampleDiagram.wires.length + 1);
+  });
 });

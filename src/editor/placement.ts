@@ -55,3 +55,33 @@ export function freeSpotOrBeside(want: Box, boxes: Box[]): { x: number; y: numbe
   const right = Math.max(...boxes.map((b) => b.x + b.w));
   return { x: Math.ceil((right + GAP_X * 3) / 10) * 10, y: want.y };
 }
+
+/** クリックで続けて置く機器どうしのすき間（間に電線を 3 本ほど通して、機器の外を回り込めるだけの余白） */
+const ROW_GAP_X = 80;
+const ROW_GAP_Y = 90;
+/** 1 段の幅の目安。これを超えたら下の段へ */
+const ROW_WIDTH = 1300;
+
+/**
+ * リストのクリックで続けて置く機器の位置。want（画面の中央）が空いていればそこ、
+ * ふさがっていれば最後に置いた機器（boxes の末尾）の右隣に上をそろえて置く。段の幅を超えたら下の段の左端へ。
+ * 置いた順に左から右へ並び、機器の間に電線の通る余白が残る
+ */
+export function besideLast(want: Box, boxes: Box[]): { x: number; y: number } {
+  const hit = (a: Box) => boxes.find((b) => a.x < b.x + b.w + ROW_GAP_X && a.x + a.w + ROW_GAP_X > b.x && a.y < b.y + b.h + ROW_GAP_Y && a.y + a.h + ROW_GAP_Y > b.y);
+  if (!boxes.length || !hit(want)) return { x: want.x, y: want.y };
+  const snap = (v: number) => Math.ceil(v / 10) * 10;
+  const last = boxes[boxes.length - 1];
+  const left = Math.min(...boxes.map((b) => b.x));
+  let c = { ...want, x: snap(last.x + last.w + ROW_GAP_X), y: last.y };
+  for (let i = 0; i < 80; i++) {
+    if (c.x + c.w - left > ROW_WIDTH) {
+      // 下の段へ: いまの段より下にある機器も含めて、いちばん下の機器の下
+      c = { ...c, x: left, y: snap(Math.max(...boxes.map((b) => b.y + b.h)) + ROW_GAP_Y) };
+    }
+    const b = hit(c);
+    if (!b) break;
+    c = { ...c, x: snap(b.x + b.w + ROW_GAP_X) };
+  }
+  return { x: c.x, y: c.y };
+}

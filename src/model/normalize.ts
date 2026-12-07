@@ -90,11 +90,29 @@ export interface PlaceMap<T> {
   wires: Map<string, T>;
 }
 
-/** 電線の種類をそろえ、シートをまたぐ電線をリンクの組に置き換える */
+/** 電線の種類をそろえ、シートをまたぐ電線をリンクの組に置き換える。同じ端子と同じリンクを結ぶ、属性も同じ電線の重なりは 1 本にする */
 export function normalizeDiagram<T>(d: Diagram, lookup: DefLookup, map?: PlaceMap<T>): Diagram {
   let out = normalizeTubes(d, lookup);
   out = normalizeWireKinds(out, lookup);
-  return splitCrossSheets(out, lookup, map);
+  return mergeLinkWires(splitCrossSheets(out, lookup, map), lookup);
+}
+
+/**
+ * 同じ端子と同じリンクを結ぶ、属性も同じ電線の重なりを 1 本にする（先に書かれたものを残す）。
+ * 以前の版で保存した図面には、シートをまたぐ電線をリンクに置き換えたとき、同じ端子から出る電線の数だけ重なってできたものが残っている。
+ * 「この端子はこのリンクにつながる」の意味は 1 本で足りる（配線言語で書き出すときも 1 本になる）
+ */
+export function mergeLinkWires(d: Diagram, lookup: DefLookup): Diagram {
+  const links = new Set(d.devices.filter((x) => lookup(x.type)?.netLabel).map((x) => x.id));
+  if (!links.size) return d;
+  const seen = new Set<string>();
+  const wires = d.wires.filter((w) => {
+    if (!links.has(w.from.device) && !links.has(w.to.device)) return true;
+    const ends = [refKey(w.from), refKey(w.to)].sort();
+    const k = JSON.stringify([...ends, w.wireNo ?? '', w.wireType, w.sizeSq, w.color, w.tubeOD ?? '', w.cable ?? '', w.fromTermination ?? '', w.toTermination ?? '']);
+    return !seen.has(k) && !!seen.add(k);
+  });
+  return wires.length === d.wires.length ? d : { ...d, wires };
 }
 
 const refKey = (r: TerminalRef) => `${r.device}\u0000${r.terminal}`;

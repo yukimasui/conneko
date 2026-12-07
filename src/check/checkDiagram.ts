@@ -158,6 +158,23 @@ function checkPortProtocols(m: Model, push: Push) {
 function checkUnconnected(m: Model, push: Push) {
   // ケーブルでつないだコネクタのピンは接続済み（電源が来ているかは受電条件の検査で確かめる）
   const cabled = new Set(m.cablePairs.flat());
+  const wired = (k: string) => m.wiresAt.has(k) || cabled.has(k);
+  // 使っていない極: 遮断器・接触器などで、ほかの極の二次側は使っているのに空いている極の端子（3 極の遮断器で単相を取る、など）。
+  // 二次側（負荷側）の空きと、一次側・二次側とも空いている極は、誤りではないので注意にとどめる。
+  // 二次側だけつないで一次側が空いている極は、給電されないので未接続の警告のまま
+  const unusedPoles = new Map<string, string[]>();
+  const unusedPole = (deviceId: string, t: { id: string; role: string }): boolean => {
+    if (t.role !== 'line' && t.role !== 'load') return false;
+    const d = m.devices.get(deviceId);
+    if (!d) return false;
+    const roleOf = (id: string) => d.r.terminal(id)?.role;
+    const used = d.r.terminals.some((x) => x.role === 'load' && x.id !== t.id && wired(key(deviceId, x.id)));
+    if (!used) return false;
+    if (t.role === 'load') return true;
+    // 一次側の端子: 同じ極の二次側（機器の中でつながる load の端子）も空いていれば、極ごと使っていない
+    const mates = d.r.links.flatMap((l) => (l.from === t.id ? [l.to] : l.to === t.id ? [l.from] : [])).filter((id) => roleOf(id) === 'load');
+    return mates.length > 0 && mates.every((id) => !wired(key(deviceId, id)));
+  };
   for (const [k, info] of m.terminals) {
     const { terminal: t, device } = info;
     // つながないと働かないコネクタ（アクチュエーターのモーター・エンコーダーなど）
@@ -192,9 +209,21 @@ function checkUnconnected(m: Model, push: Push) {
     }
     if (t.role === 'ground') {
       push({ severity: 'warning', rule: 'ground-missing', message: `${device.id}: 接地端子 ${t.id} が接地されていません`, devices: [device.id], wires: [], key: `unconnected:${k}` });
+    } else if (unusedPole(device.id, t)) {
+      unusedPoles.set(device.id, [...(unusedPoles.get(device.id) ?? []), shownName(t)]);
     } else {
       push({ severity: 'warning', rule: 'unconnected', message: `${device.id}: 端子 ${shownName(t)} が未接続です`, devices: [device.id], wires: [], key: `unconnected:${k}` });
     }
+  }
+  for (const [id, names] of unusedPoles) {
+    push({
+      severity: 'info',
+      rule: 'unused-pole',
+      message: `${id}: 端子 ${names.join('・')} は使っていません（使わない極なら、このままでかまいません）`,
+      devices: [id],
+      wires: [],
+      key: `unused-pole:${id}`,
+    });
   }
 }
 
