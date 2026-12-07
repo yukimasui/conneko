@@ -96,3 +96,63 @@ ELB1.4 -- CP1.3  1.25sq
     expect(thin[0].message).toContain('20A には 3.5sq 以上の電線にするか、保護機器の定格を下げてください');
   });
 });
+
+describe('制御電源の一次側の色', () => {
+  const colors = (color: string) =>
+    readSource(
+      `PS1 = generic.power-source.1p100v
+CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+PSU1 = generic.psu.dc24v
+PL1 = generic.pilot-lamp.dc24v
+L1: PS1.L -- CP1.1 black 2sq
+N1: PS1.N -- CP1.3 white 2sq
+L2: CP1.2 -- PSU1.L ${color} 0.75sq
+N2: CP1.4 -- PSU1.N white 0.75sq
+PS1.PE -- PSU1.PE green-yellow 2sq
+PSU1.+V1 -- PL1.X1 blue 0.75sq
+PSU1.-V1 -- PL1.X2 blue 0.75sq
+`,
+      { lookup: getDeviceDefinition, defs: deviceDefinitions },
+    ).issues.filter((i) => i.rule === 'wire-color');
+
+  it('サーキットプロテクタから DC 電源へ行く電線は、主回路の黒でも制御回路の赤・黄でも指摘しない', () => {
+    expect(colors('black')).toEqual([]);
+    expect(colors('red')).toEqual([]);
+    expect(colors('yellow')).toEqual([]);
+  });
+
+  it('それ以外の色（青）は指摘する', () => {
+    expect(colors('blue')).toHaveLength(1);
+  });
+});
+
+describe('保護機器の指摘', () => {
+  const read = (source: string) => readSource(source, { lookup: getDeviceDefinition, defs: deviceDefinitions }).issues.filter((i) => i.rule === 'no-protection');
+  const single = (wires: string) => `PS1 = generic.power-source.1p100v
+CP1 = mitsubishi.cp30-ba.1p(ratedCurrent=3)
+PSU1 = generic.psu.dc24v
+${wires}
+PS1.PE -- PSU1.PE green-yellow 2sq
+`;
+
+  it('単相の L 側だけを 1 極の保護機器で切る回路は、指摘しない（N は接地側電線）', () => {
+    expect(read(single('PS1.L -- CP1.1 black 2sq\nCP1.2 -- PSU1.L black 1.25sq\nPS1.N -- PSU1.N white 1.25sq'))).toEqual([]);
+  });
+
+  it('N 側にだけ保護機器を入れた回路は、指摘する', () => {
+    expect(read(single('PS1.L -- PSU1.L black 1.25sq\nPS1.N -- CP1.1 white 1.25sq\nCP1.2 -- PSU1.N white 1.25sq'))).toHaveLength(1);
+  });
+
+  it('一部の相だけ保護を通っていないときは、その端子を言う', () => {
+    const issues = read(`PS1 = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=15)
+M1 = generic.motor.3p(ratedCurrent=3.6)
+[R, S, T]: PS1.[R, S, T] -- ELB1.[1, 3, 5]
+ELB1.2 -- M1.U
+ELB1.4 -- M1.V
+PS1.T -- M1.W
+PS1.PE -- M1.E green-yellow
+`);
+    expect(issues.map((i) => i.message)).toEqual(['M1: 端子 W の上流に保護機器（ブレーカー・サーキットプロテクタなど）がありません']);
+  });
+});

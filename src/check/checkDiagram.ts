@@ -398,11 +398,20 @@ function checkLoadProtection(m: Model, push: Push, protection: Map<string, numbe
       const p = m.potentialOf(key(device.id, t.id));
       return p.kind === 'ok' && !!p.bonded;
     };
-    const powered = all.some((t) => !bonded(t)) ? all.filter((t) => !bonded(t)) : all;
+    // 単相の N（接地側電線）も、保護機器の極を通さなくてよい（L 側だけを 1 極で切る回路）
+    const neutral = (t: { id: string }) => {
+      const p = m.potentialOf(key(device.id, t.id));
+      return p.kind === 'ok' && p.supply.conductor === 'N';
+    };
+    const exempt = (t: { id: string }) => bonded(t) || neutral(t);
+    const powered = all.some((t) => !exempt(t)) ? all.filter((t) => !exempt(t)) : all;
     const prot = (t: { id: string }) => protection.get(key(device.id, t.id)) ?? Infinity;
     const worst = Math.max(...powered.map(prot));
     if (!Number.isFinite(worst)) {
-      push({ severity: 'warning', rule: 'no-protection', message: `${device.id}: 上流に保護機器（ブレーカー・サーキットプロテクタなど）がありません`, devices: [device.id], wires: [], key: `no-protection:${device.id}` });
+      // 一部の端子だけ保護を通っていないときは、その端子を言う（どの線に保護機器を入れるかが分かる）
+      const open = powered.filter((t) => !Number.isFinite(prot(t)));
+      const which = open.length < powered.length ? `端子 ${open.map(shownName).join('・')} の` : '';
+      push({ severity: 'warning', rule: 'no-protection', message: `${device.id}: ${which}上流に保護機器（ブレーカー・サーキットプロテクタなど）がありません`, devices: [device.id], wires: [], key: `no-protection:${device.id}` });
       continue;
     }
     // 端子に loadCurrent を書いた別の回路（電磁ブレーキなど）は、その端子の保護と比べる
@@ -606,10 +615,14 @@ function checkWireColors(m: Model, push: Push) {
     if (a !== b) nets.set(a, b);
   }
   const controlNets = new Set<string>();
+  // 制御電源（DC 電源・制御トランス）の一次側へ行くネット。主回路の色でも、制御回路の色でもよい
+  // （制御回路用の保護機器の二次側から制御回路の色にする盤も、電源装置までは黒で引く盤もある）
+  const controlSupplyNets = new Set<string>();
   for (const w of m.wires) {
     for (const r of [w.from, w.to]) {
       const info = m.terminals.get(key(r.device, r.terminal))!;
       const cat = info.def.category;
+      if (cat === 'power-supply' && info.terminal.role === 'input') controlSupplyNets.add(find(key(r.device, r.terminal)));
       const isControl =
         (info.terminal.role === 'input' && (cat === 'contactor' || cat === 'control' || cat === 'plc' || cat === 'sensor' || cat === 'safety' || cat === 'network')) ||
         info.terminal.role === 'signal';
@@ -631,6 +644,7 @@ function checkWireColors(m: Model, push: Push) {
       else circuit = circuitOf(p.supply);
       // 中性線（単相の N。接地側電線）は、その回路の色のほかに、中性線の色（白・水色・灰）でもよい
       if (p.supply.conductor === 'N') alts.push('neutral');
+      if (circuit === 'ac-main' && controlSupplyNets.has(find(k))) alts.push('ac-control');
       if (p.bonded) {
         const earth = [w.from, w.to].some((r) => isEarth(m, key(r.device, r.terminal)));
         if (earth) circuit = 'ground';

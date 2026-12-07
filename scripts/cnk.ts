@@ -34,6 +34,7 @@ import { buildPrompt, WIRING_RULES } from '../src/io/prompt';
 import { readSource, type SourceFormat, type SourceResult } from '../src/io/source';
 import { checkNote, formatDiagnostic, summarize } from '../src/lang/check';
 import { LANGUAGE_GUIDE } from '../src/lang/guide';
+import { resolveTerminal, type NameScope } from '../src/lang/names';
 import { printDiagram } from '../src/lang/print';
 import { toDiagramFile } from '../src/model/diagram';
 import { hasIo, ioHosts, ioSystem } from '../src/model/io';
@@ -200,7 +201,15 @@ function findTerminal(m: Model, text: string): string | undefined {
   const term = text.slice(dot + 1);
   if (m.terminals.has(key(device, term))) return key(device, term);
   const found = [...m.terminals.values()].filter((t) => t.device.id === device && (t.terminal.label === term || t.terminal.id.split('/').includes(term)));
-  return found.length === 1 ? found[0].key : undefined;
+  if (found.length === 1) return found[0].key;
+  // 配線言語と同じ書き方（印字、入出力番号 IN1.R000 → 変換端子台の端子）でも探す
+  const scope: NameScope = {
+    byId: new Map(m.diagram.devices.map((d) => [d.id, d])),
+    resolved: new Map([...m.devices].map(([id, d]) => [id, d.r])),
+    cables: m.diagram.wires.filter((w) => [w.from, w.to].every((r) => m.devices.get(r.device)?.r.terminal(r.terminal)?.role === 'connector')),
+  };
+  const r = resolveTerminal(scope, device, term);
+  return r.kind === 'ok' && m.terminals.has(key(r.ref.device, r.ref.terminal)) ? key(r.ref.device, r.ref.terminal) : undefined;
 }
 
 const commands: Record<string, () => void> = {

@@ -1580,7 +1580,7 @@ function Editor() {
     if (origin === 'file' && r.format === 'json') markLoaded();
     // 配線言語のファイルは配置を含まないので、機器を並べて置いたことを知らせる
     const what = r.format === 'cnk' ? (origin === 'file' ? '配線言語。機器は並べて置きました' : '配線言語') : '図面 JSON';
-    // 配線チェックの指摘（エラー・警告）は、右の「配線チェック」に出る。ファイルを開いたときは件数だけ添える
+    // 配線チェックの指摘（エラー・警告）は、下の「配線チェック」に出る。ファイルを開いたときは件数だけ添える
     const found = r.issues.filter((i) => i.severity !== 'info').length;
     const note = found ? `。配線チェックの指摘 ${found} 件` : '';
     notify(fileName ? `${fileName} を読み込みました（${what}${note}）` : `${what}を読み込みました（Ctrl+Z で元に戻せます）`);

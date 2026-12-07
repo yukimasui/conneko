@@ -641,6 +641,12 @@ describe('構文の誤りは、どう書けばよいかを言う', () => {
     expect(first('ELB1.2 - MC1.1/L1')).toContain('-> や - ではなく、前後を空白で区切った -- でつなぎます');
   });
 
+  it('括弧のないパラメータは書き方を言い、宣言は生かす（その機器を使う電線を「宣言されていません」にしない）', () => {
+    const r = checkSource(`${HEAD}M1 = generic.motor.3p ratedCurrent=3.6\nMC1.2/T1 -- M1.U\n`, options);
+    const errors = r.diagnostics.filter((d) => d.severity === 'error');
+    expect(errors.map((d) => d.message)).toEqual(['パラメータは、機器種別のすぐ後の ( ) の中に書きます（例: M1 = generic.motor.3p(ratedCurrent=値)）']);
+  });
+
   it('端子 1 つだけの行は、相手がないと言う（「行末 があります」とは言わない）', () => {
     expect(first('ELB1.2')).toBe('電線は「端子 -- 端子」と書きます（-- と相手の端子がありません）');
   });

@@ -255,6 +255,12 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
         next();
         stmt.on = text(host);
       } else {
+        // 括弧のないパラメータ（CY1 = smc.cm2 bore=25）。書き方を言い、宣言そのものは生かす
+        // （宣言ごと捨てると、この機器を使う電線が全部「宣言されていません」になる）
+        if (t.kind === 'word' && isPunct(peek(1), '=')) {
+          errors.push({ message: `パラメータは、機器種別のすぐ後の ( ) の中に書きます（例: ${id.text} = ${type.text}(${t.text}=値)）`, span: t.span });
+          recover();
+        }
         break;
       }
       stmt.span = join(stmt.span, t.span);
