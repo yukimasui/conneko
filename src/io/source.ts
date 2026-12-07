@@ -9,6 +9,7 @@
  * 指摘は書いた場所（行・桁。JSON は `wires[3].to` のような場所も）つきで返す。
  */
 import { checkDiagram, type CheckIssue } from '../check/checkDiagram';
+import { wireName } from '../check/wireName';
 import { resolveDevice, type ResolvedDevice } from '../devices/resolve';
 import { checkSource, issuesToDiagnostics, sortCompileDiagnostics, type PlaceOf } from '../lang/check';
 import type { CompileOptions, Diagnostic } from '../lang/compile';
@@ -177,6 +178,30 @@ function readJson(text: string, options: CompileOptions): Core {
       if (!isRef(w[end])) report('error', 'syntax', `wires[${i}].${end} は { "device": "機器名", "terminal": "端子ID" } か "機器名.端子ID" の形で書きます`, `wires[${i}].${end}`);
     }
   });
+  // 型の違う値は読み飛ばされて気づきにくいので、書いた場所を示して知らせる
+  const typed = (obj: Record<string, unknown>, path: string, keys: string[], type: 'string' | 'number') => {
+    for (const k of keys) {
+      const v = obj[k];
+      if (v !== undefined && typeof v !== type) report('error', 'syntax', `${path}.${k} は${type === 'string' ? '文字列で書きます（"' + k + '": "…" のように、引用符で囲みます）' : '数値で書きます（"' + k + '": 1.25 のように、引用符なしで書きます）'}`, `${path}.${k}`);
+    }
+  };
+  rawDevices.forEach((d, i) => {
+    if (!isObj(d)) return;
+    const path = `devices[${i}]`;
+    typed(d, path, ['x', 'y'], 'number');
+    for (const k of ['params', 'comments'] as const) {
+      if (d[k] !== undefined && !isObj(d[k])) report('error', 'syntax', `${path}.${k} は { "名前": 値 } の形で書きます`, `${path}.${k}`);
+    }
+    if (d.mount !== undefined && !(isObj(d.mount) && typeof d.mount.device === 'string')) {
+      report('error', 'syntax', `${path}.mount は { "device": "親の機器名", "slot": 1 } の形で書きます`, `${path}.mount`);
+    }
+  });
+  rawWires.forEach((w, i) => {
+    if (!isObj(w)) return;
+    const path = `wires[${i}]`;
+    typed(w, path, ['wireNo', 'color', 'wireType', 'cable', 'fromTermination', 'toTermination'], 'string');
+    typed(w, path, ['sizeSq', 'tubeOD'], 'number');
+  });
   if (diagnostics.length) return failed();
 
   // ---- 知らないキー ----
@@ -220,7 +245,10 @@ function readJson(text: string, options: CompileOptions): Core {
   try {
     diagram = parseDiagram({ ...raw, devices: keep });
   } catch (e) {
-    report('error', 'syntax', (e as Error).message, '');
+    // メッセージにある場所（devices[2] など）があれば、その行・桁を示す
+    const message = (e as Error).message;
+    const at = /\b((?:devices|wires)\[\d+\])/.exec(message)?.[1];
+    report('error', 'syntax', message, at && located.places.has(at) ? at : '');
     return failed();
   }
   const devices = diagram.devices;
@@ -358,7 +386,7 @@ function readJson(text: string, options: CompileOptions): Core {
     const path = devPath.get(d.id)!;
     places.devices.set(d.id, { ...place(`${path}.id`), path });
   }
-  diagram.wires.forEach((w, i) => places.wires.set(w.id, place(`wires[${i}]`)));
+  diagram.wires.forEach((w, i) => places.wires.set(w.id, { ...place(`wires[${i}]`), name: wireName(w) }));
   if (dropped.size) diagram = { ...diagram, wires: diagram.wires.filter((_, i) => !dropped.has(i)) };
 
   // ---- 共通の正規化（電線の種類を端子の役割から決め、シートをまたぐ電線をリンクの組に置き換える）----

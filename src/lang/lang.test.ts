@@ -257,6 +257,18 @@ E: PS1.PE -- M1.E green 3.5sq
     const thin = r.diagnostics.filter((d) => d.code === 'wire-too-thin');
     expect(thin).toHaveLength(3);
     expect(thin.every((d) => d.phase === 'check' && d.span?.start.line === 8)).toBe(true);
+    // 電線は自動採番の ID（W3 など）ではなく、線番・端子で呼ぶ
+    expect(thin.some((d) => /\bW\d/.test(d.message))).toBe(false);
+    expect(thin.map((d) => d.message.split(':')[0]).sort()).toEqual(['電線 U（ELB1.2 – M1.U）', '電線 V（ELB1.4 – M1.V）', '電線 W（ELB1.6 – M1.W）']);
+  });
+
+  it('線番のない電線は、両端の端子で呼ぶ。チェックの wires（ID）は変えない', () => {
+    const r = checkSource(SOURCE.replace('[U, V, W]: ELB1', 'ELB1').replace('M1.[U, V, W] black 2sq', 'M1.[U, V, W] black 2sq'), options);
+    const thin = r.issues.filter((i) => i.rule === 'wire-too-thin');
+    expect(thin.length).toBeGreaterThan(0);
+    expect(thin[0].message.startsWith('電線 ELB1.')).toBe(true);
+    expect(thin[0].wires[0]).toMatch(/^W\d+$/);
+    expect(thin[0].key).toMatch(/^wire-too-thin:W\d+$/);
   });
 
   it('機器についての指摘は、機器を宣言した行に出る', () => {
@@ -580,7 +592,8 @@ describe('診断の改善', () => {
       options,
     );
     const colors = r.diagnostics.filter((d) => d.code === 'wire-color');
-    expect(colors.map((d) => d.message.split(':')[0]).sort()).toEqual(['電線 W1（P24） ほか 1 本', '電線 W3（N24） ほか 1 本']);
+    expect(colors.map((d) => d.message.split(':')[0]).sort()).toEqual(['電線 N24（PSU1.-V1 – PL1.X2） ほか 1 本', '電線 P24（PSU1.+V1 – PL1.X1） ほか 1 本']);
+    expect(colors.some((d) => /\bW\d/.test(d.message))).toBe(false);
     expect(r.issues.find((i) => i.rule === 'wire-color' && i.message.includes('P24'))?.wires).toEqual(['W1', 'W2']);
   });
 

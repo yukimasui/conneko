@@ -19,6 +19,7 @@ import { WIRE_COLORS, WIRE_TYPES } from '../data/wires';
 import type { ResolvedDevice } from '../devices/resolve';
 import type { ConnectorSpec, DeviceDefinition, TerminalDef } from '../devices/types';
 import { cableSpecOf } from '../check/model';
+import { compareAddress } from '../model/io';
 import { CABLE_WIRE_TYPE, type DiagramDevice, type DiagramWire, type TerminalRef } from '../model/diagram';
 import { suggest } from './suggest';
 
@@ -223,6 +224,51 @@ function adapterTerminal(scope: NameScope, device: string, pinId: string, writte
   return { message: `${what}。${device}.${cn.id} に変換端子台がつながっていません。${hint}` };
 }
 
+/** 入出力番号を、連続した範囲（R200〜R215 など）に分ける。X・Y は 16 進、ほかは 10 進（model/io.ts の compareAddress と同じ） */
+function addressRuns(list: string[]): string[] {
+  const num = (a: string) => {
+    const m = /^([A-Za-z]*)([0-9A-Fa-f]+)$/.exec(a);
+    return m ? parseInt(m[2], /^[XYxy]$/.test(m[1]) ? 16 : 10) : NaN;
+  };
+  const sorted = [...new Set(list)].sort(compareAddress);
+  const runs: string[][] = [];
+  for (const a of sorted) {
+    const last = runs[runs.length - 1];
+    if (last && num(a) - num(last[last.length - 1]) === 1) last.push(a);
+    else runs.push([a]);
+  }
+  return runs.map((r) => (r.length === 1 ? r[0] : `${r[0]}〜${r[r.length - 1]}`));
+}
+
+/** 機器の入出力番号（R000 など）の範囲。入力と出力に分ける（入出力のない機器は空） */
+function ioRanges(r: ResolvedDevice): { dir: 'in' | 'out'; ranges: string }[] {
+  const outputs = new Set(r.links.filter((l) => l.switch === 'output').map((l) => l.from));
+  const by = { in: [] as string[], out: [] as string[] };
+  for (const t of [...r.terminals, ...r.pins]) {
+    const dir = t.signal?.dir === 'in' ? 'in' : outputs.has(t.id) || (t.signal?.dir === 'out' && (t.signal.kind === 'analog-v' || t.signal.kind === 'analog-i')) ? 'out' : undefined;
+    if (dir && t.label) by[dir].push(firstWord(t.label));
+  }
+  return (['in', 'out'] as const).filter((dir) => by[dir].length).map((dir) => ({ dir, ranges: addressRuns(by[dir]).join('、') }));
+}
+
+/** 無い入出力番号を書いたときに添える、その機器（本体名ならユニットごと）で使える番号の範囲。入出力番号の形でなければ空 */
+function ioRangeHint(scope: NameScope, device: string, written: string): string {
+  const shape = (s: string) => /^([A-Za-z]+)[0-9A-Fa-f]+$/.exec(s)?.[1].toUpperCase();
+  const want = shape(written);
+  if (!want) return '';
+  const members = [device, ...[...scope.byId.values()].filter((x) => x.mount?.device === device).map((x) => x.id)];
+  const rows = members.flatMap((id) => {
+    const r = scope.resolved.get(id);
+    return r ? ioRanges(r).map((x) => ({ id, ...x })) : [];
+  });
+  if (!rows.some((x) => /^[A-Za-z]+/.exec(x.ranges)?.[0].toUpperCase() === want)) return '';
+  const dirName = (d: 'in' | 'out') => (d === 'in' ? '入力' : '出力');
+  if (new Set(rows.map((x) => x.id)).size === 1) {
+    return `。${rows[0].id} の入出力番号は ${rows.map((x) => (rows.length > 1 ? `${dirName(x.dir)} ${x.ranges}` : x.ranges)).join('、')} です（装着位置で決まります）`;
+  }
+  return `。${device} の入出力番号はユニットごとに ${rows.map((x) => `${x.id}（${dirName(x.dir)}）${x.ranges}`).join('、')} です（装着位置で決まります）`;
+}
+
 interface Candidate {
   device: string;
   terminal: string;
@@ -315,7 +361,7 @@ export function resolveTerminal(scope: NameScope, device: string, terminal: stri
   return {
     kind: 'error',
     code: 'unknown-terminal',
-    message: `${device}（${r.def.model}）に端子 ${terminal} はありません${near.length ? `（もしかして: ${near.join('、')}）` : ''}。端子: ${list || 'なし'}`,
+    message: `${device}（${r.def.model}）に端子 ${terminal} はありません${near.length ? `（もしかして: ${near.join('、')}）` : ''}。端子: ${list || 'なし'}${ioRangeHint(scope, device, terminal)}`,
     at: 'terminal',
   };
 }

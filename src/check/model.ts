@@ -10,6 +10,7 @@ import { connectorsMate, resolveDevice, type ResolvedAccept, type ResolvedDevice
 import { resolveNum, type Conductor, type ConnectorSpec, type DeviceDefinition, type InternalLink, type PowerSystem, type TerminalDef } from '../devices/types';
 import { computeBus, effectiveParams, fedUnitLoad, type BusLayout } from '../model/bus';
 import type { Diagram, DiagramDevice, DiagramWire } from '../model/diagram';
+import { wireName } from './wireName';
 
 export type Severity = 'error' | 'warning' | 'info';
 
@@ -294,7 +295,7 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
       push({
         severity: 'error',
         rule: 'unknown-terminal',
-        message: `電線 ${w.id}: 接続先 ${bad.map((r) => `${r.device}.${r.terminal}`).join(', ')} が存在しません`,
+        message: `電線 ${wireName(w)}: 接続先 ${bad.map((r) => `${r.device}.${r.terminal}`).join(', ')} が存在しません`,
         devices: bad.map((r) => r.device).filter((d) => devices.has(d)),
         wires: [w.id],
       });
@@ -313,7 +314,7 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
       push({
         severity: 'error',
         rule: 'air-electric-mismatch',
-        message: `${w.id}: エアのポート ${air.device}.${air.terminal} と電気の端子 ${elec.device}.${elec.terminal} がつながっています`,
+        message: `電線 ${wireName(w)}: エアのポート ${air.device}.${air.terminal} と電気の端子 ${elec.device}.${elec.terminal} がつながっています`,
         devices: [w.from.device, w.to.device],
         wires: [w.id],
       });
@@ -334,7 +335,7 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
           push({
             severity: 'warning',
             rule: 'protocol-mismatch',
-            message: `ケーブル ${w.id}: ${w.from.device}.${w.from.terminal}（${protocolNames(a.protocols)}）と ${w.to.device}.${w.to.terminal}（${protocolNames(b.protocols)}）に共通の通信方式がありません`,
+            message: `ケーブル ${wireName(w)}: ${w.from.device}.${w.from.terminal}（${protocolNames(a.protocols)}）と ${w.to.device}.${w.to.terminal}（${protocolNames(b.protocols)}）に共通の通信方式がありません`,
             devices: [w.from.device, w.to.device],
             wires: [w.id],
           });
@@ -345,8 +346,8 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
           rule: 'connector-mismatch',
           message:
             a && b
-              ? `ケーブル ${w.id}: コネクタの種類が違います（${a.kind} と ${b.kind}）`
-              : `電線 ${w.id}: コネクタ（${(a ?? b)!.kind}）には同じ種類のコネクタからケーブルでつなぎます`,
+              ? `ケーブル ${wireName(w)}: コネクタの種類が違います（${a.kind} と ${b.kind}）`
+              : `電線 ${wireName(w)}: コネクタ（${(a ?? b)!.kind}）には同じ種類のコネクタからケーブルでつなぎます`,
           devices: [w.from.device, w.to.device],
           wires: [w.id],
         });

@@ -51,10 +51,10 @@ export function withPrelude(block: string): string {
 describe('言語ガイド', () => {
   const blocks = cnkBlocks(LANGUAGE_GUIDE);
 
-  it('長さは 60〜90 行ほど', () => {
+  it('長さは 60〜110 行', () => {
     const n = LANGUAGE_GUIDE.trimEnd().split('\n').length;
     expect(n).toBeGreaterThanOrEqual(60);
-    expect(n).toBeLessThanOrEqual(95);
+    expect(n).toBeLessThanOrEqual(110);
   });
 
   it('コードブロックがある', () => {

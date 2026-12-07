@@ -39,6 +39,7 @@ import { checkSafety } from './safety';
 import { checkSignals } from './signals';
 import { checkSwitchStates } from './states';
 import { checkIoWireNo, checkUnwiredDevices, checkWireNoMismatch } from './wiring';
+import { wireName } from './wireName';
 
 export type { CheckIssue, Severity } from './model';
 
@@ -313,9 +314,9 @@ function checkWireCurrents(m: Model, push: Push, protection: Map<string, number>
     if (!Number.isFinite(prot) || prot < 0) continue;
     const allowable = allowableCurrent(w.wireType, w.sizeSq);
     if (allowable === undefined) {
-      push({ severity: 'info', rule: 'wire-unknown', message: `電線 ${w.id}: ${w.wireType} ${w.sizeSq}sq の許容電流データがないため太さを確認できません`, devices: [], wires: [w.id], key: `wire-unknown:${w.id}` });
+      push({ severity: 'info', rule: 'wire-unknown', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流データがないため太さを確認できません`, devices: [], wires: [w.id], key: `wire-unknown:${w.id}` });
     } else if (allowable < prot) {
-      push({ severity: 'warning', rule: 'wire-too-thin', message: `電線 ${w.id}${w.wireNo ? `（${w.wireNo}）` : ''}: ${w.wireType} ${w.sizeSq}sq の許容電流 ${allowable}A が保護電流 ${prot}A を下回っています（太い電線にするか、保護機器の定格を下げてください）`, devices: [], wires: [w.id], key: `wire-too-thin:${w.id}` });
+      push({ severity: 'warning', rule: 'wire-too-thin', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流 ${allowable}A が保護電流 ${prot}A を下回っています（太い電線にするか、保護機器の定格を下げてください）`, devices: [], wires: [w.id], key: `wire-too-thin:${w.id}` });
     }
   }
 }
@@ -336,7 +337,7 @@ function checkWireTerminals(m: Model, push: Push, protection: Map<string, number
         push({
           severity: 'warning',
           rule: 'termination-mismatch',
-          message: `電線 ${w.id}: ${where} は${terminationName(term)}を使えません（使えるのは ${spec.methods.map(terminationName).join('・')}）`,
+          message: `電線 ${wireName(w)}: ${where} は${terminationName(term)}を使えません（使えるのは ${spec.methods.map(terminationName).join('・')}）`,
           devices: [r.device],
           wires: [w.id],
           key: `termination-mismatch:${w.id}:${k}`,
@@ -347,7 +348,7 @@ function checkWireTerminals(m: Model, push: Push, protection: Map<string, number
         push({
           severity: 'warning',
           rule: 'wire-size-terminal',
-          message: `電線 ${w.id}: ${w.sizeSq}sq は ${where} の適合電線（${range}）に合いません`,
+          message: `電線 ${wireName(w)}: ${w.sizeSq}sq は ${where} の適合電線（${range}）に合いません`,
           devices: [r.device],
           wires: [w.id],
           key: `wire-size-terminal:${w.id}:${k}`,
@@ -639,7 +640,7 @@ function checkWireColors(m: Model, push: Push) {
     push({
       severity: circuit === 'ground' ? 'warning' : 'info',
       rule: 'wire-color',
-      message: `電線 ${w.id}${w.wireNo ? `（${w.wireNo}）` : ''}${others}: ${rule.name}は一般に${expected}を使います（現在: ${actual}）`,
+      message: `電線 ${wireName(w)}${others}: ${rule.name}は一般に${expected}を使います（現在: ${actual}）`,
       devices: [],
       wires: wires.map((x) => x.id),
       key: wires.length > 1 ? `wire-color:${g}` : `wire-color:${w.id}`,

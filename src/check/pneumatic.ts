@@ -12,6 +12,7 @@ import { fittingODs, threadSize } from '../data/threads';
 import { getTubeType } from '../data/tubes';
 import type { ResolvedAirPort } from '../devices/resolve';
 import { key, type Model, type Push } from './model';
+import { wireName } from './wireName';
 
 interface Edge {
   to: string;
@@ -203,12 +204,12 @@ export function checkPneumatic(m: Model, push: Push) {
       if (!other) continue;
       const name = (p: Port) => `${p.device}.${p.label}`;
       if (other.spec.male) {
-        push({ severity: 'warning', rule: 'air-thread-mismatch', message: `${w.id}: おねじどうし（${name(male)} と ${name(other)}）はつなげません`, devices: [male.device, other.device], wires: [w.id] });
+        push({ severity: 'warning', rule: 'air-thread-mismatch', message: `チューブ ${wireName(w)}: おねじどうし（${name(male)} と ${name(other)}）はつなげません`, devices: [male.device, other.device], wires: [w.id] });
       } else if (!other.spec.thread) {
         push({
           severity: 'warning',
           rule: 'air-thread-mismatch',
-          message: `${w.id}: ${name(male)}（${male.spec.thread ?? 'おねじ'}）はめねじのポートにねじ込む部品ですが、${name(other)} はワンタッチ管継手のポートです`,
+          message: `チューブ ${wireName(w)}: ${name(male)}（${male.spec.thread ?? 'おねじ'}）はめねじのポートにねじ込む部品ですが、${name(other)} はワンタッチ管継手のポートです`,
           devices: [male.device, other.device],
           wires: [w.id],
         });
@@ -216,7 +217,7 @@ export function checkPneumatic(m: Model, push: Push) {
         push({
           severity: 'warning',
           rule: 'air-thread-mismatch',
-          message: `${w.id}: ${name(male)}（${male.spec.thread}）と ${name(other)}（${other.spec.thread}）のねじの大きさが合いません`,
+          message: `チューブ ${wireName(w)}: ${name(male)}（${male.spec.thread}）と ${name(other)}（${other.spec.thread}）のねじの大きさが合いません`,
           devices: [male.device, other.device],
           wires: [w.id],
         });
@@ -249,7 +250,7 @@ export function checkPneumatic(m: Model, push: Push) {
       push({
         severity: 'warning',
         rule: 'tube-od-mismatch',
-        message: `チューブ ${w.id}（φ${w.tubeOD}）と ${p.device}.${p.label}（φ${od} 用の継手）の外径が合いません（チューブを合わせるか、異径の継手を使います）`,
+        message: `チューブ ${wireName(w)}（φ${w.tubeOD}）と ${p.device}.${p.label}（φ${od} 用の継手）の外径が合いません（チューブを合わせるか、異径の継手を使います）`,
         devices: [p.device],
         wires: [w.id],
         key: `tube-od-mismatch:${w.id}:${r.device}.${r.terminal}`,
@@ -261,7 +262,7 @@ export function checkPneumatic(m: Model, push: Push) {
       push({
         severity: 'warning',
         rule: 'tube-pressure',
-        message: `チューブ ${w.id}: ${t.name}の最高使用圧力 ${mpa(t.maxPressure)} を超える ${mpa(p)} がかかります`,
+        message: `チューブ ${wireName(w)}: ${t.name}の最高使用圧力 ${mpa(t.maxPressure)} を超える ${mpa(p)} がかかります`,
         devices: [w.from.device, w.to.device],
         wires: [w.id],
       });

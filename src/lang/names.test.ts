@@ -6,6 +6,7 @@ import { ioSystem } from '../model/io';
 import { checkSource } from './check';
 import { compile } from './compile';
 import { firstWord } from './names';
+import { toDiagramFile } from '../model/diagram';
 import { printDiagram } from './print';
 
 const options = { lookup: getDeviceDefinition, defs: deviceDefinitions };
@@ -147,5 +148,35 @@ PSU1.+V1 -- PLC1.COM0
     expect(r.diagnostics.map((d) => d.code)).toEqual(['pin-wire']);
     expect(r.diagnostics[0].message).toContain('IN1.CN1 に変換端子台がつながっていません。`CBL1: IN1.CN1 -- TB1.CN` のようにケーブルでつないでから書きます');
     expect(r.checked).toBe(false);
+  });
+});
+
+describe('入出力番号の範囲を添える指摘', () => {
+  const head = `PLC1 = keyence.kv-8000.cpu {
+  IN1 = keyence.kv-c32xc.input
+  OUT1 = keyence.kv-c32tc.output
+}
+TB1 = generic.mil-terminal-block.34p
+PH1 = keyence.pz-g41\n`;
+  const messageOf = (text: string) => readSource(text, options).diagnostics.find((d) => d.code === 'unknown-terminal')?.message;
+
+  it('ユニットに無い番号を書くと、そのユニットの範囲が出る', () => {
+    expect(messageOf(`${head}R1: PH1.BK -- OUT1.R000`)).toContain('OUT1 の入出力番号は R200〜R215、R300〜R315 です（装着位置で決まります）');
+  });
+
+  it('本体名で書くと、ユニットごとの範囲を並べる', () => {
+    expect(messageOf(`${head}R1: PH1.BK -- PLC1.R999`)).toContain('PLC1 の入出力番号はユニットごとに IN1（入力）R000〜R015、R100〜R115、OUT1（出力）R200〜R215、R300〜R315');
+  });
+
+  it('図面 JSON でも同じ文になる', () => {
+    const cnk = `${head}R1: PH1.BK -- OUT1.R000`;
+    const base = JSON.parse(JSON.stringify(toDiagramFile(readSource(head, options).diagram)));
+    base.wires = [{ from: { device: 'PH1', terminal: 'BK' }, to: { device: 'OUT1', terminal: 'R000' } }];
+    const fromJson = readSource(JSON.stringify(base), options).diagnostics.find((d) => d.code === 'unknown-terminal');
+    expect(fromJson?.message).toBe(messageOf(cnk));
+  });
+
+  it('入出力番号の形でない端子名には範囲を添えない', () => {
+    expect(messageOf(`${head}R1: PH1.BK -- OUT1.FOO`)).not.toContain('入出力番号は');
   });
 });

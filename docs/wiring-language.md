@@ -94,11 +94,14 @@ Mac で Ctrl+Space が入力ソースの切り替えに使われているとき�
 ```bash
 npm run cnk -- check examples/motor-starter.cnk     # コンパイルとチェック。エラーがあれば終了コード 1（--strict で警告も 1）
 npm run cnk -- check 図面.json                      # 図面 JSON も同じ経路で調べる（名前の解決・配線チェック。指摘は JSON の行と場所つき）
-npm run cnk -- build examples/conveyor.cnk out.json # 図面 JSON にする（アプリの「開く」で読める）
+npm run cnk -- build examples/conveyor.cnk out.json # 図面 JSON にする（アプリの「開く」で読める）。引数は「入力 出力」の順（逆に書くと正しい書き方を案内する）
+cat 図面.cnk | npm run cnk -- check -              # ファイル名の代わりに - と書くと標準入力から読む（check・build・print。形式は中身で決まる）。build - は出力先を省くと JSON を標準出力へ、指摘は標準エラーへ
 npm run cnk -- print 図面.json                      # 図面 JSON を配線言語にする（--positions で機器の位置も書く）。名前の解決にエラーがあれば指摘を出して終了コード 1
-npm run cnk -- devices 変圧 ランプ                  # 機器カタログから機器種別を探す（画面のパレットと同じ探し方。ファミリーごとに、置く機種と主なパラメータ。上位だけ、--all で全部）
+npm run cnk -- devices 変圧 ランプ                  # 機器カタログから機器種別を探す（画面のパレットと同じ探し方。ファミリーごとに、置く機種と主なパラメータ。上位だけ、--all で全部。種別・型式に完全一致する機種は先頭）
 npm run cnk -- terminals mitsubishi.s-t10.ac200v    # 機器の端子 ID とパラメータを見る
-npm run cnk -- terminals "keyence.kv-c32xc.input(ioIn=0)"  # コネクタのピンも 1 行ずつ（ピン ID・表示名（入出力番号）・役割）
+npm run cnk -- terminals "keyence.kv-c32xc.input(ioIn=0)"  # コネクタのピンも 1 行ずつ（ピン ID・表示名（入出力番号）・役割）。入出力番号は装着位置で変わる旨を添える
+npm run cnk -- terminals generic.mil-terminal-block.34p  # 変換端子台は、コネクタのピン n ↔ ネジ端子 n の対応も出す
+npm run cnk -- values                               # 書ける値の一覧（電線の色・太さ・種類、端末処理、チューブ、変換ケーブル）。値はコードの定義から出す
 npm run cnk -- guide                                # 配線言語の短い書き方ガイド（生成AIのプロンプトに入るものと同じ。src/lang/guide.ts）
 npm run cnk -- prompt 図面.cnk --catalog --task "漏電遮断器を足して"  # 生成AIに貼るプロンプト（既定は配線言語。--json で図面 JSON。--catalog で機器種別の一覧つき）
 npm run cnk -- io examples/plc-io.cnk               # PLC の入出力の表（入出力番号・電線をつなぐ端子・線番・コメント・つながる機器。--all で未使用の点も）
@@ -123,7 +126,7 @@ examples/errors.cnk:10:31: error[unknown-terminal]: M1（3φ 200V 4P 全閉外�
 examples/short-circuit.cnk:23:7: error[mixed-system]: 混触: 交流(AC)と直流(DC)の電源がつながっています
    23 |   T1: ELB1.6 -- PL1.X1
       |       ^^^^^^^^^^^^^^^^
-      = 関連: W3（10 行目）
+      = 関連: T（PS1.T – ELB1.5）（10 行目）
 ```
 
 ### 生成AIに頼む
@@ -223,6 +226,9 @@ comment IN1.R000 "PH1 ワーク検出"  // コメントはピン（IN1.CN1#1）�
 ```
 
 入出力番号は装着位置で決まる（CPU の右隣 1 台目の 32 点入力なら R000〜R115）。ピンと番号の対応は `npm run cnk -- terminals` で見られる。
+ない番号を書くと（出力ユニットに `OUT1.R000` など）、指摘の文にその機器で使える範囲が出る（`OUT1 の入出力番号は R200〜R215、R300〜R315 です（装着位置で決まります）`。
+親の名前で書いたときは、ユニットごとの範囲）。装着後の実際の番号は `npm run cnk -- io 図面.cnk` で確かめられる。
+配線チェックの指摘は、電線を自動採番の ID ではなく、線番と両端の端子（`電線 R1（ELB1.2 – MC1.1/L1）`、線番がなければ `電線 ELB1.2 – MC1.1/L1`）で呼ぶ。
 
 ### 並んだ電線
 

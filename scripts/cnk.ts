@@ -1,11 +1,13 @@
 /**
  * 配線言語（.cnk）のコマンドライン。
  *
- *   npm run cnk -- check <ファイル.cnk|図面.json>        構文・名前の解決・電気的なチェックをして、指摘をコンパイラ風に表示する
- *   npm run cnk -- build <ファイル.cnk|図面.json> [出力先.json]  図面 JSON（conneko-diagram）にする。アプリの「開く」で読み込める
- *   npm run cnk -- print <図面.json> [出力先.cnk]         図面 JSON を配線言語にする（--positions で機器の位置も書く）
+ *   npm run cnk -- check <ファイル.cnk|図面.json|->      構文・名前の解決・電気的なチェックをして、指摘をコンパイラ風に表示する
+ *   npm run cnk -- build <ファイル.cnk|図面.json|-> [出力先.json]  図面 JSON（conneko-diagram）にする。アプリの「開く」で読み込める
+ *   npm run cnk -- print <図面.json|-> [出力先.cnk]       図面 JSON を配線言語にする（--positions で機器の位置も書く）
+ *   （ファイル名の代わりに - と書くと標準入力から読む。形式は中身で決まる。build - で出力先を省くと、JSON を標準出力へ、指摘は標準エラーへ出す）
  *   npm run cnk -- devices [検索語 …] [--all]             機器カタログから機器種別を探す（画面のパレットと同じ探し方。合う順に、上位だけ。--all で全部）
  *   npm run cnk -- terminals <機器種別> [名前=値 …]        機器の端子・コネクタのピンとパラメータを表示する（`種別(名前=値, …)` とも書ける）
+ *   npm run cnk -- values                                  電線の色・太さ・種類、端末処理、ケーブルなど、書ける値の一覧
  *   npm run cnk -- guide                                   配線言語の短い書き方ガイドを出す（生成AIのプロンプトに入れるものと同じ）
  *   npm run cnk -- prompt <ファイル> [--json] [--catalog] [--task "依頼文"]  生成AIに貼るプロンプトを出す（既定は配線言語。--json で図面 JSON、--catalog で機器種別の一覧つき）
  *   npm run cnk -- io <ファイル> [--all]                   PLC の入出力の表（入出力番号・端子・線番・コメント・つながる機器。--all で未使用の点も）
@@ -16,10 +18,14 @@
  * check・build は、配線言語も図面 JSON も同じ経路（src/io/source.ts の readSource）で読む。
  * check は、エラーがあれば終了コード 1 を返す（--strict を付けると警告でも 1）。print は、名前の解決にエラーがあれば指摘を出して 1。
  */
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { buildModel, key, UnionFind, type Model } from '../src/check/model';
+import { CABLE_SPECS } from '../src/data/cables';
+import { TERMINATIONS } from '../src/data/terminations';
+import { TUBE_COLORS, TUBE_ODS, TUBE_TYPES } from '../src/data/tubes';
+import { WIRE_COLORS, WIRE_TYPES } from '../src/data/wires';
 import { buildFamilies } from '../src/devices/familyRules';
 import { resolveDevice } from '../src/devices/resolve';
 import type { DeviceDefinition, ParamValues } from '../src/devices/types';
@@ -30,7 +36,8 @@ import { checkNote, formatDiagnostic, summarize } from '../src/lang/check';
 import { LANGUAGE_GUIDE } from '../src/lang/guide';
 import { printDiagram } from '../src/lang/print';
 import { toDiagramFile } from '../src/model/diagram';
-import { ioHosts, ioSystem } from '../src/model/io';
+import { hasIo, ioHosts, ioSystem } from '../src/model/io';
+import { suggest } from '../src/lang/suggest';
 import { circuitTemplates, getCircuitTemplate } from '../src/templates';
 
 /** 機器カタログを読み込む（アプリは Vite の import.meta.glob で読むが、ここではファイルを直接読む） */
@@ -58,16 +65,34 @@ const args = process.argv.slice(2).filter((a, i, all) => {
 const flags = new Set(args.filter((a) => a.startsWith('--')));
 const [command, ...rest] = args.filter((a) => !a.startsWith('--'));
 
+const USAGE = `使い方: npm run cnk -- <コマンド> …
+  check <ファイル|->          構文・名前・配線を検査して指摘を出す（--strict で警告も失敗扱い）
+  build <入力|-> [出力.json]  図面 JSON に書き出す（入力の次が出力。例: build in.cnk out.json）
+  print <図面.json|->         図面 JSON を配線言語にする（--positions で位置も）
+  devices [検索語 …] [--all]  機器種別を探す（型式・種別に完全一致するものを先頭に）
+  terminals <機器種別> [名前=値 …]  端子・ピン・パラメータを見る
+  values                      電線の色・太さ・種類、端末処理など、書ける値の一覧
+  guide                       配線言語の書き方ガイド
+  prompt <ファイル> [--json] [--catalog] [--task "依頼文"]  生成AIに貼るプロンプト
+  io <ファイル> [--all]       PLC の入出力の表
+  nets <ファイル> [機器名.端子] [--through] [--pins]  同じ電位でつながる端子のまとまり
+  templates / template <id>   回路テンプレートの一覧 / ソース
+ファイル名の代わりに - と書くと標準入力から読む（check・build・print）。詳しくは scripts/cnk.ts の先頭と docs/wiring-language.md`;
+
 function usage(): never {
-  console.error('使い方: npm run cnk -- <check|build|print|devices|terminals|guide|prompt|io|nets|templates|template> …（scripts/cnk.ts の先頭を参照）');
+  console.error(USAGE);
   process.exit(2);
+}
+if (command === '-h' || command === 'help' || (command === undefined && (flags.has('--help') || process.argv.length <= 2))) {
+  console.log(USAGE);
+  process.exit(0);
 }
 if (!command) usage();
 
 /** ファイルを読む。なければ、スタックではなく 1 行で知らせる */
 function read(file: string): string {
   try {
-    return readFileSync(file, 'utf8');
+    return readFileSync(file === '-' ? 0 : file, 'utf8');
   } catch (e) {
     console.error(`${file} を読めません（${(e as NodeJS.ErrnoException).code ?? (e as Error).message}）`);
     process.exit(2);
@@ -79,6 +104,9 @@ const byType = new Map(defs.map((d) => [d.type, d]));
 const lookup = (type: string) => byType.get(type);
 
 /** 拡張子で表記を決める（ほかは中身で決める） */
+// head などで出力が途中で閉じられても、スタックを出さずに終わる
+process.stdout.on('error', (e: NodeJS.ErrnoException) => process.exit(e.code === 'EPIPE' ? 0 : 1));
+const STDIN = '-';
 const formatOf = (file: string): SourceFormat | undefined => (/\.json$/i.test(file) ? 'json' : /\.cnk$/i.test(file) ? 'cnk' : undefined);
 
 /** ファイルを読んで検査する */
@@ -86,9 +114,13 @@ function load(file: string, format = formatOf(file)): SourceResult {
   return readSource(read(file), { lookup, defs, ...(format ? { format } : {}) });
 }
 
+/** 表示する名前（標準入力は「標準入力」） */
+const shown = (file: string) => (file === STDIN ? '標準入力' : file);
+const nameOf = (file: string) => (file === STDIN ? '標準入力' : basename(file));
+
 /** 指摘をすべて表示する */
-function printDiagnostics(file: string, result: SourceResult) {
-  for (const d of result.diagnostics) console.log(`${formatDiagnostic(d, result.source, file)}\n`);
+function printDiagnostics(file: string, result: SourceResult, out: (text: string) => void = console.log) {
+  for (const d of result.diagnostics) out(`${formatDiagnostic(d, result.source, shown(file))}\n`);
 }
 
 /** `種別(名前=値, …)` または `種別 名前=値 …` を、機器種別とパラメータに分ける */
@@ -182,16 +214,31 @@ const commands: Record<string, () => void> = {
   /** 検査して図面 JSON に書き出す */
   build: () => {
     const file = rest[0] ?? usage();
+    const given = rest[1];
+    // 引数の順は「入力 出力」。出力に .cnk を書いた、入力が無くて出力がある、のは逆に書いたとき
+    if (given && (/\.cnk$/i.test(given) || (file !== STDIN && !existsSync(file) && existsSync(given)))) {
+      console.error(`build の引数は「入力 [出力.json]」の順です（入力: .cnk か図面 JSON、出力: 書き出す .json）。`);
+      console.error(`  正しい書き方: npm run cnk -- build ${/\.cnk$/i.test(given) ? given : 'in.cnk'} ${/\.json$/i.test(file) ? file : 'out.json'}`);
+      console.error(`  標準入力から読むなら: cat in.cnk | npm run cnk -- build - out.json`);
+      process.exit(2);
+    }
+    const toStdout = file === STDIN && !given;
     const result = load(file);
-    printDiagnostics(file, result);
-    console.log(summaryLine(file, result));
+    // 標準出力に JSON を出すときは、指摘は標準エラーへ
+    const log = toStdout ? console.error : console.log;
+    printDiagnostics(file, result, log);
+    log(summaryLine(file, result));
     if (!result.ok) {
       console.error('構文・名前の解決にエラーがあるため、図面 JSON は書き出しません');
       process.exit(1);
     }
-    const out = rest[1] ?? file.replace(/\.(cnk|json)$/i, '') + (result.format === 'json' ? '.out.json' : '.json');
-    writeFileSync(out, `${JSON.stringify(toDiagramFile(result.diagram), null, 2)}\n`);
-    console.log(`${out} に書き出しました`);
+    const json = `${JSON.stringify(toDiagramFile(result.diagram), null, 2)}\n`;
+    if (toStdout) process.stdout.write(json);
+    else {
+      const out = given ?? file.replace(/\.(cnk|json)$/i, '') + (result.format === 'json' ? '.out.json' : '.json');
+      writeFileSync(out, json);
+      console.log(`${out} に書き出しました`);
+    }
     process.exit(exitCode(result));
   },
   /** 図面 JSON を配線言語にする */
@@ -200,7 +247,7 @@ const commands: Record<string, () => void> = {
     const result = load(file, 'json');
     if (!result.ok) {
       printDiagnostics(file, { ...result, diagnostics: result.diagnostics.filter((d) => d.phase === 'compile') });
-      console.error(`${basename(file)}: 構文・名前の解決にエラーがあるため、配線言語にしません（${summarize(result.diagnostics)}）`);
+      console.error(`${nameOf(file)}: 構文・名前の解決にエラーがあるため、配線言語にしません（${summarize(result.diagnostics)}）`);
       process.exit(1);
     }
     const text = printDiagram(result.diagram, { lookup, positions: flags.has('--positions') });
@@ -218,7 +265,19 @@ const commands: Record<string, () => void> = {
     }
     const entries: Entry[] = buildFamilies(defs).map((family) => ({ family, members: family.members, def: family.members.find((m) => m.type === family.defaultType) ?? family.members[0] }));
     const words = rest.map((w) => w.toLowerCase());
-    const results = searchEntries(entries, words);
+    // 種別（keyence.pz-g41 や pz-g41）や型式に完全一致する機種は、検索の点数にかかわらず先頭に出す
+    const query = words.join('');
+    // 2: 種別（そのもの、またはメーカー名を除いたもの）、1: 型式（型式全体、または / などで区切った 1 つ）が完全に一致
+    const squash = (x: string) => x.toLowerCase().replace(/\s/g, '');
+    const exactOf = (d: DeviceDefinition): number => {
+      const is = (x: string) => squash(x) === query;
+      if (is(d.type) || is(d.type.slice(d.type.indexOf('.') + 1))) return 2;
+      return is(d.model) || d.model.split(/[\s/／,、]+/).some(is) ? 1 : 0;
+    };
+    const results = searchEntries(entries, words)
+      .map((e, i) => ({ e, i, exact: Math.max(...e.family.members.map(exactOf)) }))
+      .sort((a, b) => b.exact - a.exact || a.i - b.i)
+      .map((x) => x.e);
     const shown = all ? results : results.slice(0, MAX_FAMILIES);
     const paramsText = (d: DeviceDefinition) => {
       const ps = (d.params ?? []).map((p) => `${p.key}=${p.default}`);
@@ -230,7 +289,7 @@ const commands: Record<string, () => void> = {
       const hits = f.members
         .map((d) => ({ d, s: score(d, f, words) }))
         .filter((x) => x.s > 0)
-        .sort((a, b) => Number(b.d.type === e.def.type) - Number(a.d.type === e.def.type) || b.s - a.s);
+        .sort((a, b) => exactOf(b.d) - exactOf(a.d) || Number(b.d.type === e.def.type) - Number(a.d.type === e.def.type) || b.s - a.s);
       const list = all ? hits : hits.slice(0, MAX_MEMBERS);
       console.log(`${f.name}（${CATEGORY_NAMES[f.category]}${f.hidden ? '。パレットには出ない' : ''}）`);
       for (const { d } of list) console.log(`  ${d.type}  ${d.name} ${d.model}${paramsText(d)}`);
@@ -262,15 +321,45 @@ const commands: Record<string, () => void> = {
       const spec = t.supply ? `電源出力 ${t.supply.system}` : t.connector ? `コネクタ ${t.connector.kind}（${t.connector.pins} ピン）` : t.air ? `エア ${t.air.kind}` : t.signal ? `信号 ${t.signal.dir} ${t.signal.kind}` : '';
       console.log(`  ${t.id.padEnd(12)} ${t.role.padEnd(9)} ${[t.label && t.label !== t.id ? t.label : '', t.note ?? '', spec].filter(Boolean).join(' / ')}`);
     }
+    // コネクタのピンとネジ端子が常時導通している機器（MIL 変換端子台など）は、ピン ↔ ネジ端子の対応を出す
+    const pinIds = new Set(r.pins.map((p) => p.id));
+    const screws = new Map(r.terminals.filter((t) => t.role !== 'connector').map((t) => [t.id, t]));
+    const pinPairs = r.links
+      .filter((l) => !l.switch)
+      .flatMap((l) => (pinIds.has(l.from) && screws.has(l.to) ? [[l.from, l.to]] : pinIds.has(l.to) && screws.has(l.from) ? [[l.to, l.from]] : []));
+    if (pinPairs.length) {
+      const same = pinPairs.every(([pin, screw]) => pin.slice(pin.indexOf('#') + 1) === screw);
+      console.log(`  ピンとネジ端子の対応（常時導通。入出力番号で書くと、ピンと導通するネジ端子になります）:`);
+      if (same) console.log(`    コネクタのピン n ↔ ネジ端子 n（n = ${pinPairs[0][1]}〜${pinPairs[pinPairs.length - 1][1]}、${pinPairs.length} 本）`);
+      else for (const [pin, screw] of pinPairs) console.log(`    ${pin} ↔ ${screw}`);
+    }
     if (r.pins.length) {
       // コネクタのピン（電線は直接つながず、コネクタをケーブルで変換端子台へつなぐ。入出力番号で書けば変換端子台の端子になる）
       console.log(`  ピン（${r.pins.length} 本。電線はコネクタにケーブルでつないだ変換端子台の端子へ。入出力番号で書くと、その端子になります）:`);
       for (const p of r.pins) console.log(`    ${p.id.padEnd(10)} ${(p.label ?? '').padEnd(20)} ${p.role}${p.signal ? ` ${p.signal.dir} ${p.signal.kind}` : ''}`);
     }
+    if (hasIo(def, params)) {
+      console.log('  ※ 入出力番号（R000 など）は装着位置で変わります（2 台目の出力ユニットは R200〜 など）。実際の番号は `npm run cnk -- io <ファイル>` で確かめられます。');
+    }
+  },
+  /** 書ける値の一覧（電線の色・太さ・種類、端末処理、ケーブルなど。定義から取る） */
+  values: () => {
+    const list = (items: string[]) => items.join('、');
+    console.log('# 書ける値の一覧（配線言語と図面 JSON で同じ値。配線言語では属性を順不同で書き、JSON ではキーに入れる）');
+    console.log(`\n電線の色（color。ID か日本語名）\n  ${list(WIRE_COLORS.map((c) => `${c.id}（${c.name}）`))}`);
+    console.log('\n電線の種類（wireType）と、その太さ（sizeSq。配線言語では 3.5sq）');
+    for (const t of WIRE_TYPES) console.log(`  ${t.id.padEnd(8)} ${t.sizes.join(', ')} sq  ${t.name}`);
+    console.log(`\n端末処理（fromTermination・toTermination。配線言語では属性として書く）\n  ${list(TERMINATIONS.map((t) => `${t.id}（${t.name}）`))}`);
+    console.log(`\nチューブ（エアのポートどうし）\n  種類 ${list(TUBE_TYPES.map((t) => `${t.id}（${t.name}）`))}\n  外径 ${TUBE_ODS.join(', ')} mm（配線言語では 6mm）\n  色 ${list(TUBE_COLORS.map((c) => `${c.id}（${c.name}）`))}`);
+    console.log(`\nコネクタどうしの変換ケーブル（cable）\n  ${list(CABLE_SPECS.map((c) => c.id))}`);
+    console.log('\n図面の設定\n  requiredPL: a、b、c、d、e / tubeRoll: 20、100');
+    console.log('\n機器ごとのパラメータの選択肢は `npm run cnk -- terminals <機器種別>` で見られます。');
   },
   /** 配線言語の書き方ガイド */
   guide: () => {
     process.stdout.write(LANGUAGE_GUIDE);
+    // ガイドの末尾に、コマンドの案内を足す（プロンプトに入れるガイド本体には含めない）
+    console.log("\n---\n（コマンド: 書ける値の一覧は `npm run cnk -- values`、機器の端子は `terminals <種別>`、機器探しは `devices <語>`）");
   },
   /** 生成AIに貼るプロンプト */
   prompt: () => {
@@ -278,7 +367,7 @@ const commands: Record<string, () => void> = {
     const result = load(file);
     if (!result.ok) {
       printDiagnostics(file, { ...result, diagnostics: result.diagnostics.filter((d) => d.phase === 'compile') });
-      console.error(`${basename(file)}: 構文・名前の解決にエラーがあるため、プロンプトを作れません（${summarize(result.diagnostics)}）`);
+      console.error(`${nameOf(file)}: 構文・名前の解決にエラーがあるため、プロンプトを作れません（${summarize(result.diagnostics)}）`);
       process.exit(1);
     }
     process.stdout.write(
@@ -384,7 +473,10 @@ const commands: Record<string, () => void> = {
 
 function summaryLine(file: string, result: SourceResult): string {
   const note = checkNote(result);
-  return `${basename(file)}: ${summarize(result.diagnostics)}（機器 ${result.diagram.devices.length} 台、電線 ${result.diagram.wires.length} 本）${note ? `。${note}` : ''}`;
+  // 図面 JSON の形そのものが読めなかったときは、台数は 0 ではなく「読めなかった」
+  const unreadable = result.format === 'json' && result.diagnostics.some((d) => d.severity === 'error' && d.code === 'syntax');
+  const counts = unreadable ? '（図面を読めませんでした）' : `（機器 ${result.diagram.devices.length} 台、電線 ${result.diagram.wires.length} 本）`;
+  return `${nameOf(file)}: ${summarize(result.diagnostics)}${counts}${note ? `。${note}` : ''}`;
 }
 
 function exitCode(result: SourceResult): number {
@@ -393,6 +485,10 @@ function exitCode(result: SourceResult): number {
   return errors || (flags.has('--strict') && warnings) ? 1 : 0;
 }
 
-const run = commands[command];
-if (!run) usage();
+const run = Object.hasOwn(commands, command) ? commands[command] : undefined;
+if (!run) {
+  const near = Object.keys(commands).filter((c) => c.startsWith(command) || command.startsWith(c) || suggest(command, Object.keys(commands)).includes(c));
+  console.error(`コマンド "${command}" はありません${near.length ? `（もしかして: ${[...new Set(near)].join('、')}）` : ''}`);
+  usage();
+}
 run();

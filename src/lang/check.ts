@@ -5,6 +5,7 @@
  * 指摘を、その電線・機器を書いた行に戻す。プログラミング言語のコンパイラの「型エラー」にあたる。
  */
 import { checkDiagram, type CheckIssue } from '../check/checkDiagram';
+import { wireName } from '../check/wireName';
 import { compile, type CompileOptions, type CompileResult, type Diagnostic } from './compile';
 import type { Span } from './lexer';
 
@@ -19,6 +20,8 @@ export interface CheckResult extends CompileResult {
 export interface PlaceOf {
   span?: Span;
   path?: string;
+  /** 利用者に見せる電線の呼び名（wireName）。電線 ID は自動採番で利用者には分からないので、「関連」の表示と、文で名指しされた電線の判定に使う */
+  name?: string;
 }
 
 /** 文に、その ID が単語として出てくるか（W1 が W12 の一部に当たらないように、前後が英数字でないことを見る。ID は任意の文字列） */
@@ -50,13 +53,13 @@ export function issuesToDiagnostics(issues: CheckIssue[], places: { wires: Map<s
   const order = { error: 0, warning: 1, info: 2 };
   const checked = issues.map((issue): Diagnostic => {
     const all = [
-      ...issue.wires.map((id) => ({ label: id, place: places.wires.get(id), wire: true })),
+      ...issue.wires.map((id) => ({ label: places.wires.get(id)?.name ?? id, place: places.wires.get(id), wire: true })),
       ...issue.devices.map((id) => ({ label: id, place: places.devices.get(id), wire: false })),
     ];
     const located = all.filter((p): p is { label: string; place: PlaceOf & { span: Span }; wire: boolean } => !!p.place?.span);
     // 指摘の位置: 文中で名指しされた電線 > いちばん後ろの行に書いた電線（同じネットに後から足した電線が原因のことが多い）> 最初の機器
     const wirePlaces = located.filter((p) => p.wire);
-    const named = wirePlaces.find((p) => mentions(issue.message, p.label));
+    const named = wirePlaces.find((p) => (p.place.name ? issue.message.includes(p.place.name) : mentions(issue.message, p.label)));
     const latest = wirePlaces.reduce<(typeof located)[number] | undefined>((best, p) => (!best || before(best.place.span, p.place.span) < 0 ? p : best), undefined);
     const first = named ?? latest ?? located[0];
     const rest = located.filter((p) => p !== first);
@@ -85,7 +88,12 @@ export function checkSource(source: string, options: CompileOptions): CheckResul
 
   const issues = checkDiagram(result.diagram, options.lookup);
   const toPlaces = (m: Map<string, Span>) => new Map([...m].map(([k, span]) => [k, { span }]));
-  const checked = issuesToDiagnostics(issues, { wires: toPlaces(result.map.wires), devices: toPlaces(result.map.devices) });
+  const wires = toPlaces(result.map.wires);
+  for (const w of result.diagram.wires) {
+    const p = wires.get(w.id);
+    if (p) (p as PlaceOf).name = wireName(w);
+  }
+  const checked = issuesToDiagnostics(issues, { wires, devices: toPlaces(result.map.devices) });
   return { ...result, diagnostics: [...diagnostics, ...checked], issues, checked: true };
 }
 

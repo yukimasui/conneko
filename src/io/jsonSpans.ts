@@ -48,6 +48,11 @@ export function locateJson(text: string): JsonSpans {
     error = { message, span: { start, end: { line, col: col + 1 } } };
     throw new Stop();
   };
+  /** 余分なカンマそのものを指す */
+  const failAt = (message: string, start: Pos): never => {
+    error = { message, span: { start, end: { line: start.line, col: start.col + 1 } } };
+    throw new Stop();
+  };
   const ws = () => {
     while (i < chars.length && /\s/.test(chars[i])) advance();
   };
@@ -97,16 +102,18 @@ export function locateJson(text: string): JsonSpans {
       ws();
       if (chars[i] === '}') advance();
       else {
+        let comma: Pos | undefined;
         for (;;) {
           ws();
           const ks = pos();
-          if (chars[i] === '}') fail('最後の要素の後ろに , があります（JSON では書けません）');
+          if (chars[i] === '}' && comma) failAt('ここのカンマが余分です（最後の要素の後ろに , は書けません）', comma);
           const k = str();
           const keySpan = { start: ks, end: pos() };
           expect(':', `キー "${k}" の後に : が必要です`);
           value(childPath(path, k), keySpan);
           ws();
           if (chars[i] === ',') {
+            comma = pos();
             advance();
             continue;
           }
@@ -122,12 +129,14 @@ export function locateJson(text: string): JsonSpans {
       ws();
       if (chars[i] === ']') advance();
       else {
+        let comma: Pos | undefined;
         for (let n = 0; ; n++) {
           ws();
-          if (chars[i] === ']') fail('最後の要素の後ろに , があります（JSON では書けません）');
+          if (chars[i] === ']' && comma) failAt('ここのカンマが余分です（最後の要素の後ろに , は書けません）', comma);
           value(childPath(path, n));
           ws();
           if (chars[i] === ',') {
+            comma = pos();
             advance();
             continue;
           }

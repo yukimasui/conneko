@@ -136,7 +136,27 @@ describe('図面 JSON の読み込み', () => {
   it('JSON の構文の誤りは、その位置を指す', () => {
     const r = readSource('{\n  "devices": [\n    { "id": "A", "type": "x" },\n  ]\n}', options);
     expect(r.diagnostics).toHaveLength(1);
-    expect(r.diagnostics[0]).toMatchObject({ code: 'syntax', span: { start: { line: 4 } } });
+    // 次の行の ] ではなく、余分なカンマそのもの（3 行目）を指す
+    expect(r.diagnostics[0]).toMatchObject({ code: 'syntax', span: { start: { line: 3, col: 31 } } });
+    expect(r.diagnostics[0].message).toContain('ここのカンマが余分です');
+    const o = readSource('{"a": 1,}', options);
+    expect(o.diagnostics[0]).toMatchObject({ code: 'syntax', span: { start: { line: 1, col: 8 } } });
+    const inner = readSource('{"devices": [], "wires": [1, 2,]}', options);
+    expect(inner.diagnostics[0].span?.start.col).toBe(31);
+  });
+
+  it('型の違う属性（線番を数値、太さを文字列）は、書いた場所を示して知らせる', () => {
+    const r = readSource('{\n"devices": [],\n"wires": [{"from": "A.1", "to": "B.1", "wireNo": 5, "sizeSq": "1.25"}]\n}', options);
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics.map((d) => [d.code, d.path, d.span?.start.line])).toEqual([
+      ['syntax', 'wires[0].wireNo', 3],
+      ['syntax', 'wires[0].sizeSq', 3],
+    ]);
+  });
+
+  it('構造の誤り（wires[2].to の形）には行・桁と場所が付く', () => {
+    const r = readSource('{\n"devices": [{"id": "A", "type": "generic.psu.dc24v"}],\n"wires": [\n{"from": "A.+V1", "to": 5}\n]}', options);
+    expect(r.diagnostics[0]).toMatchObject({ code: 'syntax', path: 'wires[0].to', span: { start: { line: 4 } } });
   });
 
   it('構造の誤り（from の形・devices の形）は syntax', () => {
