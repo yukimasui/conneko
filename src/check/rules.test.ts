@@ -414,7 +414,7 @@ describe('安全回路', () => {
       ],
     };
   };
-  const safetyRules = (d: Diagram) => rulesOf(d).filter((r) => !['parallel-source', 'no-power', 'unconnected', 'wire-color'].includes(r));
+  const safetyRules = (d: Diagram) => rulesOf(d).filter((r) => !['parallel-source', 'no-power', 'unconnected', 'wire-color', 'crowded-terminal'].includes(r));
 
   it('正しい非常停止回路では指摘がない', () => {
     expect(safetyRules(estopCircuit())).toEqual([]);

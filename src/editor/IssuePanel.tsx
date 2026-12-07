@@ -13,10 +13,12 @@ interface Props {
   onSelect: (issue: CheckIssue) => void;
   onSelectWire: (id: string) => void;
   onJump: (deviceId: string) => void;
+  /** 電線の属性を変えれば直る指摘を、その場で直す */
+  onFix: (issue: CheckIssue) => void;
 }
 
 /** 画面下のパネル（配線チェックの結果と、接続リスト） */
-export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump }: Props) {
+export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, onFix }: Props) {
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<Tab>('issues');
   const count = (s: Severity) => issues.filter((i) => i.severity === s).length;
@@ -56,7 +58,7 @@ export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump }: 
       {open && tab === 'issues' && issues.length > 0 && (
         <ul className="issues__list">
           {issues.map((i) => (
-            <li key={i.key}>
+            <li key={i.key} className={i.fix ? 'has-fix' : undefined}>
               <button type="button" className={`issue sev-${i.severity}`} onClick={() => onSelect(i)}>
                 <span className="issue__sev">{SEVERITY_NAMES[i.severity]}</span>
                 <span>{i.message}</span>
@@ -66,6 +68,11 @@ export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump }: 
                   </span>
                 )}
               </button>
+              {i.fix && (
+                <button type="button" className="issue__fix" title={`この指摘の電線 ${i.wires.length} 本を直します（Ctrl+Z で元に戻せます）`} onClick={() => onFix(i)}>
+                  直す: {i.fix.label}
+                </button>
+              )}
             </li>
           ))}
         </ul>

@@ -597,9 +597,9 @@ describe('診断の改善', () => {
     expect(r.issues.find((i) => i.rule === 'wire-color' && i.message.includes('P24'))?.wires).toEqual(['W1', 'W2']);
   });
 
-  it('相手のないリンクの文言は、配線言語での書き方も示す', () => {
+  it('相手のないリンクの文言は、画面と配線言語での直し方を示す', () => {
     const r = checkSource('PSU1 = generic.psu.dc24v\nPSU1.+V1 -- <I0>', options);
-    expect(r.diagnostics.find((d) => d.code === 'link-alone')?.message).toBe('LK1: リンク「I0」の相手がありません（同じ名前のリンクがもう 1 つ必要です。配線言語では、つなぐ相手の側にも <I0> と書きます）');
+    expect(r.diagnostics.find((d) => d.code === 'link-alone')?.message).toBe('LK1: リンク「I0」の相手がありません（同じ名前のリンクを、つなぐ相手の端子にも付けます。画面では、端子から電線を引いて何もないところで離すと選べます。配線言語では、相手の側にも <I0> と書きます）');
   });
 
   it('電線が 1 本もつながっていない機器は警告（device-unwired）。未接続の指摘が出ている機器には重ねない', () => {

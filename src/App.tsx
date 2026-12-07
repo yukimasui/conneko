@@ -19,6 +19,7 @@ import '@xyflow/react/dist/style.css';
 import './styles.css';
 import iconUrl from './assets/conneko-face.png?inline';
 import { checkDiagram, type CheckIssue, type Severity } from './check/checkDiagram';
+import { wirePatches } from './check/fixes';
 import { DEFAULT_WIRE, WIRE_TYPES } from './data/wires';
 import { linkShape, withLinkParam } from './devices/link';
 import { deviceDefinitions, getDeviceDefinition } from './devices/registry';
@@ -256,6 +257,10 @@ function Editor() {
     [setNodes],
   );
   const [wireDefaults, setWireDefaults] = useState<WireDefaults>({ ...DEFAULT_WIRE });
+  /** 引いた電線の色・太さを、回路に合わせて自動で直すか */
+  const [wireAuto, setWireAuto] = useState(true);
+  /** いま引いた電線（配線チェックの結果が出たら、色・太さを回路に合わせる） */
+  const drawnWires = useRef<Set<string>>(new Set());
   /** クリップボードに書けなかったときの、AI 用の文面 */
   const [promptFallback, setPromptFallback] = useState<string | null>(null);
   /** 読み込みの窓（ファイルを開く・AI の返答・読めなかった貼り付け） */
@@ -1056,10 +1061,13 @@ function Editor() {
       const air = isAirPort(terminalOf(c.source, c.sourceHandle)) && isAirPort(terminalOf(c.target, c.targetHandle));
       const lastTube = air ? [...edges].reverse().find((e) => e.data && isTubeType(e.data.wireType))?.data : undefined;
       const tube = air ? tubeAttrs(diagram, { device: c.source, terminal: c.sourceHandle ?? '' }, { device: c.target, terminal: c.targetHandle ?? '' }, getDeviceDefinition, lastTube) : undefined;
+      const id = nextWireId(edgesRef.current.map((e) => e.id));
+      // 電線は、配線チェックの結果を見て色・太さを回路に合わせる（下の effect）
+      if (wireAuto && !tube && !isCable) drawnWires.current.add(id);
       setEdges((es) => [
         ...es,
         {
-          id: nextWireId(es.map((e) => e.id)),
+          id: es.some((e) => e.id === id) ? nextWireId(es.map((e) => e.id)) : id,
           type: 'wire',
           source: c.source,
           sourceHandle: c.sourceHandle,
@@ -1069,8 +1077,28 @@ function Editor() {
         },
       ]);
     },
-    [setEdges, wireDefaults, terminalOf, edges, diagram],
+    [setEdges, wireDefaults, wireAuto, terminalOf, edges, diagram],
   );
+
+  /** 指摘の電線を、指摘に付いた直し方（色・太さ）で直す。only を渡すと、その電線だけ */
+  const applyWireFixes = useCallback(
+    (list: CheckIssue[], only?: Set<string>) => {
+      const patches = wirePatches(list, only);
+      if (patches.size) setEdges((es) => es.map((e) => (patches.has(e.id) && e.data ? { ...e, data: { ...e.data, ...patches.get(e.id) } } : e)));
+      return patches.size;
+    },
+    [setEdges],
+  );
+
+  // いま引いた電線の色・太さを回路に合わせる（接地は緑/黄、直流の制御回路は青、保護機器の定格に足りない太さは太く）。
+  // 引いた直後の変更なので、「元に戻す」では電線を引く操作と一緒に戻る
+  useEffect(() => {
+    if (!drawnWires.current.size) return;
+    const ids = drawnWires.current;
+    if (![...ids].some((id) => edges.some((e) => e.id === id))) return;
+    drawnWires.current = new Set();
+    applyWireFixes(issues, ids);
+  }, [issues, edges, applyWireFixes]);
 
   // 端子から引いた電線を何もないところで離したら、接続先の候補（電源・PLC の空き入出力・リンク）を出す
   const onConnectEnd = useCallback(
@@ -1749,9 +1777,9 @@ function Editor() {
   };
 
   const aiMenuItems = (): MenuItem[] => [
-    { label: 'AI に頼む…', hint: '頼むこと・書き方を選ぶ', onClick: () => setAiDialog(true) },
-    { label: 'AI 用にすぐコピー', hint: '配線言語・未配線を配線', onClick: () => void copyAiPrompt() },
-    { label: 'AI の返答を貼り付け…', hint: '配線言語・JSON', separator: true, onClick: openPasteDialog },
+    { label: 'AI に頼む…', hint: '① 頼むことを選んでコピー', onClick: () => setAiDialog(true) },
+    { label: 'AI 用にすぐコピー', hint: '選ばずに「未配線を配線」でコピー', onClick: () => void copyAiPrompt() },
+    { label: 'AI の返答を貼り付け…', hint: '② AI の答えを読み込む', separator: true, onClick: openPasteDialog },
   ];
 
   // --- キー操作（入力欄・配線言語のエディタで文字を打っている間は効かせない） ---
@@ -1862,6 +1890,15 @@ function Editor() {
                 まとめて追加
               </button>
             ) : (
+              <>
+              <button
+                type="button"
+                className="toolbar__add"
+                onClick={openQuickAddHere}
+                title="機器・回路テンプレートを、名前や型式の一部を打って置きます（/ キー、または図面の空いたところをダブルクリックでも開きます）"
+              >
+                ＋ 置く
+              </button>
               <button
                 type="button"
                 className={bulkFrom !== null ? 'is-active' : ''}
@@ -1875,6 +1912,7 @@ function Editor() {
               >
                 まとめてつなぐ
               </button>
+              </>
             )}
             <button type="button" onClick={() => setLangDialog(true)} title="図面を、機器と電線を文字で書いた「配線言語」で見る・書き換える（コンパイルして誤りを行番号つきで示します）">
               配線言語
@@ -2126,6 +2164,8 @@ function Editor() {
           issues={issues}
           wireDefaults={wireDefaults}
           onWireDefaultsChange={setWireDefaults}
+          wireAuto={wireAuto}
+          onWireAutoChange={setWireAuto}
           onRenameDevice={renameDevice}
           onParamChange={changeParam}
           onNoteChange={changeNote}
@@ -2144,7 +2184,18 @@ function Editor() {
         />
         </>
         )}
-        <IssuePanel issues={issues} diagram={diagram} onSelect={selectIssue} onSelectWire={selectWire} onJump={focusDevice} />
+        <IssuePanel
+          issues={issues}
+          diagram={diagram}
+          onSelect={selectIssue}
+          onSelectWire={selectWire}
+          onJump={focusDevice}
+          onFix={(i) => {
+            checkpoint();
+            const n = applyWireFixes([i]);
+            if (n) notify(`電線 ${n} 本を直しました（${i.fix?.label}。Ctrl+Z で元に戻せます）`);
+          }}
+        />
       </div>
       {about && <AboutDialog onClose={() => setAbout(false)} onKeys={() => (setAbout(false), setKeyHelp(true))} />}
       {devicePicker?.mode === 'add' && deviceFamilies.some((f) => f.id === devicePicker.familyId) && (

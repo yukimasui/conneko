@@ -29,6 +29,9 @@ interface Props {
   issues: CheckIssue[];
   wireDefaults: WireDefaults;
   onWireDefaultsChange: (d: WireDefaults) => void;
+  /** 引いた電線の色・太さを、回路に合わせて自動で直すか */
+  wireAuto: boolean;
+  onWireAutoChange: (on: boolean) => void;
   onRenameDevice: (oldId: string, newId: string) => string | null;
   onParamChange: (id: string, key: string, value: number | string) => void;
   onNoteChange: (id: string, note: string) => void;
@@ -670,6 +673,10 @@ export function Inspector(props: Props) {
     <aside className="inspector">
       <div className="panel-title">新しく引く電線</div>
       <WireFields value={props.wireDefaults} onChange={(patch) => props.onWireDefaultsChange({ ...props.wireDefaults, ...patch })} />
+      <label className="check-field" title="接地は緑/黄、直流の制御回路は青、交流の制御回路は赤にし、上流の保護機器の定格に足りない太さは太くします。回路が決まらないとき（電源につながっていないとき）は、上の色・太さのままです">
+        <input type="checkbox" checked={props.wireAuto} onChange={(e) => props.onWireAutoChange(e.target.checked)} />
+        <span>引いた電線の色・太さを、回路に合わせて直す</span>
+      </label>
       <div className="help">
         <p>端子（機器上の小さな丸）から別の端子へドラッグすると配線できます。</p>
         <p>エアのポート（青い二重丸）どうしをつなぐとチューブになります。外径はポートの継手に合わせ、種類と色は前に引いたチューブに合わせます。</p>

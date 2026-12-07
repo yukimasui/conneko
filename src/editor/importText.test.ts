@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Diagnostic } from '../lang/compile';
 import type { Diagram } from '../model/diagram';
-import { approxChars, diagnosticsReport, diagramDiff, diffText, FIX_REQUEST, looksLikeDiagram, offsetIn, sortBySeverity, spanRange } from './importText';
+import { approxChars, diagnosticsReport, diagramDiff, diffLines, diffText, FIX_REQUEST, looksLikeDiagram, offsetIn, sortBySeverity, spanRange } from './importText';
 
 const dev = (id: string) => ({ id, type: 'x', x: 0, y: 0 });
 const wire = (id: string, a: string, b: string) => {
@@ -50,6 +50,36 @@ describe('いまの図面との違い', () => {
   });
   it('違いがなければそう書く', () => {
     expect(diffText(diagramDiff(before, before))).toContain('同じ');
+    expect(diffLines(diagramDiff(before, before))).toEqual([]);
+  });
+  it('増える・なくなる機器と電線を、名前で並べる（なくなるものが先。線番があれば添える）', () => {
+    const after = {
+      devices: [dev('A'), dev('B'), dev('D')],
+      wires: [wire('X1', 'B.1', 'A.1'), { ...wire('X2', 'A.2', 'D.1'), wireNo: 'R1' }],
+    };
+    const d = diagramDiff(before, after);
+    expect(d.wireNames).toEqual({ added: ['A.2 — D.1（R1）'], removed: ['B.2 — C.2'] });
+    expect(diffLines(d)).toEqual([
+      { sign: '-', text: '機器 C' },
+      { sign: '-', text: '電線 B.2 — C.2' },
+      { sign: '+', text: '機器 D' },
+      { sign: '+', text: '電線 A.2 — D.1（R1）' },
+    ]);
+  });
+  it('多いときは途中までにして、残りの数を書く', () => {
+    const after = { devices: before.devices, wires: [...before.wires, ...Array.from({ length: 20 }, (_, i) => wire(`N${i}`, `A.${i + 10}`, `B.${i + 10}`))] };
+    const lines = diffLines(diagramDiff(before, after), 5);
+    expect(lines).toHaveLength(5);
+    expect(lines[4]).toEqual({ sign: '+', text: 'ほか 16 件（増える 16・なくなる 0）' });
+  });
+  it('リンクの名前を渡すと、リンクは機器に数えず、電線の端を <名前> で比べる（リンクの機器名が変わっても同じ電線）', () => {
+    const link = (id: string, name: string) => ({ ...dev(id), type: 'link', params: { name } });
+    const nameOf = (x: { type: string; params?: Record<string, unknown> }) => (x.type === 'link' ? String(x.params?.name) : undefined);
+    const a = { devices: [dev('A'), link('LK1', 'P24')], wires: [wire('W1', 'A.1', 'LK1.T')] };
+    const b = { devices: [dev('A'), dev('F'), link('LK7', 'P24'), link('LK8', 'S3')], wires: [wire('W1', 'A.1', 'LK7.T'), wire('W2', 'F.L1', 'LK8.T')] };
+    const d = diagramDiff(a, b, nameOf);
+    expect(d.devices).toEqual({ added: ['F'], removed: [] });
+    expect(d.wireNames).toEqual({ added: ['F.L1 — <S3>'], removed: [] });
   });
 });
 

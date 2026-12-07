@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { deviceFamilies } from '../devices/families';
-import { POPULAR_FAMILIES, POPULAR_SECTION, RECENT_SECTION, groupRows, placeDefault, quickAddRows, searchExtras, variantRows, type QuickExtra } from './quickAdd';
+import { DEVICES_BEFORE_EXTRAS, MORE_SECTION, POPULAR_FAMILIES, POPULAR_SECTION, RECENT_SECTION, RESULT_SECTION, groupRows, placeDefault, quickAddRows, searchExtras, variantRows, type QuickExtra } from './quickAdd';
 import { rememberType, type PlaceMemory } from './placeMemory';
 
 const base = { families: deviceFamilies, last: {}, recent: [] as string[] };
@@ -76,6 +76,32 @@ describe('クイック追加の候補', () => {
     // 見出しごとのまとまりは行の順と同じ
     const groups = groupRows(rows);
     expect(groups.flatMap((g) => g.rows.map((x) => x.index))).toEqual(rows.map((_, i) => i));
+  });
+
+  it('機器が多いときは、先頭の数件 → 回路テンプレート → 残りの機器の順（テンプレートが一覧の下に隠れない。先頭は機器のまま）', () => {
+    const extras: QuickExtra[] = [{ id: 'plc', name: 'PLC と入出力', keywords: ['KV'], group: '回路テンプレート' }];
+    const without = quickAddRows({ ...base, query: 'PLC' });
+    expect(without.length).toBeGreaterThan(DEVICES_BEFORE_EXTRAS);
+    const rows = quickAddRows({ ...base, query: 'PLC', extras });
+    // 置く機器（Enter で置く先頭の行）は、テンプレートがあってもなくても同じ
+    expect(rows[0]).toEqual(without[0]);
+    expect(rows.slice(0, DEVICES_BEFORE_EXTRAS).every((r) => r.kind === 'device' && r.section === RESULT_SECTION)).toBe(true);
+    expect(rows[DEVICES_BEFORE_EXTRAS]).toMatchObject({ kind: 'extra', section: '回路テンプレート' });
+    expect(rows.slice(DEVICES_BEFORE_EXTRAS + 1).every((r) => r.kind === 'device' && r.section === MORE_SECTION)).toBe(true);
+    // 機器の順と数は変わらない
+    expect(rows.filter((r) => r.kind === 'device').map((r) => r.key)).toEqual(without.map((r) => r.key));
+    const groups = groupRows(rows);
+    expect(groups.map((g) => g.section)).toEqual([RESULT_SECTION, '回路テンプレート', MORE_SECTION]);
+    expect(groups.flatMap((g) => g.rows.map((x) => x.index))).toEqual(rows.map((_, i) => i));
+  });
+
+  it('機器が少ないとき・テンプレートに合わないときは、機器を分けない', () => {
+    const extras: QuickExtra[] = [{ id: 'rev', name: '正逆転', keywords: ['サーマル'], group: '回路テンプレート' }];
+    const few = quickAddRows({ ...base, query: 'サーマル', extras });
+    expect(few.filter((r) => r.kind === 'device').length).toBeLessThanOrEqual(DEVICES_BEFORE_EXTRAS);
+    expect(few.some((r) => r.section === MORE_SECTION)).toBe(false);
+    expect(few.at(-1)).toMatchObject({ kind: 'extra' });
+    expect(quickAddRows({ ...base, query: 'PLC', extras }).some((r) => r.section === MORE_SECTION)).toBe(false);
   });
 
   it('機種の一覧は打った語で絞り込む（空なら全機種）', () => {

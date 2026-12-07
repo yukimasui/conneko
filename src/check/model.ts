@@ -25,6 +25,16 @@ export interface CheckIssue {
   wires: string[];
   /** 推定の値を含む機器定義が関わる指摘 */
   estimated?: boolean;
+  /** 電線の属性を変えれば直る指摘の、直し方（wires の電線に当てる。画面の「直す」と、引いた電線の自動の色・太さに使う） */
+  fix?: WireFix;
+}
+
+/** 電線の属性の直し方 */
+export interface WireFix {
+  /** ボタンに出す文（例: 「青にする」） */
+  label: string;
+  color?: string;
+  sizeSq?: number;
 }
 
 export type IssueInput = Omit<CheckIssue, 'key'> & { key?: string };
@@ -424,7 +434,7 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
       push({
         severity: 'warning',
         rule: 'link-alone',
-        message: `${id}: ${kind}「${name}」の相手がありません（同じ名前の${kind}がもう 1 つ必要です。配線言語では、つなぐ相手の側にも <${name}> と書きます）`,
+        message: `${id}: ${kind}「${name}」の相手がありません（同じ名前の${kind}を、つなぐ相手の端子にも付けます。画面では、端子から電線を引いて何もないところで離すと選べます。配線言語では、相手の側にも <${name}> と書きます）`,
         devices: [id],
         wires: [],
       });

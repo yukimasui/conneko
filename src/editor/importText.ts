@@ -30,25 +30,54 @@ export interface DiagramDiff {
   devices: { added: string[]; removed: string[] };
   /** 電線は「機器.端子 — 機器.端子」（両端の端子の組）で数える */
   wires: { added: number; removed: number };
+  /** 増えた・減った電線（「機器.端子 — 機器.端子（線番）」。リンクの端は <名前>） */
+  wireNames: { added: string[]; removed: string[] };
 }
 
-const refText = (r: TerminalRef) => `${r.device}.${r.terminal}`;
-/** 電線の向きによらない、両端の端子の組 */
-const wireKey = (w: { from: TerminalRef; to: TerminalRef }) => [refText(w.from), refText(w.to)].sort().join('\u0000');
+type DiffSide = Pick<Diagram, 'devices' | 'wires'>;
+/** リンクの名前を返す（リンクでなければ undefined）。渡すと、リンクは機器に数えず、電線の端を <名前> で比べる */
+export type LinkNameOf = (device: DiffSide['devices'][number]) => string | undefined;
+
+/** 電線の端の書き方（リンクは <名前>） */
+function endTexts(d: DiffSide, linkNameOf?: LinkNameOf): (r: TerminalRef) => string {
+  const links = new Map<string, string>();
+  if (linkNameOf)
+    for (const x of d.devices) {
+      const n = linkNameOf(x);
+      if (n !== undefined) links.set(x.id, n);
+    }
+  return (r) => (links.has(r.device) ? `<${links.get(r.device)}>` : `${r.device}.${r.terminal}`);
+}
+
+/** 両端の端子の組（向きによらない）→ 表示する文 */
+function wirePairs(d: DiffSide, linkNameOf?: LinkNameOf): Map<string, string> {
+  const text = endTexts(d, linkNameOf);
+  const out = new Map<string, string>();
+  for (const w of d.wires) {
+    const ends = [text(w.from), text(w.to)];
+    const key = [...ends].sort().join('\u0000');
+    if (!out.has(key)) out.set(key, `${ends[0]} — ${ends[1]}${w.wireNo ? `（${w.wireNo}）` : ''}`);
+  }
+  return out;
+}
 
 /**
  * before（いまの図面）から after（読んだ図面）への違い。
  * 電線は端子の組の有無で比べる（同じ組の電線が何本あっても 1 つ。シートをまたぐ電線をリンクにしたときにできる
  * 同じ端子と同じリンクの重なりは、配線言語に書くと 1 本になるため、本数で比べると違いがあるように見えてしまう）
  */
-export function diagramDiff(before: Pick<Diagram, 'devices' | 'wires'>, after: Pick<Diagram, 'devices' | 'wires'>): DiagramDiff {
-  const a = new Set(before.devices.map((x) => x.id));
-  const b = new Set(after.devices.map((x) => x.id));
-  const ka = new Set(before.wires.map(wireKey));
-  const kb = new Set(after.wires.map(wireKey));
+export function diagramDiff(before: DiffSide, after: DiffSide, linkNameOf?: LinkNameOf): DiagramDiff {
+  const ids = (d: DiffSide) => new Set(d.devices.filter((x) => linkNameOf?.(x) === undefined).map((x) => x.id));
+  const a = ids(before);
+  const b = ids(after);
+  const ka = wirePairs(before, linkNameOf);
+  const kb = wirePairs(after, linkNameOf);
+  const added = [...kb].filter(([k]) => !ka.has(k)).map(([, t]) => t);
+  const removed = [...ka].filter(([k]) => !kb.has(k)).map(([, t]) => t);
   return {
     devices: { added: [...b].filter((id) => !a.has(id)), removed: [...a].filter((id) => !b.has(id)) },
-    wires: { added: [...kb].filter((k) => !ka.has(k)).length, removed: [...ka].filter((k) => !kb.has(k)).length },
+    wires: { added: added.length, removed: removed.length },
+    wireNames: { added, removed },
   };
 }
 
@@ -56,6 +85,20 @@ export function diagramDiff(before: Pick<Diagram, 'devices' | 'wires'>, after: P
 export function diffText(d: DiagramDiff): string {
   if (!d.devices.added.length && !d.devices.removed.length && !d.wires.added && !d.wires.removed) return '機器・電線のつながりは、いまの図面と同じです';
   return `機器 +${d.devices.added.length} −${d.devices.removed.length}、電線 +${d.wires.added} −${d.wires.removed}`;
+}
+
+/** 違いの中身（増える・なくなる機器と電線）を行にする。多いときは max 行までにして、残りの数を書く */
+export function diffLines(d: DiagramDiff, max = 12): { sign: '+' | '-'; text: string }[] {
+  const all: { sign: '+' | '-'; text: string }[] = [
+    ...d.devices.removed.map((id) => ({ sign: '-' as const, text: `機器 ${id}` })),
+    ...d.wireNames.removed.map((t) => ({ sign: '-' as const, text: `電線 ${t}` })),
+    ...d.devices.added.map((id) => ({ sign: '+' as const, text: `機器 ${id}` })),
+    ...d.wireNames.added.map((t) => ({ sign: '+' as const, text: `電線 ${t}` })),
+  ];
+  if (all.length <= max) return all;
+  const rest = all.slice(max - 1);
+  const plus = rest.filter((x) => x.sign === '+').length;
+  return [...all.slice(0, max - 1), { sign: plus * 2 >= rest.length ? '+' : '-', text: `ほか ${rest.length} 件（増える ${plus}・なくなる ${rest.length - plus}）` }];
 }
 
 /** 指摘をコピーするときの先頭の 1 行（AI に貼り戻す用） */

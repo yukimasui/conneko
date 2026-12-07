@@ -63,6 +63,7 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   for (const p of m.bus.problems) push({ ...p, wires: [], key: `${p.rule}:${p.devices.join(',')}` });
 
   checkUnconnected(m, push);
+  checkCrowdedTerminals(m, push);
   checkParams(m, push);
   checkPortProtocols(m, push);
   const conflictRoots = checkSupplyConflicts(m, push);
@@ -227,6 +228,35 @@ function checkUnconnected(m: Model, push: Push) {
   }
 }
 
+/** 1 つの端子に共締めできる電線の本数の目安（ネジ端子に圧着端子を背中合わせで 2 枚まで） */
+const MAX_WIRES_PER_TERMINAL = 2;
+
+/**
+ * 1 つの端子に電線が 3 本以上集まっているところ（注意）。
+ * 概念図としては通すが、実際の盤では 1 つのネジ端子に共締めするのは 2 本までにして、端子台・渡りで分ける。
+ * リンク（同じ名前どうしをつなぐ印）と、図面の外から来る電源は、実物の端子ではないので数えない
+ */
+function checkCrowdedTerminals(m: Model, push: Push) {
+  for (const [k, wires] of m.wiresAt) {
+    if (wires.length <= MAX_WIRES_PER_TERMINAL) continue;
+    const info = m.terminals.get(k);
+    if (!info || info.def.netLabel || info.def.category === 'power-source') continue;
+    const t = info.terminal;
+    if (t.role === 'connector' || t.role === 'air') continue;
+    // 同じ相手への重なった電線は 1 本に数える（相手の端子の数で数える）
+    const others = new Set(wires.map((w) => (key(w.from.device, w.from.terminal) === k ? key(w.to.device, w.to.terminal) : key(w.from.device, w.from.terminal))));
+    if (others.size <= MAX_WIRES_PER_TERMINAL) continue;
+    push({
+      severity: 'info',
+      rule: 'crowded-terminal',
+      message: `${info.device.id}: 端子 ${shownName(t)} に電線が ${others.size} 本つながっています（1 つの端子に共締めするのは ${MAX_WIRES_PER_TERMINAL} 本までが目安です。実際の盤では端子台や渡り配線で分けます。概念図としては、このままでもかまいません）`,
+      devices: [info.device.id],
+      wires: wires.map((w) => w.id),
+      key: `crowded-terminal:${k}`,
+    });
+  }
+}
+
 /**
  * 常時の状態（電線と常時導通の経路だけ）でつながった電源出力どうしの短絡・混触など。
  * 矛盾のあったグループ（fixed）を返す（接点の状態ごとの検査で同じ指摘を重ねないため）。
@@ -360,7 +390,7 @@ function checkWireCurrents(m: Model, push: Push, protection: Map<string, number>
       push({ severity: 'info', rule: 'wire-unknown', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流データがないため太さを確認できません`, devices: [], wires: [w.id], key: `wire-unknown:${w.id}` });
     } else if (allowable < prot) {
       const need = minSizeFor(w.wireType, prot);
-      push({ severity: 'warning', rule: 'wire-too-thin', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流 ${allowable}A が保護電流 ${prot}A を下回っています（${need ? `${prot}A には ${need}sq 以上の電線にするか` : '太い電線にするか'}、保護機器の定格を下げてください）`, devices: [], wires: [w.id], key: `wire-too-thin:${w.id}` });
+      push({ severity: 'warning', rule: 'wire-too-thin', message: `電線 ${wireName(w)}: ${w.wireType} ${w.sizeSq}sq の許容電流 ${allowable}A が保護電流 ${prot}A を下回っています（${need ? `${prot}A には ${need}sq 以上の電線にするか` : '太い電線にするか'}、保護機器の定格を下げてください）`, devices: [], wires: [w.id], key: `wire-too-thin:${w.id}`, ...(need ? { fix: { label: `${need}sq にする`, sizeSq: need } } : {}) });
     }
   }
 }
@@ -704,6 +734,7 @@ function checkWireColors(m: Model, push: Push) {
       devices: [],
       wires: wires.map((x) => x.id),
       key: wires.length > 1 ? `wire-color:${g}` : `wire-color:${w.id}`,
+      fix: { label: `${getWireColor(rule.colors[0])?.name ?? rule.colors[0]}にする`, color: rule.colors[0] },
     });
   }
 }

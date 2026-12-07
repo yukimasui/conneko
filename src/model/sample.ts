@@ -111,7 +111,8 @@ const base: Diagram = {
     w('CP1:2', 'MC1:A1', 'R2', 'red', 1.25),
     w('CP1:4', 'MC1:A2', 'S2', 'red', 1.25),
     // DC24V 電源
-    w('ELB1:4', 'CP2:1', 'S1', 'black', 3.5),
+    // S1 は CP1 の一次側から渡る（漏電遮断器の端子に 3 本集めない）
+    w('CP1:3', 'CP2:1', 'S1', 'black', 3.5),
     w('ELB1:6', 'CP2:3', 'T1', 'black', 3.5),
     w('CP2:2', 'PSU1:L', 'S3', 'black', 1.25),
     w('CP2:4', 'PSU1:N', 'T3', 'black', 1.25),
@@ -123,8 +124,8 @@ const base: Diagram = {
     w('PLC1:24V+', 'HMI1:24V+', 'P24', 'blue', 1.25),
     w('PLC1:24V-', 'HMI1:24V-', 'N24', 'blue', 1.25),
     // 入力ユニットのコモン（+24V）、出力ユニットのコモン（0V）
-    w('PLC1:24V+', 'TB3:33', 'P24', 'blue', 0.75),
-    w('PLC1:24V-', 'TB4:33', 'N24', 'blue', 0.75),
+    w('PSU1:+V2', 'TB3:33', 'P24', 'blue', 0.75),
+    w('PSU1:-V2', 'TB4:33', 'N24', 'blue', 0.75),
     // 入出力機器（R000: 光電センサー、R200: 表示灯）
     w('PSU1:+V1', 'PH1:BN', 'P24', 'blue', 0.75),
     w('PSU1:-V1', 'PH1:BU', 'N24', 'blue', 0.75),
@@ -176,15 +177,15 @@ const base: Diagram = {
     w('PSU1:+V1', 'CBL2:WH', 'P24', 'blue', 0.75),
     w('PSU1:-V1', 'CBL2:BU', 'N24', 'blue', 0.75),
     w('PSU1:-V1', 'CBL2:BK', 'N24', 'blue', 0.75),
-    // スイッチングハブの電源
-    w('PLC1:24V+', 'SW1:V1+', 'P24', 'blue', 1.25),
-    w('PLC1:24V-', 'SW1:0V', 'N24', 'blue', 1.25),
+    // スイッチングハブの電源（タッチパネルの端子から渡る。1 つの端子に集めるのは 2 本まで）
+    w('HMI1:24V+', 'SW1:V1+', 'P24', 'blue', 1.25),
+    w('HMI1:24V-', 'SW1:0V', 'N24', 'blue', 1.25),
     // 接地
     w('PS1:PE', 'M1:E', 'E', 'green', 3.5),
     w('PS1:PE', 'PSU1:PE', 'E', 'green', 2),
     w('PSU1:PE', 'PLC1:FG', 'E', 'green', 2),
     w('PLC1:FG', 'HMI1:FG', 'E', 'green', 2),
-    w('PLC1:FG', 'SW1:FG', 'E', 'green', 2),
+    w('PSU1:PE', 'SW1:FG', 'E', 'green', 2),
   ],
   // 展開図の見本（主回路と、DC24V の表示灯・PLC の出力）
   schematic: {

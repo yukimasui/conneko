@@ -14,11 +14,23 @@ interface Props {
 }
 
 /** すぐ選べる依頼の例 */
-const EXAMPLES: { label: string; task: string }[] = [
-  { label: '未配線の機器を配線する', task: DEFAULT_TASK },
-  { label: 'チェックの指摘を直す', task: '図面のチェックの指摘（エラー・警告）を、電気的に正しくなるように直してください。直せないものは、理由をコメント（//）で書いてください。' },
-  { label: '線番を付け直す', task: '電線の線番を付け直してください。同じ線（電気的につながっている電線）には同じ線番を付け、ほかと重ならないようにしてください。' },
-  { label: '足りない機器を足す', task: '回路として足りない機器（保護の遮断器・端子台など）があれば足して配線してください。足した機器には、何のためかコメントを付けてください。' },
+const EXAMPLES: { label: string; when: string; task: string }[] = [
+  { label: '未配線の機器を配線する', when: '機器は置いたが、電線をまだ引いていないとき', task: DEFAULT_TASK },
+  {
+    label: 'チェックの指摘を直す',
+    when: '右下の配線チェックに、エラー・警告が出ているとき',
+    task: '図面のチェックの指摘（エラー・警告）を、電気的に正しくなるように直してください。直せないものは、理由をコメント（//）で書いてください。',
+  },
+  {
+    label: '線番を付け直す',
+    when: '線番が抜けている・ばらばらのとき（つながりは変えません）',
+    task: '電線の線番を付け直してください。同じ線（電気的につながっている電線）には同じ線番を付け、ほかと重ならないようにしてください。',
+  },
+  {
+    label: '足りない機器を足す',
+    when: '保護の遮断器・端子台などを、AI に選んで足してほしいとき（機器の一覧も付けます）',
+    task: '回路として足りない機器（保護の遮断器・端子台など）があれば足して配線してください。足した機器には、何のためかコメントを付けてください。',
+  },
 ];
 
 /**
@@ -75,11 +87,22 @@ export function AiDialog({ diagram, issues, onPasteReply, onClose }: Props) {
         <textarea id="ai-task" className="ai-dialog__task" value={task} onChange={(e) => change(setTask)(e.target.value)} rows={3} />
         <div className="ai-dialog__examples">
           {EXAMPLES.map((x) => (
-            <button key={x.label} type="button" className={`chip${task === x.task ? ' is-active' : ''}`} onClick={() => change(setTask)(x.task)}>
+            <button
+              key={x.label}
+              type="button"
+              className={`chip${task === x.task ? ' is-active' : ''}`}
+              title={x.when}
+              onClick={() => {
+                change(setTask)(x.task);
+                // 機器を足してもらう頼みは、機器の一覧がないと AI が型式を書けない
+                if (x.label === '足りない機器を足す') setCatalog(true);
+              }}
+            >
               {x.label}
             </button>
           ))}
         </div>
+        <p className="muted small ai-dialog__when">{EXAMPLES.find((x) => x.task === task)?.when ?? '上の欄に、頼みたいことを自分の言葉で書けます'}</p>
         <fieldset className="ai-dialog__options">
           <legend>書き方</legend>
           <label>

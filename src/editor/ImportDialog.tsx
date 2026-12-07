@@ -4,7 +4,7 @@ import { readSource, type SourceResult } from '../io/source';
 import { checkNote, summarize } from '../lang/check';
 import type { Diagnostic } from '../lang/compile';
 import type { Diagram } from '../model/diagram';
-import { diagnosticsReport, diagramDiff, diffText, sortBySeverity, spanRange } from './importText';
+import { diagnosticsReport, diagramDiff, diffLines, diffText, sortBySeverity, spanRange, type LinkNameOf } from './importText';
 
 /** 窓を開いた入口（見出しと説明を変える） */
 export type ImportOrigin = 'file' | 'ai' | 'paste';
@@ -25,6 +25,11 @@ interface Props {
 }
 
 const SEVERITY_LABEL = { error: 'エラー', warning: '警告', info: '注意' } as const;
+/** リンクの名前（違いの一覧で、リンクを機器に数えず <名前> で書くため） */
+const linkNameOf: LinkNameOf = (d) => {
+  const label = getDeviceDefinition(d.type)?.netLabel;
+  return label ? String(d.params?.[label.param] ?? '').trim() : undefined;
+};
 const FORMAT_LABEL = { json: '図面 JSON として読みました', cnk: '配線言語として読みました' } as const;
 
 /** 読み込む（例外は内部エラーとして返す） */
@@ -73,7 +78,8 @@ export function ImportDialog({ initialText, origin, fileName, diagram, onReplace
   const fresh = read1.text === text;
   const result = read1.result;
   const diagnostics = useMemo(() => sortBySeverity(result?.diagnostics ?? []), [result]);
-  const diff = useMemo(() => (result ? diffText(diagramDiff(diagram, result.diagram)) : ''), [result, diagram]);
+  const diff = useMemo(() => (result ? diagramDiff(diagram, result.diagram, linkNameOf) : null), [result, diagram]);
+  const changes = useMemo(() => (diff ? diffLines(diff) : []), [diff]);
   const count = (s: Diagnostic['severity'], phase?: Diagnostic['phase']) => diagnostics.filter((d) => d.severity === s && (!phase || d.phase === phase)).length;
   const compileErrors = count('error', 'compile');
   const checkErrors = count('error', 'check');
@@ -177,7 +183,20 @@ export function ImportDialog({ initialText, origin, fileName, diagram, onReplace
                     <b>{summarize(result.diagnostics)}</b>
                     {checkNote(result) && <span className="muted">。{checkNote(result)}</span>}
                   </div>
-                  {result.diagram.devices.length > 0 && <div className="import__diff">いまの図面との違い: {diff}</div>}
+                  {result.diagram.devices.length > 0 && diff && (
+                    <div className="import__diff">
+                      いまの図面との違い: {diffText(diff)}
+                      {changes.length > 0 && (
+                        <ul className="import__changes" aria-label="増える・なくなる機器と電線">
+                          {changes.map((c, i) => (
+                            <li key={i} className={c.sign === '+' ? 'is-added' : 'is-removed'}>
+                              <span aria-hidden="true">{c.sign === '+' ? '＋' : '−'}</span> {c.text}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </>
               ) : (
                 <div className="import__summary muted">{text.trim() ? '読んでいます…' : '左の欄に貼り付けると、ここに読んだ結果が出ます'}</div>
@@ -217,7 +236,7 @@ export function ImportDialog({ initialText, origin, fileName, diagram, onReplace
               ? `構文・名前のエラーが ${compileErrors} 件あるため、読み込めません。直すか、「指摘をコピー」で AI に直してもらいます`
               : checkErrors
                 ? `電気的なチェックのエラーが ${checkErrors} 件あります（読み込んだあとも右の一覧に出ます）`
-                : appendError ?? ''}
+                : appendError ?? (!text.trim() ? '左の欄に貼り付けると、読み込むボタンが押せるようになります' : '')}
           </span>
           <button type="button" onClick={copyReport} disabled={!diagnostics.length} title="指摘を行番号つきの文にしてコピーします（AI に貼り戻して直してもらう用）">
             {copied === 'done' ? 'コピーしました' : '指摘をコピー'}

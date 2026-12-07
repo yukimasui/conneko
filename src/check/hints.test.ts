@@ -199,3 +199,41 @@ wire KIV 0.75sq blue {
     expect(issues.filter((i) => i.rule === 'unused-pole')).toEqual([]);
   });
 });
+
+describe('1 つの端子に集まる電線の本数', () => {
+  const crowded = (source: string) =>
+    readSource(source, { lookup: getDeviceDefinition, defs: deviceDefinitions }).issues.filter((i) => i.rule === 'crowded-terminal');
+  const head = `PSU1 = generic.psu.dc24v
+PL1 = generic.pilot-lamp.dc24v
+PL2 = generic.pilot-lamp.dc24v
+PL3 = generic.pilot-lamp.dc24v
+`;
+
+  it('2 本までは指摘しない。3 本目から注意（info）を出し、端子台・渡りで分けることを伝える', () => {
+    expect(crowded(`${head}PSU1.+V1 -- PL1.X1\nPSU1.+V1 -- PL2.X1\n`)).toEqual([]);
+    const issues = crowded(`${head}PSU1.+V1 -- PL1.X1\nPSU1.+V1 -- PL2.X1\nPSU1.+V1 -- PL3.X1\n`);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].severity).toBe('info');
+    expect(issues[0].devices).toEqual(['PSU1']);
+    expect(issues[0].wires).toHaveLength(3);
+    expect(issues[0].message).toContain('PSU1: 端子 +V（+V1） に電線が 3 本つながっています');
+    expect(issues[0].message).toContain('端子台や渡り配線で分けます');
+  });
+
+  it('渡り配線（表示灯の端子から次の表示灯へ）にすれば出ない', () => {
+    expect(crowded(`${head}PSU1.+V1 -- PL1.X1 -- PL2.X1 -- PL3.X1\n`)).toEqual([]);
+  });
+
+  it('リンク（同じ名前どうしをつなぐ印）と、図面の外から来る電源の端子は数えない', () => {
+    expect(crowded(`${head}PSU1.+V1 -- <P24>\nPL1.X1 -- <P24>\nPL2.X1 -- <P24>\nPL3.X1 -- <P24>\n`)).toEqual([]);
+    const source = `PS1 = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p
+ELB2 = mitsubishi.nv32-sv.3p
+ELB3 = mitsubishi.nv32-sv.3p
+PS1.R -- ELB1.1
+PS1.R -- ELB2.1
+PS1.R -- ELB3.1
+`;
+    expect(crowded(source)).toEqual([]);
+  });
+});

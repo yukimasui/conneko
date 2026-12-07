@@ -59,6 +59,9 @@ export const POPULAR_FAMILIES = [
 export const RECENT_SECTION = '最近使った機器';
 export const POPULAR_SECTION = 'よく使う機器';
 export const RESULT_SECTION = '機器';
+export const MORE_SECTION = '機器（ほかの候補）';
+/** 追加の候補（回路テンプレート）にも合うとき、その前に出す機器の数。残りの機器は追加の候補の後ろに回す（追加の候補が一覧の下に隠れないように） */
+export const DEVICES_BEFORE_EXTRAS = 4;
 
 /** 検索語に分ける（空白区切り） */
 export const splitWords = (q: string) => q.trim().split(/\s+/).filter(Boolean);
@@ -105,7 +108,8 @@ interface RowsOptions {
 /**
  * 窓に出す候補。
  * - 何も打っていないとき: 最近使った機器（その機種）と、よく使うファミリー（前に選んだ機種）
- * - 打ったとき: 合う機器（パレットの一覧に出さない装着用の部品は後ろ）と、合う追加の候補（見出しごと）
+ * - 打ったとき: 合う機器（パレットの一覧に出さない装着用の部品は後ろ）と、合う追加の候補（見出しごと）。
+ *   機器が多いときは、先頭の数件 → 追加の候補 → 残りの機器の順にする（先頭は機器のままなので、Enter で置くものは変わらない）
  */
 export function quickAddRows({ query, families, last, recent, extras = [], limit = 30 }: RowsOptions): QuickRow[] {
   const words = splitWords(query);
@@ -131,20 +135,24 @@ export function quickAddRows({ query, families, last, recent, extras = [], limit
   const found = searchEntries(entries, words);
   // 装着用の部品（PLC の増設ユニットなど）は、単独で置くことが少ないので後ろに回す
   const ordered = [...found.filter((e) => !e.family.hidden), ...found.filter((e) => e.family.hidden)].slice(0, limit);
-  const rows: QuickRow[] = ordered.map((e) => ({
+  const hits = searchExtras(extras, words);
+  // 追加の候補にも合うときは、機器の先頭の数件だけを前に出す
+  const head = hits.length && ordered.length > DEVICES_BEFORE_EXTRAS ? DEVICES_BEFORE_EXTRAS : ordered.length;
+  const deviceRow = (e: (typeof ordered)[number], section: string): QuickRow => ({
     kind: 'device',
     key: `d:${e.family.id}`,
-    section: RESULT_SECTION,
+    section,
     family: e.family,
     def: e.def,
     ...(e.hit ? { hit: e.hit } : {}),
-  }));
+  });
+  const rows: QuickRow[] = ordered.slice(0, head).map((e) => deviceRow(e, RESULT_SECTION));
   // 見出しが続くよう、追加の候補は見出しの出てきた順にまとめる（見出しの中は合う順）
-  const hits = searchExtras(extras, words);
   const groups = [...new Set(hits.map((x) => x.group))];
   for (const g of groups) {
     for (const x of hits.filter((h) => h.group === g)) rows.push({ kind: 'extra', key: `x:${x.id}`, section: x.group, extra: x });
   }
+  rows.push(...ordered.slice(head).map((e) => deviceRow(e, MORE_SECTION)));
   return rows;
 }
 
