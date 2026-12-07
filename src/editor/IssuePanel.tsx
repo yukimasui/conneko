@@ -13,8 +13,8 @@ interface Props {
   onSelect: (issue: CheckIssue) => void;
   onSelectWire: (id: string) => void;
   onJump: (deviceId: string) => void;
-  /** 電線の属性を変えれば直る指摘を、その場で直す */
-  onFix: (issue: CheckIssue) => void;
+  /** 電線の属性を変えれば直る指摘を、その場で直す（1 件、またはまとめて） */
+  onFix: (issues: CheckIssue[]) => void;
 }
 
 /** 画面下のパネル（配線チェックの結果と、接続リスト） */
@@ -22,6 +22,7 @@ export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, on
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<Tab>('issues');
   const count = (s: Severity) => issues.filter((i) => i.severity === s).length;
+  const fixable = issues.filter((i) => i.fix);
   const show = (t: Tab) => {
     if (open && tab === t) setOpen(false);
     else {
@@ -51,6 +52,16 @@ export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, on
           <span className="panel-title">接続リスト</span>
           <span className="badge">{diagram.wires.length}</span>
         </button>
+        {fixable.length > 1 && (
+          <button
+            type="button"
+            className="issue__fix issues__fix-all"
+            title="電線の色・太さを変えれば直る指摘を、まとめて直します（接地は緑/黄、直流の制御回路は青、保護機器の定格に足りない太さは太く。Ctrl+Z で元に戻せます）"
+            onClick={() => onFix(fixable)}
+          >
+            色・太さをまとめて直す（{fixable.length} 件）
+          </button>
+        )}
         <button type="button" className="issues__toggle" onClick={() => setOpen(!open)} aria-label={open ? '閉じる' : '開く'}>
           {open ? '▾' : '▴'}
         </button>
@@ -69,7 +80,7 @@ export function IssuePanel({ issues, diagram, onSelect, onSelectWire, onJump, on
                 )}
               </button>
               {i.fix && (
-                <button type="button" className="issue__fix" title={`この指摘の電線 ${i.wires.length} 本を直します（Ctrl+Z で元に戻せます）`} onClick={() => onFix(i)}>
+                <button type="button" className="issue__fix" title={`この指摘の電線 ${i.wires.length} 本を直します（Ctrl+Z で元に戻せます）`} onClick={() => onFix([i])}>
                   直す: {i.fix.label}
                 </button>
               )}

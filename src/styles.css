@@ -843,6 +843,14 @@ textarea {
 .issue__fix:hover {
   background: #eff6ff;
 }
+/* まとめて直す（見出しの右。閉じるボタンの手前） */
+.issues__fix-all {
+  margin-left: auto;
+  align-self: center;
+}
+.issues__fix-all + .issues__toggle {
+  margin-left: 4px;
+}
 /* チェック欄つきの 1 行の設定 */
 .check-field {
   display: flex;

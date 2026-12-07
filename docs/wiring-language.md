@@ -113,7 +113,7 @@ title "コンベア制御盤"
 - リンクを 1 か所にしか書かない: 警告（`link-alone`）。相手の側にも同じ名前を書く。
 
 ---
-（コマンド: 配線の決まり（電気的な約束事）は `npm run cnk -- rules`、書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`）
+（コマンドの `guide` は、この書き方に続けて配線の決まり（`rules` と同じ。色・太さ・接地・分岐・線番など）も出します。書いたら `npm run cnk -- check <ファイル>` で確かめ、色・太さの指摘は `fix <ファイル>` で自動で直せます。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`）
 
 ## 使い方
 
@@ -159,11 +159,12 @@ Mac で Ctrl+Space が入力ソースの切り替えに使われているとき�
 ```bash
 npm run cnk -- check examples/motor-starter.cnk     # コンパイルとチェック。エラーがあれば終了コード 1（--strict で警告も 1）
 npm run cnk -- check 図面.json                      # 図面 JSON も同じ経路で調べる
+npm run cnk -- fix 図面.cnk                         # 色・太さの指摘を自動で直す（電線を書いた行の色・太さだけを書き換え、直したあとの検査の結果も出す）
 cat 図面.cnk | npm run cnk -- check -               # - は標準入力（check・build・print）
 npm run cnk -- build examples/conveyor.cnk out.json # 図面 JSON にする。引数は「入力 出力」の順
 npm run cnk -- print 図面.json                      # 図面 JSON を配線言語にする（--positions で位置も。配線言語を渡すと整えて出し直す）
-npm run cnk -- guide                                # 書き方ガイド（上の「5 分で分かる」と同じ）
-npm run cnk -- rules                                # 配線の決まり（保護・接地・線番・インタロック・PLC のコモンなど）
+npm run cnk -- guide                                # 書き方ガイド（上の「5 分で分かる」と同じ）と、配線の決まり。最初にこれ 1 つを読めば書き始められる
+npm run cnk -- rules                                # 配線の決まりだけ（保護・接地・線番・インタロック・PLC のコモンなど）
 npm run cnk -- values                               # 書ける値の一覧（色・太さ・種類・端末処理・チューブ・変換ケーブル）
 npm run cnk -- devices 変圧 ランプ                  # 機器種別を探す（--all で全部。合わないときは 1 語ずつの結果を出す）
 npm run cnk -- terminals mitsubishi.s-t10.ac200v    # 端子 ID・接点の組（a/b 接点）・パラメータ

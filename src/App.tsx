@@ -2190,10 +2190,10 @@ function Editor() {
           onSelect={selectIssue}
           onSelectWire={selectWire}
           onJump={focusDevice}
-          onFix={(i) => {
+          onFix={(list) => {
             checkpoint();
-            const n = applyWireFixes([i]);
-            if (n) notify(`電線 ${n} 本を直しました（${i.fix?.label}。Ctrl+Z で元に戻せます）`);
+            const n = applyWireFixes(list);
+            if (n) notify(`電線 ${n} 本を直しました（${list.length === 1 ? list[0].fix?.label : '色・太さ'}。Ctrl+Z で元に戻せます）`);
           }}
         />
       </div>

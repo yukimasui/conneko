@@ -51,7 +51,7 @@ Connekoは、生産現場の設備で使われる電気配線図を、専門知�
 - 電気的なチェックは言語用に別に作らず、`src/check` の配線チェックをそのまま使う。
 - コピー・貼り付け、回路テンプレート（`src/templates/`）、AI に渡す文面も配線言語で書く。短い書き方ガイドは `src/lang/guide.ts` の 1 つだけにし、AI に渡す文面・コマンド・画面で同じものを出す。
 - アプリのエディタは CodeMirror 6（`src/editor/cnkEditor.ts`）。入力候補を決める処理は `src/lang/complete.ts`（エディタに依存しない関数）。
-- アプリの「配線言語」のほか、`npm run cnk -- check <ファイル>` でコマンドラインから使える（`guide`・`rules`・`devices`・`terminals`・`io`・`nets`・`templates`・`prompt` もある。一覧は `npm run cnk -- --help`）。見本は `examples/`。
+- アプリの「配線言語」のほか、`npm run cnk -- check <ファイル>` でコマンドラインから使える（`fix`・`guide`・`rules`・`devices`・`terminals`・`io`・`nets`・`templates`・`prompt` もある。一覧は `npm run cnk -- --help`）。見本は `examples/`。
 - 使い勝手は、軽いモデル（Claude Haiku）に文面だけ・コマンドだけを渡して回路を書かせて確かめる（結果は docs/PROGRESS.md の「軽いモデルでの試験」）。
 
 ## アイコン

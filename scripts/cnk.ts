@@ -2,6 +2,7 @@
  * 配線言語（.cnk）のコマンドライン。
  *
  *   npm run cnk -- check <ファイル.cnk|図面.json|->      構文・名前の解決・電気的なチェックをして、指摘をコンパイラ風に表示する
+ *   npm run cnk -- fix <ファイル.cnk|-> [出力先.cnk]       色・太さの指摘を、電線を書いた行の色・太さを書き換えて直す（src/lang/fix.ts）。直したあとの検査の結果も出す
  *   npm run cnk -- build <ファイル.cnk|図面.json|-> [出力先.json]  図面 JSON（conneko-diagram）にする。アプリの「開く」で読み込める
  *   npm run cnk -- print <図面.json|-> [出力先.cnk]       図面 JSON を配線言語にする（--positions で機器の位置も書く。配線言語を渡すと整えて出し直す）
  *   （ファイル名の代わりに - と書くと標準入力から読む。形式は中身で決まる。build - で出力先を省くと、JSON を標準出力へ、指摘は標準エラーへ出す）
@@ -31,8 +32,9 @@ import { resolveDevice } from '../src/devices/resolve';
 import type { DeviceDefinition, ParamValues } from '../src/devices/types';
 import { CATEGORY_NAMES, score, searchEntries, type Entry } from '../src/editor/paletteSearch';
 import { buildPrompt, WIRING_RULES } from '../src/io/prompt';
-import { readSource, type SourceFormat, type SourceResult } from '../src/io/source';
+import { detectFormat, readSource, stripFence, type SourceFormat, type SourceResult } from '../src/io/source';
 import { checkNote, formatDiagnostic, summarize } from '../src/lang/check';
+import { fixSource } from '../src/lang/fix';
 import { LANGUAGE_GUIDE } from '../src/lang/guide';
 import { resolveTerminal, type NameScope } from '../src/lang/names';
 import { printDiagram } from '../src/lang/print';
@@ -68,13 +70,14 @@ const [command, ...rest] = args.filter((a) => !a.startsWith('--'));
 
 const USAGE = `使い方: npm run cnk -- <コマンド> …
   check <ファイル|->          構文・名前・配線を検査して指摘を出す（--strict で警告も失敗扱い）
+  fix <ファイル|-> [出力]     色・太さの指摘を自動で直す（電線を書いた行の色・太さだけを書き換え、直したあとの検査の結果も出す）
   build <入力|-> [出力.json]  図面 JSON に書き出す（入力の次が出力。例: build in.cnk out.json）
   print <図面.json|->         図面 JSON を配線言語にする（--positions で位置も。配線言語を渡すと整えて出し直す）
   devices [検索語 …] [--all]  機器種別を探す（1 語ずつ探すのが確実。複数の語は「すべてに合う」で絞り込む）
   terminals <機器種別> [名前=値 …]  端子・ピン・パラメータを見る
   values                      電線の色・太さ・種類、端末処理など、書ける値の一覧
-  guide                       配線言語の書き方ガイド（最初に読む）
-  rules                       配線の決まり（保護・接地・線番・インタロック・PLC のコモンなど、電気的な約束事）
+  guide                       配線言語の書き方と、配線の決まり（最初に読む。これ 1 つで書き始められる）
+  rules                       配線の決まりだけ（保護・接地・線番・インタロック・PLC のコモンなど、電気的な約束事）
   prompt <ファイル> [--json] [--catalog] [--task "依頼文"]  生成AIに貼るプロンプト
   io <ファイル> [--all]       PLC の入出力の表
   nets <ファイル> [機器名.端子] [--through] [--pins]  同じ電位でつながる端子のまとまり
@@ -219,6 +222,38 @@ const commands: Record<string, () => void> = {
     const result = load(file);
     printDiagnostics(file, result);
     console.log(summaryLine(file, result));
+    const fixable = result.issues.filter((i) => i.fix).length;
+    if (fixable && result.format === 'cnk' && file !== STDIN) console.log(`色・太さの指摘 ${fixable} 件は、npm run cnk -- fix ${file} で自動で直せます（電線を書いた行の色・太さだけを書き換えます）`);
+    process.exit(exitCode(result));
+  },
+  /** 色・太さの指摘を、ソースに書き込んで直す。直したあとの検査の結果も出す */
+  fix: () => {
+    const file = rest[0] ?? usage();
+    const text = read(file);
+    if ((formatOf(file) ?? detectFormat(text)) === 'json') {
+      console.error('fix は配線言語（.cnk）を直します。図面 JSON は、print で配線言語にしてから fix するか、アプリで開いて配線チェックの「直す」を使います');
+      process.exit(2);
+    }
+    const source = stripFence(text);
+    const fixed = fixSource(source, { lookup, defs });
+    const toStdout = file === STDIN && !rest[1];
+    const log = toStdout ? console.error : console.log;
+    const out = rest[1] ?? file;
+    if (fixed.changes.length) {
+      if (toStdout) process.stdout.write(fixed.source);
+      else writeFileSync(out, fixed.source);
+      log(`${toStdout ? '標準入力' : out}: ${fixed.changes.length} 行を直しました`);
+      for (const c of fixed.changes) log(`  ${String(c.line).padStart(4)} | ${c.text.trim()}    ← ${c.what.join('、')}`);
+    } else {
+      if (toStdout) process.stdout.write(source);
+      log(`${nameOf(file)}: 自動で直せる色・太さの指摘はありません`);
+    }
+    if (fixed.skipped) log(`自動では直さなかった指摘が ${fixed.skipped} 件あります（1 つの文で引いた電線の一部だけ色が違うとき。文を分けて色を書きます）`);
+    // 直したあとの検査の結果（check をもう一度打たなくてよいように）
+    const result = readSource(fixed.source, { lookup, defs, format: 'cnk' });
+    log('');
+    printDiagnostics(fixed.changes.length && !toStdout ? out : file, result, log);
+    log(summaryLine(fixed.changes.length && !toStdout ? out : file, result));
     process.exit(exitCode(result));
   },
   /** 検査して図面 JSON に書き出す */
@@ -306,7 +341,8 @@ const commands: Record<string, () => void> = {
     const shown = all ? results : results.slice(0, MAX_FAMILIES);
     const paramsText = (d: DeviceDefinition) => {
       const ps = (d.params ?? []).map((p) => `${p.key}=${p.default}`);
-      return ps.length ? `  パラメータ ${ps.slice(0, 6).join(', ')}${ps.length > 6 ? ' …' : ''}` : '';
+      // そのまま宣言に書ける形（種別の後ろに括弧）で出す
+      return ps.length ? `(${ps.slice(0, 6).join(', ')}${ps.length > 6 ? ', …' : ''})` : '';
     };
     for (const e of shown) {
       const f = e.family;
@@ -317,10 +353,11 @@ const commands: Record<string, () => void> = {
         .sort((a, b) => exactOf(b.d) - exactOf(a.d) || Number(b.d.type === e.def.type) - Number(a.d.type === e.def.type) || b.s - a.s);
       const list = all ? hits : hits.slice(0, MAX_MEMBERS);
       console.log(`${f.name}（${CATEGORY_NAMES[f.category]}${f.hidden ? '。パレットには出ない' : ''}）`);
-      for (const { d } of list) console.log(`  ${d.type}  ${d.name} ${d.model}${paramsText(d)}`);
+      for (const { d } of list) console.log(`  ${d.type}${paramsText(d)}  ${d.name} ${d.model}`);
       if (hits.length > list.length) console.log(`  … ほか ${hits.length - list.length} 機種（--all で全部。型式を語に足すと絞れます）`);
     }
     console.log(`${results.length} 種類${results.length > shown.length ? `（上位 ${shown.length} 種類を表示。--all で全部）` : ''}`);
+    console.log('書き方: 機器名 = 種別(名前=値)  例: CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)。括弧の中は既定の値で、省けます。選べる値は terminals <種別> で見られます');
     groundHint();
   },
   /** 機器の端子・ピン・パラメータを見る */
@@ -342,6 +379,11 @@ const commands: Record<string, () => void> = {
     console.log(`${def.type}  ${def.name}（${def.model}）  機器名の接頭辞 ${def.labelPrefix}`);
     for (const p of def.params ?? []) {
       console.log(`  パラメータ ${p.key}（${p.label}${p.unit ? ` [${p.unit}]` : ''}） 既定 ${p.default}${p.input === 'text' ? '' : `  選択肢: ${p.options.map((o) => o.value).join(', ')}`}`);
+    }
+    {
+      // 宣言の書き方（パラメータは種別の後ろの括弧に書く）
+      const ps = (def.params ?? []).slice(0, 3).map((p) => `${p.key}=${params[p.key] ?? p.default}`);
+      console.log(`  書き方: ${def.labelPrefix}1 = ${def.type}${ps.length ? `(${ps.join(', ')})` : ''}${(def.params?.length ?? 0) > 3 ? '  ← ほかのパラメータも同じ括弧の中に書けます' : ''}`);
     }
     for (const t of r.terminals) {
       const spec = t.supply ? `電源出力 ${t.supply.system}` : t.connector ? `コネクタ ${t.connector.kind}（${t.connector.pins} ピン）` : t.air ? `エア ${t.air.kind}` : t.signal ? `信号 ${t.signal.dir} ${t.signal.kind}` : '';
@@ -395,8 +437,12 @@ const commands: Record<string, () => void> = {
   /** 配線言語の書き方ガイド */
   guide: () => {
     process.stdout.write(LANGUAGE_GUIDE);
+    // 書き方に続けて、配線の決まり（色・太さ・接地・分岐など）も出す。最初の 1 回で両方読めるように
+    process.stdout.write(`\n${WIRING_RULES}`);
     // ガイドの末尾に、コマンドの案内を足す（プロンプトに入れるガイド本体には含めない）
-    console.log("\n---\n（コマンド: 配線の決まり（電気的な約束事）は `npm run cnk -- rules`、書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`）");
+    console.log(
+      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`）',
+    );
   },
   /** 配線の決まり（生成AI に渡す文面と同じもの） */
   rules: () => {
