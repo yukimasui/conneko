@@ -103,7 +103,8 @@ describe('プロンプト（配線言語）', () => {
 
   it('配線の決まりに、許容電流の目安・分岐と線番の決まり・出力のコモンのつなぎ先がある', () => {
     expect(cnk).toMatch(/許容電流の目安（KIV）: 0\.5sq \d+A、0\.75sq \d+A、1\.25sq \d+A、2sq \d+A/);
-    expect(cnk).toContain('分岐は機器の端子から取る');
+    expect(cnk).toContain('ネジ端子から取る');
+    expect(cnk).toContain('電線には色と太さを書く');
     expect(cnk).toContain('分岐した先の電線にも同じ線番を書く');
     expect(cnk).toContain('NPN/シンク出力は 0V へ');
   });
