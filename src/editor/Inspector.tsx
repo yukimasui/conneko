@@ -12,6 +12,7 @@ import { busAccepts, plugInPinOf, serialOutputOf, type BusLayout } from '../mode
 import { CABLE_WIRE_TYPE, type Sheet } from '../model/diagram';
 import { hasEstimates } from '../devices/estimates';
 import { terminalFacts } from './terminalInfo';
+import { terminalPeers } from './terminalPeers';
 import { hasMateCandidates } from '../model/mates';
 import { wireWidth } from './WireEdge';
 import type { DeviceFlowNode, WireEdgeData, WireFlowEdge } from './flow';
@@ -511,6 +512,8 @@ export function Inspector(props: Props) {
                 <tbody>
                   {resolved!.terminals.map((t) => {
                     const f = terminalFacts(t, resolved!);
+                    // つなぎ先（相手の端子と線番）。接点のどちら側が電源側かなどを、ここから読み取れる
+                    const peers = connected.has(t.id) ? terminalPeers(node.id, t.id, props.edges, props.nodes) : '';
                     return (
                       <tr key={t.id} className={connected.has(t.id) ? 'is-connected' : undefined}>
                         <td className="terminal-table__printed" title={connected.has(t.id) ? '接続済み' : '未接続'}>
@@ -520,6 +523,7 @@ export function Inspector(props: Props) {
                           {f.hint && <strong>{f.hint}</strong>}
                           {f.note && f.note !== f.hint && <div className="muted">{f.note}</div>}
                           <div className="muted">{[f.kind, f.power, f.wire].filter(Boolean).join('・')}</div>
+                          {peers && <div className="terminal-table__peers">→ {peers}</div>}
                           {hasMateCandidates(t.connector) && !connected.has(t.id) && (
                             <button type="button" className="small" onClick={(e) => props.onPickMate(node.id, t.id, e.currentTarget.getBoundingClientRect())}>
                               つなぐ機器を選ぶ…

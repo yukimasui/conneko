@@ -64,7 +64,7 @@ export function buildPcxCom(poles: 22 | 36): DeviceDefinition {
       {
         id: `TB2-${i + 1}`,
         label: sign('upper', p) === '+' ? '+' : '−',
-        note: `奥段（TB2）の ${i + 1} 番。${p.polarity === 'PN' ? '奥段の ${n} 端子どうしが内部でつながる（+COM）' : '全端子が内部でつながる'}［${PCX_WIRE}］`,
+        note: `奥段（TB2）の ${i + 1} 番。${p.polarity === 'PN' ? `奥段の ${n} 端子どうしが内部でつながる（+COM）` : '全端子が内部でつながる'}［${PCX_WIRE}］`,
         x,
         y: UY,
         side: 'bottom' as const,

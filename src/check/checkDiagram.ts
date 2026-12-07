@@ -248,10 +248,16 @@ function checkCrowdedTerminals(m: Model, push: Push) {
     // 同じ相手への重なった電線は 1 本に数える（相手の端子の数で数える）
     const others = new Set(wires.map((w) => (key(w.from.device, w.from.terminal) === k ? key(w.to.device, w.to.terminal) : key(w.from.device, w.from.terminal))));
     if (others.size <= MAX_WIRES_PER_TERMINAL) continue;
+    // 電源の出力端子（DC 電源の +V・−V など）は、リンクにして配るのがいちばん手軽。直流ならコモン端子台の例も添える
+    const supply = t.role === 'supply' ? t.supply : undefined;
+    const linkName = supply?.conductor === '+' ? 'P24' : supply?.conductor === '-' ? 'N24' : '名前';
+    const how = supply
+      ? `電源の線は、リンクにすると分けて書けます（配線言語では ${info.device.id}.${t.id} -- <${linkName}> と書き、各機器は <${linkName}> -- 機器.端子。画面では、機器の端子から電線を引いて何もないところで離すと選べます）。実際の盤では、コモン端子台（toyogiken.pcx-com22 など）や渡り配線で分けます`
+      : '実際の盤では、渡り配線（次の機器の端子から次へつなぐ。配線言語では A.1 -- B.1 -- C.1）か、端子台・コモン端子台で分けます';
     push({
       severity: 'info',
       rule: 'crowded-terminal',
-      message: `${info.device.id}: 端子 ${shownName(t)} に電線が ${others.size} 本つながっています（1 つの端子に共締めするのは ${MAX_WIRES_PER_TERMINAL} 本までが目安です。実際の盤では、渡り配線（次の機器の端子から次へつなぐ。配線言語では A.1 -- B.1 -- C.1）か、端子台・コモン端子台で分けます。概念図としては、このままでもかまいません）`,
+      message: `${info.device.id}: 端子 ${shownName(t)} に電線が ${others.size} 本つながっています（1 つの端子に共締めするのは ${MAX_WIRES_PER_TERMINAL} 本までが目安です。${how}。概念図としては、このままでもかまいません）`,
       devices: [info.device.id],
       wires: wires.map((w) => w.id),
       key: `crowded-terminal:${k}`,
@@ -319,10 +325,23 @@ function checkInputs(m: Model, push: Push) {
       const out = m.switchLinks.find((s) => s.link.switch === 'output' && m.fixed.find(s.a) === line && m.fixed.find(s.b) !== line);
       const common = out && m.terminals.get(out.b)?.terminal;
       let cause = out && common ? `（${out.device} の出力のコモン ${(common.label ?? common.id).split(/[\s(（]/)[0]} に電源がつながっていないため）` : '';
+      // PLC の入力のコモン（+ / − どちらにもつなげる端子）: つなぐ極の選び方を添える
+      const poles = new Set(info.accepts.flatMap((a) => a.conductors ?? []));
+      if (!cause && info.def.category === 'plc' && /COM/i.test(t.label ?? t.id) && poles.has('+') && poles.has('-')) {
+        cause = '（入力のコモンは、NPN 出力のセンサー・0V 側へ落とす接点をつなぐなら +24V へ（プラスコモン）、PNP 出力のセンサーなら 0V へ（マイナスコモン）つなぎます）';
+      }
       // 図面に電源そのものがないとき（ブレーカーから書き始めた図面など）は、最初の 1 件に直し方を添える
       if (!cause && !m.supplies.size && !sourceHinted) {
         sourceHinted = true;
         cause = '（図面に電源がありません。電源（受電）の機器を置いて、そこから配線します。例: PS1 = generic.power-source.3p200v）';
+      }
+      // つないだ先が、ほかの負荷の端子だけのとき（コイルどうしを直列につないだ、など）
+      if (!cause) {
+        const others = (m.fixedMembers.get(line) ?? []).filter((x) => x !== k && (m.wiresAt.has(x) || cabled.has(x)));
+        const loads = others.map((x) => m.terminals.get(x)).filter((x) => x && x.device.id !== device.id && x.terminal.role === 'input');
+        if (others.length > 0 && loads.length === others.length) {
+          cause = `（つないだ先は ${loads[0]!.device.id} の端子 ${loads[0]!.terminal.label ?? loads[0]!.terminal.id} だけです。コイル・ランプなどの負荷は直列にはつなげません。それぞれの負荷の両端を、電源の両極へつなぎます）`;
+        }
       }
       push({ severity: 'warning', rule: 'no-power', message: `${where} に電源が来ていません${cause}`, devices: [device.id], wires, key: `no-power:${k}` });
       continue;

@@ -51,6 +51,39 @@ wire KIV 0.75sq blue {
     for (const i of issuesOf(withSource).filter((x) => x.rule === 'no-power')) expect(i.message).not.toContain('図面に電源がありません');
   });
 
+  it('負荷どうしを直列につないだときは、「電源が来ていません」に、直列にはつなげないことを添える', () => {
+    const src = `PSU1 = generic.psu.dc24v
+PL1 = generic.pilot-lamp.dc24v
+PL2 = generic.pilot-lamp.dc24v
+PSU1.+V1 -- PL1.X1  blue 0.75sq
+PL1.X2 -- PL2.X1  blue 0.75sq
+PL2.X2 -- PSU1.-V1  blue 0.75sq
+`;
+    const noPower = issuesOf(src).filter((i) => i.rule === 'no-power');
+    expect(noPower.map((i) => i.message.slice(0, 3)).sort()).toEqual(['PL1', 'PL2']);
+    expect(noPower.find((i) => i.message.startsWith('PL1'))?.message).toContain('つないだ先は PL2 の端子 X1');
+    expect(noPower[0].message).toContain('負荷は直列にはつなげません');
+  });
+
+  it('PLC の入力のコモンに電源が来ていないときは、プラスコモン・マイナスコモンの選び方を添える', () => {
+    const src = `PSU1 = generic.psu.dc24v
+PLC1 = keyence.kv-8000.cpu {
+  IN1 = keyence.kv-c32xc.input
+}
+TB1 = generic.mil-terminal-block.34p
+CBL1: IN1.CN1 -- TB1.CN
+PH1 = keyence.pz-g41(output=N)
+PSU1.+V1 -- PLC1.24V+  blue 0.75sq
+PSU1.-V1 -- PLC1.24V-  blue 0.75sq
+PSU1.+V1 -- PH1.BN  blue 0.75sq
+PSU1.-V1 -- PH1.BU  blue 0.75sq
+R000: PH1.BK -- IN1.R000  blue 0.75sq
+`;
+    const com = issuesOf(src).filter((i) => i.rule === 'no-power' && i.message.includes('COM0'));
+    expect(com).toHaveLength(1);
+    expect(com[0].message).toContain('NPN 出力のセンサー・0V 側へ落とす接点をつなぐなら +24V へ（プラスコモン）、PNP 出力のセンサーなら 0V へ（マイナスコモン）');
+  });
+
   it('単相の N（接地側電線）は、白・水色・灰でも色の注意を出さない。L を白にすれば出す', () => {
     const src = (n: string, l = 'black') => `PS1 = generic.power-source.1p100v
 CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)
@@ -227,6 +260,16 @@ PL3 = generic.pilot-lamp.dc24v
     expect(issues[0].devices).toEqual(['PSU1']);
     expect(issues[0].wires).toHaveLength(3);
     expect(issues[0].message).toContain('PSU1: 端子 +V（+V1） に電線が 3 本つながっています');
+    // 電源の出力端子は、リンクにして配る書き方と、コモン端子台を示す
+    expect(issues[0].message).toContain('電源の線は、リンクにすると分けて書けます（配線言語では PSU1.+V1 -- <P24> と書き、各機器は <P24> -- 機器.端子');
+    expect(issues[0].message).toContain('コモン端子台（toyogiken.pcx-com22 など）や渡り配線で分けます');
+    // リンクにして配れば、指摘は出ない
+    expect(crowded(`${head}PSU1.+V1 -- <P24>\n<P24> -- PL1.X1\n<P24> -- PL2.X1\n<P24> -- PL3.X1\n`)).toEqual([]);
+  });
+
+  it('電源でない端子（表示灯の端子など）は、渡り配線・端子台で分けることを伝える', () => {
+    const issues = crowded(`${head}PL4 = generic.pilot-lamp.dc24v\nPSU1.+V1 -- PL1.X1\nPL1.X1 -- PL2.X1\nPL1.X1 -- PL3.X1\nPL1.X1 -- PL4.X1\n`);
+    expect(issues.map((i) => i.devices)).toEqual([['PL1']]);
     expect(issues[0].message).toContain('渡り配線（次の機器の端子から次へつなぐ。配線言語では A.1 -- B.1 -- C.1）か、端子台・コモン端子台で分けます');
   });
 

@@ -12,7 +12,8 @@
  *   npm run cnk -- guide                                   配線言語の短い書き方ガイドを出す（生成AIのプロンプトに入れるものと同じ）
  *   npm run cnk -- prompt <ファイル> [--json] [--catalog] [--task "依頼文"]  生成AIに貼るプロンプトを出す（既定は配線言語。--json で図面 JSON、--catalog で機器種別の一覧つき）
  *   npm run cnk -- io <ファイル> [--all]                   PLC の入出力の表（入出力番号・端子・線番・コメント・つながる機器。--all で未使用の点も）
- *   npm run cnk -- nets <ファイル> [機器名.端子] [--through] [--pins]  同じ電位でつながる端子のまとまり（線番つき）。--through で機器の中の導通も通す
+ *   npm run cnk -- nets <ファイル> [機器名.端子] [--through] [--closed] [--pins]  同じ電位でつながる端子のまとまり（線番つき）。--through で機器の中の導通も通す。
+ *                                                              --closed で接点・開閉器も閉じたとして通す（直列の接点の先まで）
  *   npm run cnk -- templates                               回路テンプレートの一覧
  *   npm run cnk -- template <id>                           回路テンプレートの配線言語のソース
  *
@@ -80,7 +81,7 @@ const USAGE = `使い方: npm run cnk -- <コマンド> …
   rules                       配線の決まりだけ（保護・接地・線番・インタロック・PLC のコモンなど、電気的な約束事）
   prompt <ファイル> [--json] [--catalog] [--task "依頼文"]  生成AIに貼るプロンプト
   io <ファイル> [--all]       PLC の入出力の表
-  nets <ファイル> [機器名.端子] [--through] [--pins]  同じ電位でつながる端子のまとまり
+  nets <ファイル> [機器名.端子] [--through] [--closed] [--pins]  同じ電位でつながる端子のまとまり（--closed は接点を閉じたとして、直列の先まで）
   templates / template <id>   回路テンプレート（よくある回路の見本）の一覧 / ソース。書き方の手本になる
 ファイル名の代わりに - と書くと標準入力から読む（check・build・print）。詳しくは scripts/cnk.ts の先頭と docs/wiring-language.md`;
 
@@ -158,9 +159,10 @@ interface Net {
 /**
  * 同じ電位でつながる端子のまとまり。既定は、電線・リンク・ケーブル・端子台（分類 terminal）の中の導通でつながる範囲
  * （電線の線番の単位。checkWireNoMismatch と同じ）。through なら、機器の中の常時導通（ブレーカーの極など）も通す。
+ * through が 'closed' なら、接点・開閉器（a 接点・b 接点・接触器の主接点・出力）も閉じたとして通す。
  * 電線がつながっていない端子だけのまとまりは出さない。コネクタのピン（`#` のある端子）は pins のときだけ出す
  */
-function netsOf(m: Model, through: boolean, pins: boolean): Net[] {
+function netsOf(m: Model, through: boolean | 'closed', pins: boolean): Net[] {
   const line = new UnionFind();
   for (const w of m.wires) line.union(key(w.from.device, w.from.terminal), key(w.to.device, w.to.terminal));
   for (const [a, b] of m.labelLinks) line.union(a, b);
@@ -169,7 +171,8 @@ function netsOf(m: Model, through: boolean, pins: boolean): Net[] {
     if (def.category !== 'terminal') continue;
     for (const l of r.links) if (!l.switch) line.union(key(device.id, l.from), key(device.id, l.to));
   }
-  const groupOf = (k: string): string => (through ? m.fixed.find(k) : line.find(k));
+  // closed: 接点・開閉器をすべて閉じたとしてつながる範囲（m.all）。直列に入れた接点の先まで、ひとつながりで確かめられる
+  const groupOf = (k: string): string => (through === 'closed' ? m.all.find(k) : through ? m.fixed.find(k) : line.find(k));
   const wired = new Set<string>();
   const nos = new Map<string, Set<string>>();
   for (const w of m.wires) {
@@ -365,17 +368,42 @@ const commands: Record<string, () => void> = {
       });
       return ranges.length ? `  [${ranges.slice(0, 2).join('、')}]` : '';
     };
+    // 操作スイッチ・リレーの接点の構成（1a1b など）。名前や型式だけでは a 接点・b 接点の別が分からないため
+    const contactText = (d: DeviceDefinition) => {
+      if (d.category !== 'control') return '';
+      const links = resolveDevice(d, undefined).links;
+      const a = links.filter((l) => l.switch === 'NO').length;
+      const b = links.filter((l) => l.switch === 'NC').length;
+      return a + b ? `  [接点 ${a ? `${a}a` : ''}${b ? `${b}b` : ''}]` : '';
+    };
+    const leadOf = (f: Entry['family'], d: DeviceDefinition) => {
+      const i = f.lead.indexOf(d.type);
+      return i < 0 ? f.lead.length : i;
+    };
     for (const e of shown) {
       const f = e.family;
       // 合った機種（置く機種を先頭に。ほかは検索語に合う度合いの順）
       const hits = f.members
         .map((d) => ({ d, s: score(d, f, words) }))
         .filter((x) => x.s > 0)
-        .sort((a, b) => exactOf(b.d) - exactOf(a.d) || Number(b.d.type === e.def.type) - Number(a.d.type === e.def.type) || b.s - a.s);
+        // 並び: 型式がそのまま合った機種、語によく合う機種（「出力」と打ったときの出力ユニットなど）、置く機種、その次に出すと決めた機種（lead）
+        .sort((a, b) => exactOf(b.d) - exactOf(a.d) || b.s - a.s || Number(b.d.type === e.def.type) - Number(a.d.type === e.def.type) || leadOf(f, a.d) - leadOf(f, b.d));
       const list = all ? hits : hits.slice(0, MAX_MEMBERS);
       console.log(`${f.name}（${CATEGORY_NAMES[f.category]}${f.hidden ? '。パレットには出ない' : ''}）`);
-      for (const { d } of list) console.log(`  ${d.type}${paramsText(d)}  ${d.name} ${d.model}${rangeText(d)}`);
-      if (hits.length > list.length) console.log(`  … ほか ${hits.length - list.length} 機種（--all で全部。型式を語に足すと絞れます）`);
+      for (const { d } of list) console.log(`  ${d.type}${paramsText(d)}  ${d.name} ${d.model}${rangeText(d)}${contactText(d)}`);
+      if (hits.length > list.length) {
+        // 絞り込みの観点（入力・出力など）があれば、その内訳を添える（語に足すと、その機種が先に出る）
+        const facet = f.facets.find((x) => x.label !== 'メーカー');
+        const counts = new Map<string, number>();
+        if (facet) {
+          for (const { d } of hits) {
+            const v = facet.value(d);
+            if (v) counts.set(v, (counts.get(v) ?? 0) + 1);
+          }
+        }
+        const breakdown = facet && counts.size > 1 && counts.size <= 6 ? `。${facet.label}で分けると: ${[...counts].map(([v, n]) => `${v} ${n}`).join('・')}（この語を足しても絞れます）` : '';
+        console.log(`  … ほか ${hits.length - list.length} 機種（--all で全部。型式を語に足すと絞れます${breakdown}）`);
+      }
     }
     console.log(`${results.length} 種類${results.length > shown.length ? `（上位 ${shown.length} 種類を表示。--all で全部）` : ''}`);
     console.log('書き方: 機器名 = 種別(名前=値)  例: CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)。括弧の中は既定の値で、省けます。選べる値は terminals <種別> で見られます');
@@ -432,7 +460,10 @@ const commands: Record<string, () => void> = {
         if (!adds.length) continue;
         const [first, ...others] = adds;
         const ids = first.ids.length > 6 ? `${first.ids.slice(0, 6).join('、')} など ${first.ids.length} 個` : first.ids.join('、');
-        console.log(`  ※ ${p.key}=${first.value}${others.length ? `（${others.slice(0, 5).map((x) => x.value).join('・')}${others.length > 5 ? ' など' : ''} も）` : ''} にすると端子が増えます: ${ids}`);
+        // 端子 ID に「.」を含むもの（オートスイッチ SW1.BN など）は、機器名を前に付けた書き方も示す（SW1 を機器名と取り違えないように）
+        const dotted = first.ids.find((id) => id.includes('.'));
+        const how = dotted ? `（書くときは機器名を前に付ける: ${def.labelPrefix}1.${dotted}）` : '';
+        console.log(`  ※ ${p.key}=${first.value}${others.length ? `（${others.slice(0, 5).map((x) => x.value).join('・')}${others.length > 5 ? ' など' : ''} も）` : ''} にすると端子が増えます: ${ids}${how}`);
       }
     }
     // 接点: どの端子の間が、何で開閉するか（補助接点とサーマルの接点を取り違えないように）
@@ -487,7 +518,7 @@ const commands: Record<string, () => void> = {
     process.stdout.write(`\n${WIRING_RULES}`);
     // ガイドの末尾に、コマンドの案内を足す（プロンプトに入れるガイド本体には含めない）
     console.log(
-      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`。書いたあと、PLC の入出力番号の割り付けは `io <ファイル>`、ある端子がどこへつながっているかは `nets <ファイル> <機器.端子>` で確かめられる）',
+      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`。書いたあと、PLC の入出力番号の割り付けは `io <ファイル>`、ある端子がどこへつながっているかは `nets <ファイル> <機器.端子>`（直列に入れた接点の先までたどるなら `--closed` を付ける）で確かめられる）',
     );
   },
   /** 配線の決まり（生成AI に渡す文面と同じもの） */
@@ -563,7 +594,8 @@ const commands: Record<string, () => void> = {
       process.exit(1);
     }
     const m = buildModel(result.diagram, lookup, () => {});
-    let list = netsOf(m, flags.has('--through'), flags.has('--pins'));
+    const closed = flags.has('--closed');
+    let list = netsOf(m, closed ? 'closed' : flags.has('--through'), flags.has('--pins'));
     const target = rest[1];
     if (target) {
       const k = findTerminal(m, target);
@@ -581,7 +613,15 @@ const commands: Record<string, () => void> = {
       console.log(`${n.wireNos.length ? `線番 ${n.wireNos.join('・')}` : '線番なし'}  （${n.names.length} 端子）`);
       console.log(`  ${n.names.join('  ')}`);
     }
-    console.log(`${list.length} 件${flags.has('--through') ? '（機器の中の常時導通も通した範囲）' : '（電線・リンク・ケーブル・端子台でつながる範囲）'}`);
+    console.log(
+      `${list.length} 件${
+        closed
+          ? '（接点・開閉器をすべて閉じたとして、つながる範囲。直列に入れた接点の先まで出ます。コイル・ランプなどの負荷は通りません）'
+          : flags.has('--through')
+            ? '（機器の中の常時導通も通した範囲。接点・開閉器は通りません。接点を閉じたとして先までたどるには --closed）'
+            : '（電線・リンク・ケーブル・端子台でつながる範囲。遮断器の極なども通すには --through、接点も閉じたとして通すには --closed）'
+      }`,
+    );
   },
   /** 回路テンプレートの一覧 */
   templates: () => {

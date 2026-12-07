@@ -624,6 +624,19 @@ describe('診断の改善', () => {
     expect(r.issues.find((i) => i.rule === 'wire-color' && i.message.includes('P24'))?.wires).toEqual(['W1', 'W2']);
   });
 
+  it('端子台の同じ極の両側（1a・1b）に当たる書き方には、どれにつないでも同じことを添える', () => {
+    const r = checkSource('PS1 = generic.power-source.3p200v\nTE1 = phoenix.pt-2.5-pe(poles=10)\nPS1.PE -- TE1.1  green 2sq', options);
+    const d = r.diagnostics.find((x) => x.code === 'ambiguous-terminal');
+    expect(d?.message).toBe(
+      'TE1.1 に当たる端子が 2 個あります（TE1.1a「1」、TE1.1b「1」）。どれも機器の中でつながった同じ極（端子台の両側など）なので、どれにつないでも同じです。端子 ID で書きます（例: TE1.1a）',
+    );
+  });
+
+  it('ほかの機器の端子 ID の先頭を機器名として書いたとき（SW1.BK）は、機器名を前に付けた書き方を示す', () => {
+    const r = checkSource('PS1 = generic.power-source.3p200v\nCY1 = smc.cm2(switch=M9N)\nPS1.R -- SW1.BK', options);
+    expect(r.diagnostics.find((x) => x.code === 'unknown-device')?.message).toBe('機器 SW1 が宣言されていません。CY1.SW1.BK の端子のことなら、機器名を前に付けて CY1.SW1.BK と書きます');
+  });
+
   it('相手のないリンクの文言は、画面と配線言語での直し方を示す', () => {
     // 相手を待つ側（負荷）に付けたリンクは、名前の書き違いのおそれがあるので警告
     const r = checkSource('PL1 = generic.pilot-lamp.dc24v\nPL1.X1 -- <I0>', options);

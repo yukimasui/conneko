@@ -30,6 +30,8 @@ export interface FamilyRule {
   test: (d: DeviceDefinition) => boolean;
   /** 置くときに最初に選んでおく機器の type。省略時は並べた順の先頭 */
   default?: string;
+  /** 一覧で、最初に選んでおく機器の次に出す機器の type（よく組にする出力ユニットなど。コマンドの devices の並びに使う） */
+  lead?: string[];
   /** メーカー・種類のほかに絞り込む観点 */
   facets?: FamilyFacet[];
   /** パレットの分類の一覧には出さない（検索では出す）。ほかの画面（バルブエディタなど）から置くもの */
@@ -45,6 +47,8 @@ export interface DeviceFamily {
   members: DeviceDefinition[];
   /** 最初に選んでおく機器 */
   defaultType: string;
+  /** 一覧で、最初に選んでおく機器の次に出す機器の type */
+  lead: string[];
   /** 絞り込みの観点（メーカー・種類を含む。2 つ以上の値があるものだけ） */
   facets: FamilyFacet[];
   /** パレットの並び順（FAMILY_RULES の順。ルールに合わないものは後ろ） */
@@ -261,6 +265,7 @@ export const FAMILY_RULES: FamilyRule[] = [
     keywords: ['入力ユニット', '出力ユニット', 'I/O ユニット', 'DI', 'DO'],
     test: named(/^PLC .*(入力|出力|入出力)ユニット/),
     default: 'keyence.kv-c32xc.input',
+    lead: ['keyence.kv-c32tc.output'],
     hidden: true,
     facets: [
       { label: '入出力', value: (d) => (/入出力/.test(d.name) ? '入出力' : /入力/.test(d.name) ? '入力' : '出力') },
@@ -393,7 +398,8 @@ export function buildFamilies(defs: DeviceDefinition[], rules: FamilyRule[] = FA
     if (new Set(members.map(sig)).size < members.length && distinct(KIND_FACET) > 1) facets.push(KIND_FACET);
     const def = g.rule?.default && members.some((m) => m.type === g.rule!.default) ? g.rule.default : members[0].type;
     const order = g.rule ? rules.indexOf(g.rule) : rules.length;
-    return { id, name: g.name, category: g.category, keywords: g.rule?.keywords ?? [], members, defaultType: def, facets, order, hidden: !!g.rule?.hidden };
+    const lead = (g.rule?.lead ?? []).filter((t) => members.some((m) => m.type === t));
+    return { id, name: g.name, category: g.category, keywords: g.rule?.keywords ?? [], members, defaultType: def, lead, facets, order, hidden: !!g.rule?.hidden };
   });
 }
 

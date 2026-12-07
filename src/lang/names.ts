@@ -69,8 +69,10 @@ export function unknownTypeMessage(type: string, defs: DeviceDefinition[]): stri
 }
 
 /** 宣言していない機器（電線の端・装着先など） */
-export function undeclaredDeviceMessage(name: string, ids: Iterable<string>): string {
+export function undeclaredDeviceMessage(name: string, ids: Iterable<string>, owners: string[] = []): string {
   const near = suggest(name, ids);
+  // 「SW1.BK」のように、ほかの機器の端子 ID の先頭を機器名として書いたとき（シリンダのオートスイッチ CY1.SW1.BK など）
+  if (owners.length) return `機器 ${name} が宣言されていません。${owners[0]} の端子のことなら、機器名を前に付けて ${owners[0]} と書きます`;
   return `機器 ${name} が宣言されていません${near.length ? `（もしかして: ${near.join('、')}）` : ''}`;
 }
 
@@ -315,14 +317,33 @@ function byLabel(r: ResolvedDevice, device: string, name: string): { terminals: 
   };
 }
 
-const ambiguous = (device: string, written: string, list: Candidate[]): TerminalResolution => ({
+/** 候補の端子がすべて、機器の中で常時つながっているか（端子台の同じ極の両側 1a・1b など） */
+function sameConductor(r: ResolvedDevice | undefined, list: Candidate[]): boolean {
+  if (!r || list.length < 2 || list.some((c) => c.pin || c.device !== list[0].device)) return false;
+  const uf = new Map<string, string>();
+  const find = (x: string): string => {
+    const p = uf.get(x) ?? x;
+    if (p === x) return x;
+    const root = find(p);
+    uf.set(x, root);
+    return root;
+  };
+  for (const l of r.links) if (!l.switch) uf.set(find(l.from), find(l.to));
+  return list.every((c) => find(c.terminal) === find(list[0].terminal));
+}
+
+const ambiguous = (device: string, written: string, list: Candidate[], r?: ResolvedDevice): TerminalResolution => ({
   kind: 'error',
   code: 'ambiguous-terminal',
   message: `${device}.${written} に当たる端子が ${list.length} 個あります（${list
     .slice(0, 8)
     .map((c) => `${c.device}.${c.terminal}${c.label && c.label !== c.terminal ? `「${c.label}」` : ''}`)
     .join('、')}${list.length > 8 ? ' など' : ''}）。${
-    new Set(list.map((c) => c.device)).size > 1 ? `装着したユニットの機器名で書きます（${list[0].device}.${written} など）` : '端子 ID で書きます'
+    new Set(list.map((c) => c.device)).size > 1
+      ? `装着したユニットの機器名で書きます（${list[0].device}.${written} など）`
+      : sameConductor(r, list)
+        ? `どれも機器の中でつながった同じ極（端子台の両側など）なので、どれにつないでも同じです。端子 ID で書きます（例: ${list[0].device}.${list[0].terminal}）`
+        : '端子 ID で書きます'
   }`,
   at: 'terminal',
 });
@@ -333,7 +354,12 @@ const ambiguous = (device: string, written: string, list: Candidate[]): Terminal
  */
 export function resolveTerminal(scope: NameScope, device: string, terminal: string, opts: { forComment?: boolean } = {}): TerminalResolution {
   const d = scope.byId.get(device);
-  if (!d) return { kind: 'error', code: 'unknown-device', message: undeclaredDeviceMessage(device, scope.byId.keys()), at: 'device' };
+  if (!d) {
+    // 書いた「機器名.端子」が、そのままほかの機器の端子 ID になっているとき（CY1 の端子 SW1.BK を SW1.BK と書いた、など）は、その書き方を示す
+    const id = `${device}.${terminal}`;
+    const owners = [...scope.resolved].filter(([, x]) => !!x.terminal(id)).map(([owner]) => `${owner}.${id}`);
+    return { kind: 'error', code: 'unknown-device', message: undeclaredDeviceMessage(device, scope.byId.keys(), owners), at: 'device' };
+  }
   const r = scope.resolved.get(device);
   if (!r) return { kind: 'unknown' };
   const t = r.terminal(terminal);
@@ -366,7 +392,7 @@ export function resolveTerminal(scope: NameScope, device: string, terminal: stri
   // 1. 表示名・表示名の先頭の語
   const own = byLabel(r, device, terminal);
   if (own.terminals.length === 1) return pick(own.terminals[0]);
-  if (own.terminals.length > 1) return ambiguous(device, terminal, own.terminals);
+  if (own.terminals.length > 1) return ambiguous(device, terminal, own.terminals, r);
   // 2. / で区切った端子 ID の一部
   const parts = r.terminals.filter((x) => x.id.includes('/') && x.id.split('/').includes(terminal)).map((x): Candidate => ({ device, terminal: x.id, label: x.label, pin: false }));
   if (parts.length === 1) return pick(parts[0]);

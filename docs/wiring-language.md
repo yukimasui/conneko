@@ -173,13 +173,13 @@ npm run cnk -- terminals mitsubishi.s-t10.ac200v    # 端子 ID・接点の組�
 npm run cnk -- terminals "keyence.kv-c32xc.input(ioIn=0)"  # コネクタのピンと入出力番号
 npm run cnk -- terminals generic.mil-terminal-block.34p    # 変換端子台は、ピン n ↔ ネジ端子 n の対応も出す
 npm run cnk -- io examples/plc-io.cnk               # PLC の入出力の表（--all で未使用の点も）
-npm run cnk -- nets examples/motor-starter.cnk M1.U # 同じ電位でつながる端子のまとまり（--through で機器の中の導通も通す）
+npm run cnk -- nets examples/motor-starter.cnk M1.U # 同じ電位でつながる端子のまとまり（--through で機器の中の導通も、--closed で接点も通す）
 npm run cnk -- templates                            # 回路テンプレートの一覧
 npm run cnk -- template dol-starter                 # 回路テンプレートのソース
 npm run cnk -- prompt 図面.cnk --catalog --task "漏電遮断器を足して"  # AI に貼る文面
 ```
 
-- `nets` の既定は、線番の単位（電線・リンク・ケーブル・端子台の中の導通でつながる範囲）です。「U 相が電源からモーターまでつながったか」は `--through` で確かめられます。
+- `nets` の既定は、線番の単位（電線・リンク・ケーブル・端子台の中の導通でつながる範囲）です。「U 相が電源からモーターまでつながったか」は `--through`（遮断器の極などの常時導通も通す）で、直列に入れた接点の先（フィードバックの回路など）は `--closed`（接点・開閉器を閉じたとして通す）で確かめられます。
 - `prompt` は既定が配線言語、`--json` で図面 JSON です。`--catalog` は、機器を足してもらうときの機器一覧を加えます。
 - 画面の「AI に頼む…」と `prompt` は同じ文面を作ります（`src/io/prompt.ts` の `buildPrompt`）。上から順に、依頼・返し方・言語ガイド・配線の決まり・機器と端子・チェック結果（ソースの行番号つき）・いまの図面です。
 

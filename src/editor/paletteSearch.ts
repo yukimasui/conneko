@@ -163,6 +163,12 @@ const SYNONYMS: Record<string, string[]> = {
   estop: ['非常停止'],
   emergency: ['非常停止'],
   emergencystop: ['非常停止'],
+  リセット: ['押しボタン'],
+  reset: ['押しボタン'],
+  スタート: ['押しボタン'],
+  start: ['押しボタン'],
+  ストップ: ['押しボタン'],
+  stop: ['押しボタン'],
   safety: ['セーフティ', '安全'],
   safetyrelay: ['セーフティリレーユニット'],
   circuit: ['サーキットプロテクタ'],
@@ -223,6 +229,8 @@ export function score(d: DeviceDefinition, f: DeviceFamily, given: string[]): nu
     const hit = synHit !== undefined ? synHit : direct >= 0 ? direct : synAny;
     // 分類の名前にも合う機器（「シリンダ」で引いたエアシリンダなど）を先に出す
     total += 10 - hit + (synHit !== undefined ? 6 : 0) + ([w, ...synonyms].some((a) => category.includes(a)) ? 5 : 0);
+    // ファミリーの名前・別名で合った語が、その機種の名前にも入っていれば、少し先に出す（「出力ユニット」で出力のユニットを先に）
+    if (hit === 0 && fields[1].includes(w)) total += 1;
   }
   return total;
 }

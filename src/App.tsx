@@ -845,7 +845,7 @@ function Editor() {
   const insertTemplateAt = useCallback(
     (id: string, center?: { x: number; y: number }) => {
       const t = getCircuitTemplate(id);
-      if (!t) return;
+      if (!t) return undefined;
       const size = templateSize(id);
       let c = center;
       if (!c) {
@@ -863,11 +863,12 @@ function Editor() {
         r = insertTemplate(diagramRef.current, t, { at, sheet, lookup: getDeviceDefinition, defs: deviceDefinitions });
       } catch (e) {
         notify(`「${t.name}」を入れられませんでした（${(e as Error).message}）`);
-        return;
+        return undefined;
       }
       applyDiagram(r.diagram, r.message);
       selectAdded(r.added);
       revealDevices(r.added);
+      return r.message;
     },
     [templateSize, screenToFlowPosition, sheet, checkpoint, applyDiagram, notify, selectAdded, revealDevices],
   );
@@ -2418,10 +2419,7 @@ function Editor() {
       {templateDialog && (
         <TemplateDialog
           onClose={() => setTemplateDialog(false)}
-          onPick={(id) => {
-            setTemplateDialog(false);
-            insertTemplateAt(id);
-          }}
+          onPick={(id) => insertTemplateAt(id)}
         />
       )}
       {importDialog && (

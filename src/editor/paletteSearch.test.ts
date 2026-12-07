@@ -42,6 +42,9 @@ describe('パレットの検索', () => {
     expect(names('contactor')[0]).toBe('電磁接触器');
     expect(names('thermal')[0]).toBe('サーマルリレー');
     expect(names('breaker')[0]).toMatch(/ブレーカー$/);
+    // 用途の語（リセット・スタート）でも、押しボタンスイッチが先頭に出る
+    expect(names('リセット')[0]).toBe('押しボタンスイッチ');
+    expect(names('start')[0]).toBe('押しボタンスイッチ');
     expect(names('button')[0]).toBe('押しボタンスイッチ');
     expect(names('relay')[0]).toBe('リレー');
     expect(names('sensor').slice(0, 2).sort()).toEqual(['光電センサ', '近接センサ']);
