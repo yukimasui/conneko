@@ -25,4 +25,9 @@ export interface CircuitTemplate {
   needs: string[];
   /** この回路がほかへ出すリンク名 */
   provides: string[];
+  /**
+   * PLC 本体のように、入出力点そのもの（R000 など）を用意する側なら true。
+   * 挿入するとき、入出力番号のリンクはこの印のないテンプレートだけ、空いている番号へ付け替える。
+   */
+  ioHost?: boolean;
 }
