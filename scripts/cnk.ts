@@ -357,6 +357,14 @@ const commands: Record<string, () => void> = {
       // そのまま宣言に書ける形（種別の後ろに括弧）で出す
       return ps.length ? `(${ps.slice(0, 6).join(', ')}${ps.length > 6 ? ', …' : ''})` : '';
     };
+    // 数値の選択肢のあるパラメータ（定格電流・ヒーター呼びなど）は、選べる範囲を添える（一覧の段階で、合う機種を選べるように）
+    const rangeText = (d: DeviceDefinition) => {
+      const ranges = (d.params ?? []).flatMap((p) => {
+        const nums = p.options.map((o) => o.value).filter((v): v is number => typeof v === 'number');
+        return p.input !== 'text' && nums.length >= 3 && nums.length === p.options.length ? [`${p.key} ${Math.min(...nums)}〜${Math.max(...nums)}${p.unit ?? ''}`] : [];
+      });
+      return ranges.length ? `  [${ranges.slice(0, 2).join('、')}]` : '';
+    };
     for (const e of shown) {
       const f = e.family;
       // 合った機種（置く機種を先頭に。ほかは検索語に合う度合いの順）
@@ -366,7 +374,7 @@ const commands: Record<string, () => void> = {
         .sort((a, b) => exactOf(b.d) - exactOf(a.d) || Number(b.d.type === e.def.type) - Number(a.d.type === e.def.type) || b.s - a.s);
       const list = all ? hits : hits.slice(0, MAX_MEMBERS);
       console.log(`${f.name}（${CATEGORY_NAMES[f.category]}${f.hidden ? '。パレットには出ない' : ''}）`);
-      for (const { d } of list) console.log(`  ${d.type}${paramsText(d)}  ${d.name} ${d.model}`);
+      for (const { d } of list) console.log(`  ${d.type}${paramsText(d)}  ${d.name} ${d.model}${rangeText(d)}`);
       if (hits.length > list.length) console.log(`  … ほか ${hits.length - list.length} 機種（--all で全部。型式を語に足すと絞れます）`);
     }
     console.log(`${results.length} 種類${results.length > shown.length ? `（上位 ${shown.length} 種類を表示。--all で全部）` : ''}`);
@@ -390,6 +398,9 @@ const commands: Record<string, () => void> = {
     }
     const r = resolveDevice(def, params);
     console.log(`${def.type}  ${def.name}（${def.model}）  機器名の接頭辞 ${def.labelPrefix}`);
+    if (hasIo(def, params)) {
+      console.log('  ※ 下の入出力番号（R000 など）は 1 台目に装着したときのもの。装着位置で変わります（出力ユニットは R200〜 など）。実際の番号は `io <ファイル>` で確かめられます。');
+    }
     for (const p of def.params ?? []) {
       console.log(`  パラメータ ${p.key}（${p.label}${p.unit ? ` [${p.unit}]` : ''}） 既定 ${p.default}${p.input === 'text' ? '' : `  選択肢: ${p.options.map((o) => o.value).join(', ')}`}`);
     }
@@ -476,7 +487,7 @@ const commands: Record<string, () => void> = {
     process.stdout.write(`\n${WIRING_RULES}`);
     // ガイドの末尾に、コマンドの案内を足す（プロンプトに入れるガイド本体には含めない）
     console.log(
-      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`）',
+      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`。書いたあと、PLC の入出力番号の割り付けは `io <ファイル>`、ある端子がどこへつながっているかは `nets <ファイル> <機器.端子>` で確かめられる）',
     );
   },
   /** 配線の決まり（生成AI に渡す文面と同じもの） */
@@ -578,6 +589,11 @@ const commands: Record<string, () => void> = {
       console.log(`${t.id.padEnd(22)} ${t.name}  [${t.category}]`);
       console.log(`  ${t.description}`);
       console.log(`  外から来るリンク: ${t.needs.join(' ') || 'なし'}  出すリンク: ${t.provides.join(' ') || 'なし'}`);
+      if (t.fallback) {
+        // 非常停止の回路を使わないときの書き換え（画面では、挿入のときに自動で付け替える）
+        const pairs = Object.entries(t.fallback.links).map(([from, to]) => `${from}→${to}`);
+        console.log(`  ${Object.keys(t.fallback.links).join(' ')} を出す回路（非常停止）を使わないときは、リンクの名前を書き換える: ${pairs.join(' ')}`);
+      }
     }
     console.log(`${circuitTemplates.length} 種類（npm run cnk -- template <id> でソースを表示）`);
   },

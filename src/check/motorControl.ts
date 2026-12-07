@@ -5,6 +5,7 @@
  * - overload-contact-unused: サーマルリレーの b 接点（95-96）が、どの回路にも入っていない
  * - overload-contact-bypass: b 接点は配線してあるが、開いても電磁接触器のコイルが切れない
  * - overload-setting: サーマルリレーのヒーター呼びが、つないだ電動機の定格電流に合っていない
+ * - nc-contact-bypass: 押しボタン・非常停止スイッチの b 接点の両側が、別の経路でつながっている（押しても切れない）
  * - estop-bypass: セーフティリレーなどの安全出力で切る接触器を通らずに、電源につながっている電動機がある
  * - estop-restart: 安全出力が切れても、電動機の電磁接触器のコイルの回路には電圧が残る（解除したときに再び動く）
  *
@@ -150,7 +151,18 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
       const series = contactors.filter((c) => [...mainRoots(c)].some((x) => poleRoots.has(x)));
       const open = stateOf((s) => !nc.includes(s));
       const kept = series.filter((c) => fed(allClosed, c) && fed(open, c));
-      if (kept.length) {
+      // b 接点を開くとコイルが切れる接触器の接点を開いていき、サーマルリレーの主回路に電源が残るかを見る
+      // （接触器を 2 台直列にした主回路は、片方のコイルに入れてあれば止まる）
+      let state = open;
+      const dropped = new Set<string>();
+      for (let i = 0; i < 8; i++) {
+        const more = contactors.filter((c) => !dropped.has(c) && fed(allClosed, c) && !fed(state, c));
+        if (!more.length) break;
+        for (const c of more) dropped.add(c);
+        state = stateOf((s) => !nc.includes(s) && !(dropped.has(s.device) && own(s) && s.link.switch === 'NO'));
+      }
+      const stillLive = poleKeys.some((k) => state.live.has(state.uf.find(root(k))));
+      if (kept.length && stillLive) {
         push({
           severity: 'info',
           rule: 'overload-contact-bypass',
@@ -185,6 +197,67 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
           key: `overload-setting:${id}`,
         });
       }
+    }
+  }
+
+  // --- 押しボタン・非常停止スイッチの b 接点が迂回されている ---
+  // 運転中の状態（遮断器・電磁接触器の主接点と、ほかの b 接点が閉じている）で、b 接点の両側が別の経路でつながっていると、押しても回路は切れない
+  {
+    /** 人が操作する開閉器（コイルで動くもの・安全リレーなどを除く。照光式のランプは受電端子があってもよい） */
+    const manual = (id: string) => {
+      const d = m.devices.get(id);
+      if (!d || (d.def.category !== 'control' && d.def.category !== 'safety')) return false;
+      const elements = d.def.schematic?.elements ?? [];
+      return !inputsOf(id).length || (elements.length > 0 && elements.every((e) => e.kind === 'lamp'));
+    };
+    const running = (x: SwitchLink) => x.link.switch === 'NC' || isMainPole(x);
+    /** s の機器の接点を除いた、閉じた接点だけを通る a → b の経路（通る機器の列。同じ電線の上なら空。なければ undefined） */
+    const bypass = (s: SwitchLink): string[] | undefined => {
+      const from = root(s.a);
+      const to = root(s.b);
+      if (from === to) return [];
+      const next = new Map<string, { to: string; device: string }[]>();
+      for (const x of m.switchLinks) {
+        if (x.device === s.device || !running(x)) continue;
+        const [a, b] = [root(x.a), root(x.b)];
+        if (a === b) continue;
+        next.set(a, [...(next.get(a) ?? []), { to: b, device: x.device }]);
+        next.set(b, [...(next.get(b) ?? []), { to: a, device: x.device }]);
+      }
+      const came = new Map<string, { from: string; device: string }>();
+      const queue = [from];
+      for (let i = 0; i < queue.length && !came.has(to); i++) {
+        for (const e of next.get(queue[i]) ?? []) {
+          if (e.to === from || came.has(e.to)) continue;
+          came.set(e.to, { from: queue[i], device: e.device });
+          queue.push(e.to);
+        }
+      }
+      if (!came.has(to)) return undefined;
+      const path: string[] = [];
+      for (let at = to; at !== from; at = came.get(at)!.from) path.unshift(came.get(at)!.device);
+      return path.filter((d, i) => d !== path[i - 1]);
+    };
+    const seen = new Set<string>();
+    for (const s of m.switchLinks) {
+      if (s.link.switch !== 'NC' || !own(s) || !manual(s.device)) continue;
+      if (!netIsWired(m, s.a) || !netIsWired(m, s.b)) continue;
+      const path = bypass(s);
+      if (!path) continue;
+      const k = `nc-contact-bypass:${s.device}:${s.link.from}-${s.link.to}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const contact = `${s.link.from}-${s.link.to}`;
+      push({
+        severity: 'warning',
+        rule: 'nc-contact-bypass',
+        message: path.length
+          ? `${s.device}: b 接点 ${contact} を開いても、両側が別の経路（${path.join(' → ')} を通る）でつながったままです。押しても回路は切れません（このボタンを通らずに電源へつないだ電線がないか確かめます）`
+          : `${s.device}: b 接点 ${contact} の両側が、このボタンを通らない電線でつながっています（遮断器・サーキットプロテクタを通る経路も含みます）。押しても回路は切れません（ボタンの先へ、電源から直接つないだ電線がないか確かめます）`,
+        devices: [s.device, ...path],
+        wires: [...new Set([s.a, s.b].flatMap((t) => m.wiresAt.get(t)?.map((w) => w.id) ?? []))],
+        key: k,
+      });
     }
   }
 

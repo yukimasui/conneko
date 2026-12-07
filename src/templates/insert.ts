@@ -4,6 +4,7 @@
  * - 機器名・線番のぶつかりは insertFragment が付け替える。電源のリンク（R1・P24・SUP など）は同じ名前のまま（共有するのが正しい）。
  * - PLC の入出力番号のリンク（R000・R201 など）は、入れるたびに空いている番号へ付け替える（2 個目のセンサーが R001 へつながるように）。
  *   PLC 本体のテンプレート（ioHost）は、入出力点そのものを用意する側なので付け替えない。
+ * - 電動機の回路（fallback のあるテンプレート）は、非常停止の回路のリンクが図面にまだなければ、主幹の二次側・制御電源のリンクへ付け替える。
  * - 入れたあと、テンプレートが期待するのに図面にまだ相手がいないリンクを知らせる。
  */
 import type { DeviceDefinition } from '../devices/types';
@@ -25,8 +26,10 @@ export interface InsertTemplateResult {
   diagram: Diagram;
   /** 入れた機器の ID（付け替えたあと） */
   added: string[];
-  /** 入出力のリンク名を付け替えたもの（元の名前 → 新しい名前） */
+  /** リンク名を付け替えたもの（元の名前 → 新しい名前）。入出力番号と、代わりのリンク（fallback）へ付け替えたもの */
   remapped: Map<string, string>;
+  /** 代わりのリンク（template.fallback）へ付け替えたか */
+  usedFallback: boolean;
   /** この回路が期待するのに、図面にまだ相手がいないリンク名と、それを用意するテンプレート */
   missing: { name: string; providers: { id: string; name: string }[] }[];
   /** 利用者に見せる 1〜2 行の案内 */
@@ -155,6 +158,10 @@ export function insertTemplate(diagram: Diagram, template: CircuitTemplate, opti
   const { lookup } = options;
   const compiled = compileTemplate(template, options);
   const remapped = planRemap(diagram, template, options);
+  // 代わりのリンク: 元の名前のリンクが図面に 1 つもないときだけ、まとめて付け替える（一部だけあるときは、そのまま）
+  const existing = countLinks(diagram.devices, lookup);
+  const usedFallback = !!template.fallback && Object.keys(template.fallback.links).every((n) => !existing.has(n));
+  if (usedFallback) for (const [from, to] of Object.entries(template.fallback!.links)) remapped.set(from, to);
   const fragment = applyRemap(
     extractFragment(compiled, compiled.devices.map((d) => d.id), lookup),
     remapped,
@@ -177,6 +184,7 @@ export function insertTemplate(diagram: Diagram, template: CircuitTemplate, opti
   const ioNames = template.ioHost ? [] : [...new Set([...template.needs, ...template.provides])].filter(isIoName);
   if (ioNames.length) lines.push(`入出力 ${ioNames.map((n) => remapped.get(n) ?? n).join('・')} につなぎました。`);
   else lines.push(`「${template.name}」を入れました。`);
+  if (usedFallback) lines.push(template.fallback!.note);
   if (missing.length) {
     const providers = new Map<string, string>();
     for (const m of missing) for (const p of m.providers) providers.set(p.id, p.name);
@@ -184,5 +192,5 @@ export function insertTemplate(diagram: Diagram, template: CircuitTemplate, opti
     lines.push(`${missing.map((m) => m.name).join('・')} がまだありません${hint}`);
   }
 
-  return { diagram: result.diagram, added: result.added, remapped, missing, message: lines.join('\n') };
+  return { diagram: result.diagram, added: result.added, remapped, usedFallback, missing, message: lines.join('\n') };
 }

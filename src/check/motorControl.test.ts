@@ -4,7 +4,7 @@ import { readSource } from '../io/source';
 import { circuitTemplates } from '../templates';
 
 const options = { lookup: getDeviceDefinition, defs: deviceDefinitions };
-const RULES = ['coil-always-on', 'overload-contact-unused', 'overload-contact-bypass', 'overload-setting', 'estop-bypass', 'estop-restart'];
+const RULES = ['coil-always-on', 'overload-contact-unused', 'overload-contact-bypass', 'overload-setting', 'nc-contact-bypass', 'estop-bypass', 'estop-restart'];
 
 /** 配線言語で書いた図面の、操作回路の指摘 */
 const issuesOf = (source: string) => {
@@ -62,6 +62,42 @@ describe('電磁接触器のコイルが、電源を入れると同時に励磁�
   });
 });
 
+describe('停止ボタンの b 接点の迂回', () => {
+  it('停止ボタンを通らない電線で、ボタンの先へ電源をつなぐと警告する', () => {
+    // 表示灯の電源のつもりで、サーキットプロテクタから自己保持の接点（MC1.13）へ直接つないだ（画面の操作試験で実際に起きた誤り）
+    const src = `${main()}${control}CP1.2 -- MC1.13  red 1.25sq\n`;
+    const issues = issuesOf(src).filter((i) => i.rule === 'nc-contact-bypass');
+    expect(issues).toHaveLength(1);
+    expect(issues[0].severity).toBe('warning');
+    expect(issues[0].message).toContain('PB1: b 接点 1-2 の両側が、このボタンを通らない電線でつながっています');
+    expect(issues[0].message).toContain('押しても回路は切れません');
+  });
+
+  it('別のサーキットプロテクタを回り込む経路でも警告する', () => {
+    // 操作回路の電源を CP2 から取り、停止ボタンの先へ CP1 の電源をつないだ（同じ相。CP1 と CP2 を通って回り込む）
+    const src = `${main()}CP2 = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+ELB1.[2, 4] -- CP2.[1, 3]  black 3.5sq
+${control.replace('CP1.2 -- PB1.1', 'CP2.2 -- PB1.1').replace('CP1.4 -- MC1.A2', 'CP2.4 -- MC1.A2')}CP1.2 -- MC1.13  red 1.25sq
+`;
+    expect(issuesOf(src).filter((i) => i.rule === 'nc-contact-bypass')).toHaveLength(1);
+  });
+
+  it('電磁接触器の主接点を回り込む経路は、通る機器を挙げる（非常停止の回路の二次側と一次側をつないだ）', () => {
+    const base = [template('incoming-3p200v'), template('dc24v-supply'), template('estop-safety-relay'), template('dol-starter')].join('\n');
+    // 停止ボタンの先（MC1.13）へ、非常停止で切れない制御電源（CP1 の二次側 R2）をつないだ
+    const issues = issuesOf(`${base}\nCP1.2 -- MC1.13  red 1.25sq\n`).filter((i) => i.rule === 'nc-contact-bypass');
+    expect(issues).toHaveLength(1);
+    expect(issues[0].message).toContain('PB1: b 接点 1-2 を開いても、両側が別の経路（MC5 → MC4 を通る）でつながったままです');
+  });
+
+  it('自己保持の a 接点や運転ボタンは、迂回とみなさない（正しい回路には出ない）', () => {
+    expect(rulesOf(`${main()}${control}`)).toEqual([]);
+    // 2 か所から止める（停止ボタンを直列に 2 個）
+    const two = `${main()}PB3 = fuji.ar22f0r-11(color=R)\n${control.replace('CP1.2 -- PB1.1', 'CP1.2 -- PB3.1\n  PB3.2 -- PB1.1')}`;
+    expect(rulesOf(two)).toEqual([]);
+  });
+});
+
 describe('サーマルリレーの接点', () => {
   it('95-96 をどこにもつないでいないと警告する', () => {
     const src = `${main()}${control.replace('PB2.4 -- MC1.14 -- THR1.95', 'PB2.4 -- MC1.14 -- MC1.A1').replace('  THR1.96 -- MC1.A1\n', '')}`;
@@ -69,6 +105,26 @@ describe('サーマルリレーの接点', () => {
     expect(issues.map((i) => i.rule)).toEqual(['overload-contact-unused']);
     expect(issues[0].severity).toBe('warning');
     expect(issues[0].message).toContain('THR1: 過負荷で開く b 接点 95-96 が、どの回路にも入っていません');
+  });
+
+  it('接触器 2 台を直列にした主回路は、片方のコイルに 95-96 を入れてあれば注意しない（その 1 台が切れれば止まる）', () => {
+    // 主回路: ELB1 → MC1 → MC2 → THR1 → M1。95-96 は MC1 のコイルにだけ直列。MC2 のコイルは 95-96 を通らない
+    const series = main()
+      .replace('MC1 = mitsubishi.s-t10.ac200v', 'MC1 = mitsubishi.s-t10.ac200v\nMC2 = mitsubishi.s-t10.ac200v')
+      .replace('MC1.[2/T1, 4/T2, 6/T3] -- THR1.[1/L1, 3/L2, 5/L3]', 'MC1.[2/T1, 4/T2, 6/T3] -- MC2.[1/L1, 3/L2, 5/L3]\n  MC2.[2/T1, 4/T2, 6/T3] -- THR1.[1/L1, 3/L2, 5/L3]');
+    const src = `${series}wire KIV 1.25sq red {
+  CP1.2 -- PB1.1
+  PB1.2 -- PB2.3 -- MC1.13
+  PB2.4 -- MC1.14 -- THR1.95
+  MC1.14 -- MC2.A1
+  THR1.96 -- MC1.A1
+  CP1.4 -- MC1.A2 -- MC2.A2
+}
+`;
+    expect(rulesOf(src)).toEqual([]);
+    // 95-96 をどちらのコイルにも入れなければ、注意する
+    const none = src.replace('PB2.4 -- MC1.14 -- THR1.95', 'PB2.4 -- MC1.14 -- MC1.A1').replace('  THR1.96 -- MC1.A1\n', '  PB1.1 -- THR1.95\n  THR1.96 -- PL1.X1\n  MC1.A2 -- PL1.X2\n');
+    expect(rulesOf(`PL1 = generic.pilot-lamp.ac(voltage=200)\n${none}`)).toEqual(['overload-contact-bypass']);
   });
 
   it('95-96 を配線していても、コイルの回路に直列でなければ注意する', () => {

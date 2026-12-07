@@ -227,7 +227,7 @@ PL3 = generic.pilot-lamp.dc24v
     expect(issues[0].devices).toEqual(['PSU1']);
     expect(issues[0].wires).toHaveLength(3);
     expect(issues[0].message).toContain('PSU1: 端子 +V（+V1） に電線が 3 本つながっています');
-    expect(issues[0].message).toContain('端子台や渡り配線で分けます');
+    expect(issues[0].message).toContain('渡り配線（次の機器の端子から次へつなぐ。配線言語では A.1 -- B.1 -- C.1）か、端子台・コモン端子台で分けます');
   });
 
   it('渡り配線（表示灯の端子から次の表示灯へ）にすれば出ない', () => {

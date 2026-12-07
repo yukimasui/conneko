@@ -97,19 +97,49 @@ describe('電源の回路を 2 回入れる', () => {
     const second = diagram.wires.filter((w) => !first.has(w.id) && !isLinkWire(w) && w.wireNo);
     expect(second.length).toBeGreaterThan(0);
     for (const w of second) expect(firstNos.has(w.wireNo), `線番 ${w.wireNo}`).toBe(false);
+    // 非常停止の回路がない図面では、主幹の二次側（R1/S1/T1）と制御電源（R2/S2）につながる（2 回とも同じ名前）
     const names = new Set(diagram.devices.map((d) => linkName(diagram, d.id)).filter(Boolean));
-    expect([...names].sort()).toEqual([...tpl('dol-starter').needs].sort());
-    expect(results[1].remapped.size).toBe(0);
+    expect([...names].sort()).toEqual(['E', 'R1', 'R2', 'S1', 'S2', 'T1']);
+    expect([...results[1].remapped].sort()).toEqual([['R3', 'R1'], ['R4', 'R2'], ['S3', 'S1'], ['S4', 'S2'], ['T3', 'T1']].sort());
   });
 
   it('空の図面に入れると、足りないリンクと、それを用意するテンプレートを知らせる', () => {
     const r = insertTemplate(emptyDiagram(), tpl('dol-starter'), options);
-    expect(r.missing.map((m) => m.name)).toEqual(tpl('dol-starter').needs);
-    // 電動機の回路は、非常停止で遮断される R3/S3/T3・R4/S4 から受電する。接地は受電の回路から
-    for (const m of r.missing) expect(m.providers.map((p) => p.id)).toContain(m.name === 'E' ? 'incoming-3p200v' : 'estop-safety-relay');
+    // 非常停止の回路がないので、主幹の二次側と制御電源のリンクにつなぐ。どれも受電の回路が用意する
+    expect(r.usedFallback).toBe(true);
+    expect(r.missing.map((m) => m.name)).toEqual(['R1', 'S1', 'T1', 'E', 'R2', 'S2']);
+    for (const m of r.missing) expect(m.providers.map((p) => p.id)).toContain('incoming-3p200v');
     expect(r.message).toContain('がまだありません');
-    expect(r.message).toContain('非常停止');
     expect(r.message).toContain('受電');
+    // 非常停止で切る回路にする方法も伝える
+    expect(r.message).toContain('非常停止');
+  });
+
+  it('受電 + 直入れ始動だけで、警告のない回路になる（非常停止の回路がなければ、主幹の二次側と制御電源から受電する）', () => {
+    const { diagram, results } = build(['incoming-3p200v', 'dol-starter']);
+    expect(results[1].usedFallback).toBe(true);
+    expect(results[1].missing).toEqual([]);
+    const issues = checkDiagram(diagram, getDeviceDefinition).filter((i) => i.severity !== 'info');
+    expect(issues.map((i) => `${i.rule}: ${i.message}`)).toEqual([]);
+    // 線番もリンクと同じ名前に付け替わる
+    const names = new Set(diagram.devices.map((d) => linkName(diagram, d.id)).filter(Boolean));
+    expect(names.has('R3')).toBe(false);
+    expect(diagram.wires.some((w) => w.wireNo === 'R3' || w.wireNo === 'R4')).toBe(false);
+    expect(diagram.wires.some((w) => w.wireNo === 'R2')).toBe(true);
+  });
+
+  it('非常停止の回路が先にあれば、電動機の回路は非常停止で切れる R3/S3/T3・R4/S4 につながる', () => {
+    const { diagram, results } = build(['incoming-3p200v', 'dc24v-supply', 'estop-safety-relay', 'reversing-starter']);
+    expect(results[3].usedFallback).toBe(false);
+    expect(results[3].remapped.size).toBe(0);
+    expect(results[3].message).not.toContain('非常停止の回路がまだない');
+    expect(checkDiagram(diagram, getDeviceDefinition).filter((i) => i.severity !== 'info').map((i) => i.rule)).toEqual([]);
+  });
+
+  it('電動機の回路を入れたあとに非常停止の回路を入れると、非常停止で切れないことを配線チェックが知らせる', () => {
+    const { diagram } = build(['incoming-3p200v', 'dc24v-supply', 'dol-starter', 'estop-safety-relay']);
+    const rules = checkDiagram(diagram, getDeviceDefinition).map((i) => i.rule);
+    expect(rules).toContain('estop-bypass');
   });
 
   it('相手がそろっていれば missing は空', () => {

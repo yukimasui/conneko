@@ -251,7 +251,7 @@ function checkCrowdedTerminals(m: Model, push: Push) {
     push({
       severity: 'info',
       rule: 'crowded-terminal',
-      message: `${info.device.id}: 端子 ${shownName(t)} に電線が ${others.size} 本つながっています（1 つの端子に共締めするのは ${MAX_WIRES_PER_TERMINAL} 本までが目安です。実際の盤では端子台や渡り配線で分けます。概念図としては、このままでもかまいません）`,
+      message: `${info.device.id}: 端子 ${shownName(t)} に電線が ${others.size} 本つながっています（1 つの端子に共締めするのは ${MAX_WIRES_PER_TERMINAL} 本までが目安です。実際の盤では、渡り配線（次の機器の端子から次へつなぐ。配線言語では A.1 -- B.1 -- C.1）か、端子台・コモン端子台で分けます。概念図としては、このままでもかまいません）`,
       devices: [info.device.id],
       wires: wires.map((w) => w.id),
       key: `crowded-terminal:${k}`,

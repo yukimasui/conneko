@@ -11,7 +11,7 @@ export const ROLE_NAMES: Record<string, string> = {
   load: '二次側',
   pass: '中継',
   supply: '電源出力',
-  input: '受電',
+  input: '電源入力',
   ground: '接地',
   signal: '信号',
   connector: 'コネクタ',
@@ -45,7 +45,7 @@ export interface TerminalFacts {
   hint?: string;
   /** 端子の意味の説明 */
   note?: string;
-  /** 種別（'受電'、'NPN出力'、'DC入力（受ける側）' など） */
+  /** 種別（'電源入力'、'NPN出力'、'DC入力（受ける側）' など） */
   kind: string;
   /** 受電できる電源・出す電源（'DC 19.2〜26.4V（+）'、'DC24V を出す（+）' など） */
   power?: string;
@@ -59,7 +59,7 @@ export function terminalFacts(t: TerminalDef, r: ResolvedDevice): TerminalFacts 
   const kind = signal ? (/(出力|入力)$/.test(signal) ? signal : `${signal}（${t.signal!.dir === 'out' ? '出す側' : '受ける側'}）`) : ROLE_NAMES[t.role] ?? t.role;
   const accepts = r.accepts.get(t.id) ?? [];
   let power: string | undefined;
-  if (accepts.length) power = `受けられる電源: ${accepts.map(acceptText).join(' / ')}`;
+  if (accepts.length) power = `つなぐ電源: ${accepts.map(acceptText).join(' / ')}`;
   else if (t.supply) {
     const v = resolveNum(t.supply.voltage, r.def, r.params);
     const what = t.supply.kind === 'ossd' ? '安全出力' : t.supply.kind === 'test' ? 'テスト出力' : '電源';

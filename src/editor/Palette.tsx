@@ -147,6 +147,7 @@ export function Palette({ memory, onMemory, onAdd, onDragType, onPick }: Palette
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="検索（例: 漏電、MC、NV32）"
+          aria-label="機器を検索"
           title="名前・型式・メーカー・定格などで検索。スペース区切りで絞り込み。Enter で先頭の機器を置く"
           onKeyDown={(e) => {
             if (e.key === 'Escape') setQuery('');

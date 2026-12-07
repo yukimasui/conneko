@@ -379,7 +379,7 @@ const ROLE_NAMES: Record<string, string> = {
   load: '二次側',
   pass: '中継',
   supply: '電源出力',
-  input: '受電',
+  input: '電源入力',
   ground: '接地',
   signal: '信号',
   connector: 'コネクタ',
