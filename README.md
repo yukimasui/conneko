@@ -53,6 +53,7 @@
 
 - **実物そっくりの機器 600 種以上** — 三菱電機・KEYENCE・オムロン・SMC・IAI・ファナック・安川電機ほか（[下の表](#収録している機器)）
 - **配線をその場でチェック** — 短絡・地絡、電圧・極性、電線の太さ、NPN/PNP、安全回路（2 チャンネル・PL）など
+- **動かして確かめる** — 画面下の「動きの確認」で、押しボタン・非常停止・切り換えスイッチなどを操作して、どの機器に電圧がかかるかをその場で確認（自己保持・インタロック・非常停止の復帰）
 - **まとめてつなぐ** — 2 台の機器をクリックすると、相・極・電圧を合わせて一気に配線
 - **電流の余裕** — 同時に動く機器を工程で選び、遮断器の余裕をグラフで確認
 - **展開図と DXF** — 概念図から JIS 記号の展開接続図を起こし、DXF に書き出し
@@ -126,6 +127,7 @@ npm test           # ユニットテスト（配線チェック）
 npm run typecheck  # 型チェック
 npm run build      # dist/index.html を生成
 npm run cnk -- check examples/motor-starter.cnk  # 配線言語（または図面 JSON）のコンパイルとチェック
+npm run cnk -- sim examples/motor-starter.cnk PB2 PB1  # 動かして確かめる（運転を押して離す → 停止を押して離す）
 npm run cnk -- --help                            # コマンドの一覧
 ```
 
@@ -137,7 +139,7 @@ npm run cnk -- --help                            # コマンドの一覧
 src/
   devices/        機器定義（catalog/ に1機器1ファイル）と型・レジストリ・パラメータの解決（resolve）
   data/wires.ts   電線の種類・許容電流・色の基礎データ
-  check/          配線の電気的チェック（model: 同電位グループ、states: 接点の開閉、signals: 信号、safety: 安全回路）
+  check/          配線の電気的チェック（model: 同電位グループ、states: 接点の開閉、signals: 信号、safety: 安全回路、logic: 動きの読み返し、simulate: 動かして確かめる、behaviour: 自動で動かすチェック）
   model/          図面データ（JSON）の型と読み書き、装着（bus）、サンプル図面
   templates/      回路テンプレート（配線言語のソース）
   editor/         キャンバス、機器ノード、電線の描画と経路計算、各パネル
