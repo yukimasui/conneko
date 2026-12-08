@@ -10,14 +10,14 @@
  * 機器カタログは引数（lookup / defs）で受け取る（アプリの外の CLI からも使えるようにするため）。
  */
 import { computeBus, effectiveParams, mountedPositions } from '../model/bus';
-import { CABLE_WIRE_TYPE, nextDeviceId, type Diagram, type DiagramDevice, type DiagramSettings, type DiagramWire, type OperationStep, type Sheet, type TerminalRef } from '../model/diagram';
+import { CABLE_WIRE_TYPE, nextDeviceId, type Diagram, type DiagramDevice, type DiagramSettings, expectStateOf, type DiagramWire, type ExpectCase, type ExpectState, type OperationStep, type Sheet, type TerminalRef } from '../model/diagram';
 import { normalizeDiagram } from '../model/normalize';
 import { AIR_LINK_TYPE, LINK_TYPE, NET_LINK_TYPE } from '../model/ops';
 import { isLanPort, resolveDevice, type ResolvedDevice } from '../devices/resolve';
 import { deviceSize, type DeviceDefinition, type ParamValues, type Termination, type TerminalSide } from '../devices/types';
 import { DEFAULT_TUBE, TUBE_COLORS, isTubeType } from '../data/tubes';
 import { DEFAULT_WIRE, WIRE_COLORS } from '../data/wires';
-import type { Attr, ChainStmt, DeviceStmt, Endpoint, OperationStmt, Stmt, Text } from './ast';
+import type { Attr, ChainStmt, DeviceStmt, Endpoint, ExpectStmt, OperationStmt, Stmt, Text } from './ast';
 import type { Span } from './lexer';
 import { inheritFromBase } from './merge';
 import {
@@ -25,6 +25,10 @@ import {
   colorMessage,
   duplicateDeviceMessage,
   duplicateWireMessage,
+  expectDuplicateMessage,
+  expectEmptyMessage,
+  expectNameMessage,
+  expectStateMessage,
   invalidNameMessage,
   isBadTubeSize,
   isBadWireSize,
@@ -88,6 +92,8 @@ export interface SourceMap {
   devices: Map<string, Span>;
   /** 電線 ID → 電線を書いた文の位置 */
   wires: Map<string, Span>;
+  /** 動きの期待の行（「期待の番号:行の番号」。0 から）→ その行の位置 */
+  expects: Map<string, Span>;
 }
 
 export interface CompileResult {
@@ -124,7 +130,7 @@ const refKey = (r: TerminalRef) => `${r.device}\u0000${r.terminal}`;
 export function compile(source: string, options: CompileOptions): CompileResult {
   const { lookup, defs, base } = options;
   const diagnostics: Diagnostic[] = [];
-  const map: SourceMap = { devices: new Map(), wires: new Map() };
+  const map: SourceMap = { devices: new Map(), wires: new Map(), expects: new Map() };
   const report = (severity: Diagnostic['severity'], code: string, message: string, span: Span) => diagnostics.push({ severity, code, message, span, phase: 'compile' });
   const error = (code: string, message: string, span: Span) => report('error', code, message, span);
 
@@ -142,6 +148,7 @@ export function compile(source: string, options: CompileOptions): CompileResult 
   const chains: { stmt: ChainStmt; props: WireProps; sheet?: string }[] = [];
   const comments: { target: Endpoint; text: Text }[] = [];
   const operations: OperationStmt[] = [];
+  const expects: ExpectStmt[] = [];
 
   const sheetFor = (id: Text | undefined, name: Text | undefined): string => {
     const found = id ? sheets.find((s) => s.id === id.value) : sheets.find((s) => s.name === name!.value);
@@ -211,6 +218,8 @@ export function compile(source: string, options: CompileOptions): CompileResult 
         comments.push({ target: s.target, text: s.text });
       } else if (s.type === 'operation') {
         operations.push(s);
+      } else if (s.type === 'expect') {
+        expects.push(s);
       } else if (s.key.value === 'requiredPL') {
         if (/^[a-e]$/.test(s.value.value)) settings.requiredPL = s.value.value as DiagramSettings['requiredPL'];
         else error('invalid-setting', requiredPLMessage, s.value.span);
@@ -447,6 +456,29 @@ export function compile(source: string, options: CompileOptions): CompileResult 
     steps.push({ name: name || `工程${steps.length + 1}`, seconds, ...(off.length ? { off } : {}) });
   }
   if (steps.length) settings.operation = steps;
+
+  // ---- 動きの期待（名前が図面にあるか・そのとおりに動くかは、配線チェックが確かめる）----
+  const cases: ExpectCase[] = [];
+  for (const e of expects) {
+    const name = e.name.value.trim();
+    if (!name) error('invalid-setting', expectNameMessage, e.name.span);
+    if (!e.lines.length) error('invalid-setting', expectEmptyMessage(name), e.span);
+    const lines = e.lines.map((line, j) => {
+      const see: Record<string, ExpectState> = {};
+      for (const s of line.sees) {
+        const state = expectStateOf(s.state.value);
+        if (!state) error('invalid-setting', expectStateMessage(s.target.value, s.state.value), s.state.span);
+        else {
+          if (s.target.value in see) report('warning', 'invalid-setting', expectDuplicateMessage(s.target.value), s.target.span);
+          see[s.target.value] = state;
+        }
+      }
+      map.expects.set(`${cases.length}:${j}`, line.span);
+      return { do: line.ops.map((o) => o.value), see };
+    });
+    if (lines.length) cases.push({ name: name || `期待${cases.length + 1}`, steps: lines });
+  }
+  if (cases.length) settings.expect = cases;
 
   // ---- 配線 ----
   const wires: DiagramWire[] = [];

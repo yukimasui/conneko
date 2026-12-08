@@ -19,6 +19,9 @@ import {
   colorMessage,
   duplicateDeviceMessage,
   duplicateWireMessage,
+  expectEmptyMessage,
+  expectNameMessage,
+  expectStateMessage,
   invalidNameMessage,
   isBadTubeSize,
   isBadWireSize,
@@ -46,7 +49,7 @@ import {
 } from '../lang/names';
 import { suggest } from '../lang/suggest';
 import { computeBus, effectiveParams } from '../model/bus';
-import { CABLE_WIRE_TYPE, DIAGRAM_FORMAT, emptyDiagram, parseDiagram, type Diagram, type TerminalRef } from '../model/diagram';
+import { CABLE_WIRE_TYPE, DIAGRAM_FORMAT, emptyDiagram, expectStateOf, parseDiagram, type Diagram, type TerminalRef } from '../model/diagram';
 import { normalizeDiagram, wireKindOf, type PlaceMap } from '../model/normalize';
 import { DEFAULT_WIRE } from '../data/wires';
 import { isTubeType } from '../data/tubes';
@@ -119,7 +122,9 @@ const DEVICE_KEYS = ['id', 'type', 'x', 'y', 'params', 'mount', 'sheet', 'commen
 const WIRE_KEYS = ['id', 'from', 'to', 'wireNo', 'color', 'sizeSq', 'wireType', 'tubeOD', 'cable', 'fromTermination', 'toTermination', 'bend', 'route', 'fromSide', 'toSide'];
 const REF_KEYS = ['device', 'terminal'];
 const MOUNT_KEYS = ['device', 'slot'];
-const SETTINGS_KEYS = ['requiredPL', 'title', 'author', 'revision', 'tubeRoll', 'operation'];
+const SETTINGS_KEYS = ['requiredPL', 'title', 'author', 'revision', 'tubeRoll', 'operation', 'expect'];
+const EXPECT_KEYS = ['name', 'steps'];
+const EXPECT_STEP_KEYS = ['do', 'see'];
 const OPERATION_KEYS = ['name', 'seconds', 'off'];
 const SHEET_KEYS = ['id', 'name'];
 
@@ -224,6 +229,12 @@ function readJson(text: string, options: CompileOptions): Core {
   });
   unknownKeys(raw.settings, 'settings', SETTINGS_KEYS);
   if (isObj(raw.settings) && Array.isArray(raw.settings.operation)) raw.settings.operation.forEach((s, j) => unknownKeys(s, `settings.operation[${j}]`, OPERATION_KEYS));
+  if (isObj(raw.settings) && Array.isArray(raw.settings.expect)) {
+    raw.settings.expect.forEach((c, j) => {
+      unknownKeys(c, `settings.expect[${j}]`, EXPECT_KEYS);
+      if (isObj(c) && Array.isArray(c.steps)) c.steps.forEach((s, k) => unknownKeys(s, `settings.expect[${j}].steps[${k}]`, EXPECT_STEP_KEYS));
+    });
+  }
   if (Array.isArray(raw.sheets)) raw.sheets.forEach((s, j) => unknownKeys(s, `sheets[${j}]`, SHEET_KEYS));
 
   // ---- 機器名（重複・使えない文字の機器は読み込まない） ----
@@ -380,6 +391,36 @@ function readJson(text: string, options: CompileOptions): Core {
     }
   }
 
+  // ---- 動きの期待（形だけを確かめる。名前が図面にあるか・そのとおりに動くかは、配線チェックが確かめる）----
+  const expects = new Map<string, PlaceOf>();
+  if (isObj(rs)) {
+    const SHAPE = '[{ "name": "運転と停止", "steps": [{ "do": ["PB2"], "see": { "MC1": "on" } }] }]';
+    if (rs.expect !== undefined && !Array.isArray(rs.expect)) report('error', 'invalid-setting', `expect は動きの期待の配列（${SHAPE}）で書きます`, 'settings.expect');
+    // 読み込む期待の番号（parseDiagram と同じく、steps のないものは数えない）
+    let n = 0;
+    (Array.isArray(rs.expect) ? rs.expect : []).forEach((c, j) => {
+      const path = `settings.expect[${j}]`;
+      if (!isObj(c) || !Array.isArray(c.steps)) return report('error', 'invalid-setting', `expect の 1 つは { "name": …, "steps": [{ "do": […], "see": { … } }] } の形で書きます`, path);
+      const name = typeof c.name === 'string' ? c.name.trim() : '';
+      if (!name) report('error', 'invalid-setting', expectNameMessage, located.places.has(`${path}.name`) ? `${path}.name` : path);
+      if (!c.steps.length) report('error', 'invalid-setting', expectEmptyMessage(name), `${path}.steps`);
+      let kept = 0;
+      c.steps.forEach((s, k) => {
+        const sp = `${path}.steps[${k}]`;
+        if (!isObj(s)) return report('error', 'invalid-setting', 'steps の 1 つは { "do": ["PB2"], "see": { "MC1": "on" } } の形で書きます（do は操作、see は、そのあとの状態）', sp);
+        if (s.do !== undefined && typeof s.do !== 'string' && !(Array.isArray(s.do) && s.do.every((o) => typeof o === 'string'))) report('error', 'invalid-setting', 'do は、操作の配列（["PB2", "+EMG1", "COS1=2"]）で書きます', `${sp}.do`);
+        if (s.see !== undefined && !isObj(s.see)) report('error', 'invalid-setting', 'see は { "名前": "on" } の形で書きます（状態は on・off・star・delta）', `${sp}.see`);
+        if (isObj(s.see)) {
+          for (const [target, v] of Object.entries(s.see)) {
+            if (!expectStateOf(v)) report('error', 'invalid-setting', expectStateMessage(target, typeof v === 'string' ? v : JSON.stringify(v)), childPath(`${sp}.see`, target));
+          }
+        }
+        expects.set(`${n}:${kept++}`, place(sp));
+      });
+      if (kept) n++;
+    });
+  }
+
   // 指摘を戻す先（機器は id の値、電線は要素全体）
   const places: PlaceMap<PlaceOf> = { devices: new Map(), wires: new Map() };
   for (const d of devices) {
@@ -396,5 +437,5 @@ function readJson(text: string, options: CompileOptions): Core {
   const ok = !sorted.some((d) => d.severity === 'error');
   if (!ok) return { diagram, diagnostics: sorted, ok, issues: [], checked: false };
   const issues = checkDiagram(diagram, lookup);
-  return { diagram, diagnostics: [...sorted, ...issuesToDiagnostics(issues, places)], ok, issues, checked: true };
+  return { diagram, diagnostics: [...sorted, ...issuesToDiagnostics(issues, { ...places, expects })], ok, issues, checked: true };
 }

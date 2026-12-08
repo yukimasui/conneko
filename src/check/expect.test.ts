@@ -1,0 +1,197 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { deviceDefinitions, getDeviceDefinition } from '../devices/registry';
+import { readSource } from '../io/source';
+import { complete } from '../lang/complete';
+import { printDiagram } from '../lang/print';
+import { parseDiagram, renameExpectDevice, toDiagramFile } from '../model/diagram';
+import { getCircuitTemplate } from '../templates';
+import { expectSummary, runExpect } from './expect';
+import { buildModel } from './model';
+
+const options = { lookup: getDeviceDefinition, defs: deviceDefinitions };
+const starter = readFileSync(resolve(import.meta.dirname, '../../examples/motor-starter.cnk'), 'utf8');
+const read = (text: string) => readSource(text, options);
+const rules = (text: string) => read(text).diagnostics.filter((d) => d.code.startsWith('expect-') || d.severity === 'error');
+const lineOf = (text: string, part: string) => text.split('\n').findIndex((l) => l.includes(part)) + 1;
+
+describe('動きの期待（expect）', () => {
+  it('書いたとおりに動けば、指摘はない', () => {
+    const src = `${starter}
+expect "運転と停止" {
+  => MC1 off, M1 off
+  PB2 => MC1 on, M1 on
+  PB1 => MC1 off, M1 off
+}
+expect "トリップをリセットしただけでは動かない" {
+  PB2 +THR1 => M1 off
+  -THR1 => M1 off
+}
+`;
+    const r = read(src);
+    expect(rules(src)).toEqual([]);
+    expect(r.diagram.settings?.expect).toEqual([
+      { name: '運転と停止', steps: [{ do: [], see: { MC1: 'off', M1: 'off' } }, { do: ['PB2'], see: { MC1: 'on', M1: 'on' } }, { do: ['PB1'], see: { MC1: 'off', M1: 'off' } }] },
+      { name: 'トリップをリセットしただけでは動かない', steps: [{ do: ['PB2', '+THR1'], see: { M1: 'off' } }, { do: ['-THR1'], see: { M1: 'off' } }] },
+    ]);
+    const results = runExpect(buildModel(r.diagram, getDeviceDefinition, () => {}), r.diagram.settings!.expect!);
+    expect(results.every((x) => x.ok)).toBe(true);
+    expect(expectSummary(results)).toBe('動きの期待 2 件: すべて書いたとおりに動きます');
+  });
+
+  it('合わなければ expect-failed を、その行に出す（後の行は確かめない）', () => {
+    const src = `${starter}
+expect "寸動" {
+  +PB2 => M1 on
+  -PB2 => M1 off
+  PB1 => M1 on
+}
+`;
+    const d = rules(src);
+    expect(d.map((x) => x.code)).toEqual(['expect-failed']);
+    expect(d[0].severity).toBe('error');
+    expect(d[0].span?.start.line).toBe(lineOf(src, '-PB2 => M1 off'));
+    expect(d[0].message).toContain('動きの期待「寸動」の 2 番目（操作 -PB2）: M1 は off（電圧がかからない）のはずですが、電圧がかかっています');
+    expect(d[0].message).toContain('このとき電圧がかかっているもの: MC1・M1');
+    expect(d[0].message).toContain('はじめからの操作は +PB2 -PB2');
+    expect(d[0].message).toContain('この後の 1 行は、ここが合ってから確かめます');
+    expect(d[0].related?.map((x) => x.label)).toEqual(['M1']);
+  });
+
+  it('自己保持の配線を誤ると、運転の期待が合わない（意図を書いてあれば、配線の誤りが分かる）', () => {
+    // 自己保持の補助接点を外す: 押している間しか入らない
+    const broken = starter.replace('1:  PB1.2   -- PB2.3 -- MC1.13', '1:  PB1.2   -- PB2.3').replace('2:  PB2.4   -- MC1.14 -- THR1.95', '2:  PB2.4   -- THR1.95');
+    expect(broken).not.toBe(starter);
+    const src = `${broken}
+expect "運転と停止" {
+  PB2 => MC1 on, M1 on
+}
+`;
+    const d = rules(src);
+    expect(d.map((x) => x.code)).toEqual(['expect-failed']);
+    expect(d[0].message).toContain('MC1 は on（電圧がかかる）のはずですが、電圧がかかっていません');
+    expect(d[0].message).toContain('PB2 を押して離す → 押している間 入る: MC1・M1、離したあと 切れる: MC1・M1');
+  });
+
+  it('名前の誤りは expect-invalid（操作できるもの・状態を見られるものを挙げる）', () => {
+    const src = `${starter}
+expect "名前の誤り" {
+  PB9 => MC1 on
+  PB2 => MC7 on, M1 star
+  PB2=1 => M1 on
+}
+`;
+    const d = rules(src);
+    expect(d.map((x) => x.code)).toEqual(['expect-invalid', 'expect-invalid', 'expect-invalid']);
+    expect(d[0].message).toContain('操作できるもの "PB9" が見つかりません。この図面で操作できるもの: PB1・PB2・THR1');
+    expect(d[1].message).toContain('"MC7" は、状態を見られるもの');
+    expect(d[1].message).toContain('この図面で書けるもの: MC1・M1');
+    expect(d[1].message).toContain('M1 は 6 本出しの電動機ではないので、star は書けません');
+    expect(d[2].message).toContain('PB2 は切り換えスイッチではないので、位置（=1）は書けません');
+    expect(d.map((x) => x.span?.start.line)).toEqual([lineOf(src, 'PB9 =>'), lineOf(src, 'PB2 => MC7'), lineOf(src, 'PB2=1')]);
+  });
+
+  it('書き方の誤りは、コンパイルのエラー（その行だけを読み飛ばす）', () => {
+    const src = `${starter}
+expect "書き方" {
+  PB2 MC1 on
+  PB2 => MC1 入
+  PB2 =>
+  PB2 => MC1
+  PB1 => MC1 off
+}
+expect "空" {
+}
+`;
+    const d = read(src).diagnostics.filter((x) => x.severity === 'error');
+    const top = lineOf(src, 'expect "書き方"');
+    expect(d.map((x) => [x.span?.start.line, x.code])).toEqual([
+      [top + 1, 'syntax'],
+      [top + 2, 'invalid-setting'],
+      [top + 3, 'syntax'],
+      [top + 4, 'syntax'],
+      [lineOf(src, 'expect "空"'), 'invalid-setting'],
+    ]);
+    expect(d[0].message).toContain('操作のあとに => と、そのあとの状態を書きます');
+    expect(d[1].message).toBe('MC1 の状態 入 は書けません（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線）');
+    expect(d[4].message).toContain('動きの期待「空」に、確かめる行がありません');
+    expect(read(src).checked).toBe(false);
+  });
+
+  it('図面 JSON でも同じ指摘（場所は settings.expect[…].steps[…]）。配線言語に戻せる', () => {
+    const src = `${starter}
+expect "寸動" {
+  +PB2 => M1 on
+  -PB2 => M1 off
+}
+expect "名前の誤り" {
+  PB9 => MC1 on
+}
+`;
+    const cnk = read(src);
+    const json = JSON.stringify(toDiagramFile(cnk.diagram), null, 2);
+    const r = read(json);
+    const pick = (x: ReturnType<typeof read>) => x.diagnostics.filter((d) => d.code.startsWith('expect-')).map((d) => [d.code, d.message]);
+    expect(pick(r)).toEqual(pick(cnk));
+    expect(r.diagnostics.filter((d) => d.code.startsWith('expect-')).map((d) => d.path)).toEqual(['settings.expect[0].steps[1]', 'settings.expect[1].steps[0]']);
+    const printed = printDiagram(parseDiagram(JSON.parse(json)), { lookup: getDeviceDefinition });
+    expect(printed).toContain('expect "寸動" {\n  +PB2 => M1 on\n  -PB2 => M1 off\n}\n\nexpect "名前の誤り" {\n  PB9 => MC1 on\n}\n');
+    expect(read(printed).diagram.settings?.expect).toEqual(cnk.diagram.settings?.expect);
+  });
+
+  it('図面 JSON の形の誤りは、場所つきのエラー', () => {
+    const base = toDiagramFile(read(starter).diagram);
+    const bad = (expectValue: unknown) => read(JSON.stringify({ ...base, settings: { expect: expectValue } }, null, 2)).diagnostics.filter((d) => d.severity === 'error').map((d) => [d.path, d.message]);
+    expect(bad({})).toEqual([['settings.expect', expect.stringContaining('expect は動きの期待の配列')]]);
+    expect(bad([{ name: '', steps: [] }])).toEqual([
+      ['settings.expect[0].name', expect.stringContaining('動きの期待の名前がありません')],
+      ['settings.expect[0].steps', expect.stringContaining('確かめる行がありません')],
+    ]);
+    expect(bad([{ name: 'a', steps: [{ do: [1], see: { MC1: '入' } }] }])).toEqual([
+      ['settings.expect[0].steps[0].do', expect.stringContaining('do は、操作の配列')],
+      ['settings.expect[0].steps[0].see.MC1', 'MC1 の状態 入 は書けません（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線）'],
+    ]);
+    // do は空白で区切った文字列、状態は true / false でも読む
+    const ok = read(JSON.stringify({ ...base, settings: { expect: [{ name: 'a', steps: [{ do: 'PB2 PB1', see: { MC1: false } }] }] } }));
+    expect(ok.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(ok.diagram.settings?.expect).toEqual([{ name: 'a', steps: [{ do: ['PB2', 'PB1'], see: { MC1: 'off' } }] }]);
+  });
+
+  it('スターデルタ始動: タイマーの時間がたつ前はスター、たったらデルタ', () => {
+    const t = getCircuitTemplate('star-delta-starter')!;
+    const incoming = getCircuitTemplate('incoming-3p200v')!;
+    const src = `${incoming.source}\n${t.source}`.replace(/<R3>/g, '<R1>').replace(/<S3>/g, '<S1>').replace(/<T3>/g, '<T1>').replace(/<R4>/g, '<R2>').replace(/<S4>/g, '<S2>').replace(/<\[R3, S3, T3\]>/g, '<[R1, S1, T1]>');
+    const base = read(src);
+    expect(base.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    const m = buildModel(base.diagram, getDeviceDefinition, () => {});
+    // テンプレートの機器名: 電動機 M3、起動 PB8、停止 PB7、タイマー TR1
+    const [motor, start, stop, timer] = ['M3', 'PB8', 'PB7', 'TR1'];
+    const good = [{ name: '始動', steps: [{ do: [start], see: { [motor]: 'star' as const } }, { do: [timer], see: { [motor]: 'delta' as const } }, { do: [stop], see: { [motor]: 'off' as const } }] }];
+    expect(runExpect(m, good).map((r) => r.ok)).toEqual([true]);
+    const bad = [{ name: '始動', steps: [{ do: [start], see: { [motor]: 'delta' as const } }] }];
+    const r = runExpect(m, bad)[0];
+    expect(r.ok).toBe(false);
+    expect(r.steps[0].failed[0]).toBe(`${motor} は delta（デルタ結線で電圧がかかる）のはずですが、電圧がかかっています（スター結線）`);
+  });
+
+  it('機器名を変えると、期待に書いた名前も付け替える', () => {
+    const s = renameExpectDevice({ expect: [{ name: 'a', steps: [{ do: ['PB2', '+PB2', '-PB2', 'COS1=2', '+OUT1.R500', 'PB21'], see: { PB2: 'on', 'IN1.R000': 'on', 'MC1（コイル）': 'off' } }] }] }, 'PB2', 'PB7');
+    expect(s.expect![0].steps[0]).toEqual({ do: ['PB7', '+PB7', '-PB7', 'COS1=2', '+OUT1.R500', 'PB21'], see: { PB7: 'on', 'IN1.R000': 'on', 'MC1（コイル）': 'off' } });
+    const t = renameExpectDevice(s, 'IN1', 'IN2');
+    expect(t.expect![0].steps[0].see).toEqual({ PB7: 'on', 'IN2.R000': 'on', 'MC1（コイル）': 'off' });
+    expect(renameExpectDevice(t, 'XX', 'YY')).toBe(t);
+  });
+
+  it('入力候補: expect の中では、操作 → => → 名前 → 状態', () => {
+    const at = (text: string) => complete(`${starter}\nexpect "a" {\n  ${text}`, `${starter}\nexpect "a" {\n  ${text}`.length, { ...options, explicit: true })?.items.map((x) => x.label) ?? [];
+    expect(at('')).toEqual(['PB1', '+PB1', '-PB1', 'PB2', '+PB2', '-PB2', '+THR1', '-THR1', '=>']);
+    expect(at('PB2 ')[0]).toBe('=>');
+    expect(at('PB2 => ')).toEqual(['MC1', 'M1']);
+    expect(at('PB2 => MC1 ')).toEqual(['on', 'off']);
+    expect(at('PB2 => MC1 on, ')).toEqual(['MC1', 'M1']);
+    // ブロックの外では、ふつうの候補（キーワードに expect がある）
+    const outside = complete(`${starter}\nex`, `${starter}\nex`.length, { ...options, explicit: true })?.items.map((x) => x.label) ?? [];
+    expect(outside).toContain('expect');
+  });
+});

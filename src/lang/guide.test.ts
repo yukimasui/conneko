@@ -36,6 +36,8 @@ const PRELUDE: { names: string[]; text: string }[] = [
 
 /** ブロックの中で使っていて、宣言のない機器名（`名前.端子` の形で出てくるもの）に、補う宣言を足す */
 export function withPrelude(block: string): string {
+  // 動きの期待（expect）の例は、動く回路がないと確かめられないので、見本の自己保持回路（examples/motor-starter.cnk）に続けて書いたものとして確かめる
+  if (/^expect\b/m.test(block)) return `${readFileSync(resolve(import.meta.dirname, '../../examples/motor-starter.cnk'), 'utf8')}\n${block}`;
   const body = block.replace(/\/\/.*$/gm, '');
   const declared = new Set([...body.matchAll(/^\s*([A-Za-z][\w-]*)\s*=/gm)].map((m) => m[1]));
   const used = new Set([...body.matchAll(/(?<![\w.<"])([A-Z][A-Za-z0-9_]*)\.(?=[\w\[+\-])/g)].map((m) => m[1]));
@@ -53,10 +55,10 @@ export function withPrelude(block: string): string {
 describe('言語ガイド', () => {
   const blocks = cnkBlocks(LANGUAGE_GUIDE);
 
-  it('長さは 60〜110 行', () => {
+  it('長さは 60〜125 行', () => {
     const n = LANGUAGE_GUIDE.trimEnd().split('\n').length;
     expect(n).toBeGreaterThanOrEqual(60);
-    expect(n).toBeLessThanOrEqual(110);
+    expect(n).toBeLessThanOrEqual(125);
   });
 
   it('説明書（docs/wiring-language.md）の「5 分で分かる」は、このガイドと同じ文（食い違わせない）', () => {

@@ -25,7 +25,8 @@ import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadLogic, loadName, logicReport, windingsOf } from '../src/check/logic';
 import { isAdjustableOverload, SETTING_RANGE } from '../src/check/protection';
-import { createSimulator, MODE_NAMES, operate, safetyHints, startSession, type SimAction, type SimControl, type SimSession } from '../src/check/simulate';
+import { controlName, createSimulator, MODE_NAMES, operate, parseOperation, safetyHints, startSession, type SimControl, type SimSession } from '../src/check/simulate';
+import { expectSummary, runExpect } from '../src/check/expect';
 import { coilSurgeSuppressed, hasInductiveCoil } from '../src/devices/surge';
 import { buildModel, key, UnionFind, type Model } from '../src/check/model';
 import { CABLE_SPECS } from '../src/data/cables';
@@ -235,12 +236,20 @@ const commands: Record<string, () => void> = {
     console.log(summaryLine(file, result));
     const fixable = result.issues.filter((i) => i.fix).length;
     if (fixable && result.format === 'cnk' && file !== STDIN) console.log(`色・太さの指摘 ${fixable} 件は、npm run cnk -- fix ${file} で自動で直せます（電線を書いた行の色・太さだけを書き換えます）`);
-    // エラーがなくなったら、動きの読み返しを勧める（チェックは「意図した動きかどうか」までは見ないため）
+    // 動きの期待（expect）を書いた図面: 確かめた結果のまとめ（合わない所は、上の指摘に出ている）
+    const cases = result.diagram.settings?.expect ?? [];
+    if (result.checked && cases.length) {
+      const m = buildModel(result.diagram, lookup, () => {});
+      console.log(expectSummary(runExpect(m, cases)));
+    }
+    // エラーがなくなったら、動きの読み返しを勧める（チェックは、書いていない動きが意図どおりかまでは見ないため）
     if (result.ok && file !== STDIN && !result.diagnostics.some((d) => d.severity === 'error')) {
       const loads = loadLogic(buildModel(result.diagram, lookup, () => {})).filter((l) => l.actuator && l.kind !== 'always');
       if (loads.length)
         console.log(
-          `配線チェックは、動きが意図どおりか（自己保持・順序・切り換えの位置ごとの動き）までは判定しません。押しボタン・切り換えスイッチなどを操作して動きを確かめるには npm run cnk -- sim ${file}、どの接点・出力が閉じたときに電圧がかかるかを式で読み返すには npm run cnk -- logic ${file}`,
+          cases.length
+            ? `配線チェックが動きを確かめるのは、expect に書いた操作と状態だけです。ほかの動き（非常停止・サーマルリレーのトリップ・切り換えの位置ごとの動きなど）は、expect に足すか、npm run cnk -- sim ${file} で操作して確かめます（どの接点・出力が閉じたときに電圧がかかるかは npm run cnk -- logic ${file}）`
+            : `配線チェックは、動きが意図どおりか（自己保持・順序・切り換えの位置ごとの動き）までは判定しません。意図した動きを expect "運転と停止" { PB2 => MC1 on } のように図面に書いておくと、そのとおりに動くかを check が確かめます（書き方は npm run cnk -- guide の「動きの期待」）。押しボタン・切り換えスイッチなどを操作して動きを見るには npm run cnk -- sim ${file}、どの接点・出力が閉じたときに電圧がかかるかを式で読み返すには npm run cnk -- logic ${file}`,
         );
     }
     process.exit(exitCode(result));
@@ -654,7 +663,7 @@ const commands: Record<string, () => void> = {
     process.stdout.write(`\n${WIRING_RULES}`);
     // ガイドの末尾に、コマンドの案内を足す（プロンプトに入れるガイド本体には含めない）
     console.log(
-      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`。書いたあと、PLC の入出力番号の割り付けは `io <ファイル>`、ある端子がどこへつながっているかは `nets <ファイル> <機器.端子>`（直列に入れた接点の先までたどるなら `--closed` を付ける）で確かめられる。コイル・表示灯・電磁弁・モーターが、どの接点・出力が閉じたときに動くかは `logic <ファイル>` で読み返せる。`sim <ファイル> PB2 PB1 +EMG1` のように操作を並べると、押しボタン・非常停止・PLC の出力を順に操作したときに、何に電圧がかかるかを確かめられる（意図した動きかどうかは、チェックではなく、この 2 つで確かめる））',
+      '\n---\n（コマンド: 書いたら `npm run cnk -- check <ファイル>` で確かめる。色・太さの指摘は `fix <ファイル>` で自動で直せる。書ける値の一覧は `values`、機器探しは `devices <語>`、機器の端子と接点は `terminals <種別>`、よくある回路の見本は `templates` と `template <id>`。配線の決まりだけを見るなら `rules`。書いたあと、PLC の入出力番号の割り付けは `io <ファイル>`、ある端子がどこへつながっているかは `nets <ファイル> <機器.端子>`（直列に入れた接点の先までたどるなら `--closed` を付ける）で確かめられる。コイル・表示灯・電磁弁・モーターが、どの接点・出力が閉じたときに動くかは `logic <ファイル>` で読み返せる。`sim <ファイル> PB2 PB1 +EMG1` のように操作を並べると、押しボタン・非常停止・PLC の出力を順に操作したときに、何に電圧がかかるかを確かめられる。意図した動きは、同じ操作の書き方で `expect "名前" { PB2 => MC1 on }` と図面に書いておくと、`check` が毎回確かめる（書いていない動きは、チェックは判定しない））',
     );
   },
   /** 配線の決まり（生成AI に渡す文面と同じもの） */
@@ -834,26 +843,14 @@ const commands: Record<string, () => void> = {
     const m = buildModel(result.diagram, lookup, () => {});
     const sim = createSimulator(m);
     const KIND: Record<SimControl['kind'], string> = { momentary: '押しボタン', toggle: 'スイッチ・検出', selector: '切り換え', output: '出力', trip: 'サーマル', timer: 'タイマー' };
-    const errors = result.issues.filter((i) => i.severity === 'error').length;
+    // 動きの期待が合わない（expect-failed）は、ここで動きを見て直すものなので、数えない
+    const errors = result.issues.filter((i) => i.severity === 'error' && !i.rule.startsWith('expect-')).length;
     if (errors) console.log(`※ 配線チェックにエラーが ${errors} 件あります（npm run cnk -- check ${shown(file)}）。ここは接点のつながりだけを見るので、先にエラーを直してから、動きを確かめます。\n`);
     const ops = rest.slice(1);
     if (!sim.controls.length) {
       console.log('操作できるもの（電線をつないだ押しボタン・スイッチ・PLC の出力など）がありません');
       return;
     }
-    const find = (name: string): SimControl | undefined => {
-      const lower = name.toLowerCase();
-      const hit = (f: (c: SimControl) => boolean) => {
-        const found = sim.controls.filter(f);
-        return found.length === 1 ? found[0] : undefined;
-      };
-      return (
-        hit((c) => c.label.toLowerCase() === lower || c.id.toLowerCase() === lower) ??
-        hit((c) => c.kind !== 'timer' && c.device.toLowerCase() === lower) ??
-        hit((c) => c.kind === 'output' && c.label.split('.').pop()!.toLowerCase() === lower) ??
-        hit((c) => c.device.toLowerCase() === lower)
-      );
-    };
     // PLC の入力がある図面では、はじめにも入力の行を出す（どれも OFF でも「なし」と出す）
     let shownInputs: string | undefined;
     let shownHints = '';
@@ -899,7 +896,7 @@ const commands: Record<string, () => void> = {
       now(session);
       const first = sim.controls.find((c) => c.kind === 'momentary' && /運転|起動|始動|正転|スタート|START|RUN|ON/i.test(c.note)) ?? sim.controls.find((c) => c.kind === 'momentary') ?? sim.controls.find((c) => c.kind === 'output') ?? sim.controls[0];
       // 例: リセットが要るならリセット → 運転 → 非常停止（なければサーマル）を動作させて戻す
-      const token = (c: SimControl) => (c.kind === 'momentary' || c.kind === 'timer' ? c.label : c.kind === 'selector' ? `${c.label}=${c.positions!.find((x) => x !== c.home) ?? c.home}` : `+${c.kind === 'trip' ? c.device : c.label}`);
+      const token = (c: SimControl) => (c.kind === 'momentary' || c.kind === 'timer' ? c.label : c.kind === 'selector' ? `${c.label}=${c.positions!.find((x) => x !== c.home) ?? c.home}` : `+${controlName(c)}`);
       const resets = safetyHints(sim, session).flatMap((h) => h.resets.slice(0, 1));
       const stop = sim.controls.find((c) => c.guard && c.kind === 'toggle') ?? sim.controls.find((c) => c.kind === 'trip');
       const example = [...new Set([...resets.map(token), ...(resets.includes(first) ? [] : [token(first)]), ...(stop && stop !== first ? [token(stop), token(stop).replace(/^\+/, '-')] : [])])];
@@ -910,23 +907,13 @@ const commands: Record<string, () => void> = {
     now(session);
     ops.forEach((op, i) => {
       const n = `${i + 1}.`;
-      const eq = /^([^=]+)=(.+)$/.exec(op);
-      const sign = op.startsWith('+') ? '+' : op.startsWith('-') ? '-' : '';
-      const name = eq ? eq[1] : op.slice(sign.length);
-      const c = find(name);
-      if (!c) {
-        const names = [...new Set(sim.controls.map((x) => (x.kind === 'trip' ? x.device : x.label)))];
-        console.error(
-          `${n} ${op}: 操作できるもの "${name}" が見つかりません。この図面で操作できるもの: ${names.slice(0, 30).join('・')}${names.length > 30 ? ' …' : ''}（書き方の一覧は npm run cnk -- sim ${shown(file)}。コイルで動くリレー・接触器は、直接は操作できません）`,
-        );
+      // 操作の書き方は、図面に書く「動きの期待」（expect）と同じ
+      const parsed = parseOperation(sim, op);
+      if ('error' in parsed) {
+        console.error(`${n} ${op}: ${parsed.error}（書き方の一覧は npm run cnk -- sim ${shown(file)}）`);
         process.exit(1);
       }
-      if (c.kind === 'selector' && (!eq || !c.positions!.includes(eq[2]))) {
-        console.error(`${n} ${op}: ${c.label} は、位置を選びます（${c.positions!.map((x) => `${c.label}=${x}`).join('、')}）`);
-        process.exit(1);
-      }
-      const action: SimAction = c.kind === 'selector' ? { position: eq![2] } : c.kind === 'timer' ? 'elapse' : sign === '+' ? 'on' : sign === '-' ? 'off' : 'tap';
-      const r = operate(sim, session, c, action);
+      const r = operate(sim, session, parsed.control, parsed.action);
       session = r.session;
       console.log(`${n} ${r.text}`);
       now(session);

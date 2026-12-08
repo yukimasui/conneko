@@ -8,6 +8,7 @@
  * - `-- ▮`、`線番: ▮`、行頭  宣言した機器名、リンク `<名前>`（行頭では キーワード・新しい機器名も）
  * - 電線の後ろ・`wire ▮`     電線の属性（色・太さ・種類・端末処理・チューブ外径、`no=` など）
  * - `<▮`                     使っているリンクの名前
+ * - `expect "…" { ▮`        操作（PB2・+EMG1・COS1=2）、`=>` の後は 状態を見るものの名前と on・off・star・delta
  *
  * エディタの部品（CodeMirror）には依存しない。候補はここで絞り込み、並べた順に出す。
  */
@@ -18,7 +19,10 @@ import { allowableCurrent, WIRE_COLORS, WIRE_TYPES } from '../data/wires';
 import { resolveDevice, type ResolvedDevice } from '../devices/resolve';
 import { paramOptions, type DeviceDefinition, type TerminalDef } from '../devices/types';
 import { computeBus, effectiveParams } from '../model/bus';
-import { CABLE_WIRE_TYPE } from '../model/diagram';
+import { loadLogic, loadName } from '../check/logic';
+import { buildModel } from '../check/model';
+import { controlName, createSimulator } from '../check/simulate';
+import { CABLE_WIRE_TYPE, type Diagram } from '../model/diagram';
 import { compile, type DefLookup } from './compile';
 import { isBareWord, quoteWord } from './lexer';
 
@@ -57,6 +61,9 @@ interface Analysis {
   links: string[];
   /** 宣言したすべての機器名（機器種別が分からない機器も含む。新しい機器名を重ねないため） */
   names: Set<string>;
+  diagram: Diagram;
+  /** 動きの期待に書けるもの（操作と、状態を見るもの）。使うときに求める */
+  expect?: { ops: CompletionItem[]; targets: { name: string; note: string; sixLead: boolean }[] };
 }
 
 /** 最大の候補数（一覧の描画が重くならないように） */
@@ -72,6 +79,7 @@ const KEYWORDS: CompletionItem[] = [
   { label: 'requiredPL', detail: '要求パフォーマンスレベル（a〜e）', kind: 'keyword', apply: 'requiredPL ', retrigger: true },
   { label: 'tubeRoll', detail: '部品表のチューブの巻（20 か 100 [m]）', kind: 'keyword', apply: 'tubeRoll ', retrigger: true },
   { label: 'operation', detail: '運転の工程（operation "搬送" 10s off M2, M3）', kind: 'keyword', apply: 'operation "' },
+  { label: 'expect', detail: '動きの期待（expect "運転と停止" { PB2 => MC1 on }）。配線チェックが確かめる', kind: 'keyword', apply: 'expect "' },
 ];
 
 /** 補完に使う解析の結果。打っている行だけが変わるあいだは使い回す（キーを押すたびにコンパイルし直さない） */
@@ -105,7 +113,7 @@ function analyze(source: string, offset: number, options: CompletionOptions): An
     }
     devices.set(d.id, { def, r: resolveDevice(def, effectiveParams(d, bus)), wired: wired.get(d.id) ?? new Set(), note: d.note });
   }
-  const analysis = { devices, links: [...links].sort(), names: new Set(diagram.devices.map((d) => d.id)) };
+  const analysis: Analysis = { devices, links: [...links].sort(), names: new Set(diagram.devices.map((d) => d.id)), diagram };
   cache = { key, defs: options.defs, analysis };
   return analysis;
 }
@@ -184,10 +192,88 @@ function lastBrace(text: string): number {
   return at;
 }
 
+/** カーソルが、動きの期待のブロック（expect "…" { … }）の中にあるか */
+function insideExpect(source: string, offset: number): boolean {
+  // 閉じていない、いちばん内側の { を書いた文が expect で始まるか（コメントと文字列の中の括弧は数えない）
+  const opened: boolean[] = [];
+  let quoted = false;
+  let lineStart = 0;
+  for (let i = 0; i < offset; i++) {
+    const c = source[i];
+    if (c === '\n') {
+      quoted = false;
+      lineStart = i + 1;
+    } else if (quoted) {
+      if (c === '\\') i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === '#' || (c === '/' && source[i + 1] === '/')) {
+      const end = source.indexOf('\n', i);
+      i = (end < 0 || end > offset ? offset : end) - 1;
+    } else if (c === '{') opened.push(/^\s*expect\b/.test(source.slice(lineStart, i)));
+    else if (c === '}') opened.pop();
+  }
+  return opened.length > 0 && opened[opened.length - 1];
+}
+
+/** 動きの期待に書けるもの（配線から求める。操作できるものと、電圧がかかるもの・PLC の入力） */
+function expectNames(a: Analysis, lookup: DefLookup): NonNullable<Analysis['expect']> {
+  if (a.expect) return a.expect;
+  const m = buildModel(a.diagram, lookup, () => {});
+  const logic = loadLogic(m);
+  const sim = createSimulator(m, logic);
+  const ops: CompletionItem[] = [];
+  for (const c of sim.controls) {
+    const name = quoteWord(controlName(c));
+    const note = c.note ? `${c.note}: ` : '';
+    const text = (s: string) => s.replace(/^[をが]\s?/, '');
+    if (c.kind === 'momentary') ops.push({ label: name, detail: `${note}押して離す`, kind: 'device' }, { label: `+${name}`, detail: `${note}押したままにする`, kind: 'device' }, { label: `-${name}`, detail: `${note}離す`, kind: 'device' });
+    else if (c.kind === 'timer') ops.push({ label: name, detail: `${note}時間がたつ`, kind: 'device' });
+    else if (c.kind === 'selector') ops.push(...c.positions!.map((x) => ({ label: `${name}=${quoteWord(x)}`, detail: `${note}位置 ${x} にする${x === c.home ? '（はじめの位置）' : ''}`, kind: 'device' as const })));
+    else ops.push({ label: `+${name}`, detail: `${note}${text(c.onText)}`, kind: 'device' }, { label: `-${name}`, detail: `${note}${text(c.offText)}`, kind: 'device' });
+  }
+  const first = sim.start();
+  const sixLead = new Set(logic.filter((l) => l.windings).map((l) => loadName(l)));
+  const targets = [
+    ...first.loads.map((l) => ({ name: l.name, note: l.note, sixLead: sixLead.has(l.name) })),
+    ...sim.safety.map((id) => ({ name: id, note: '安全機器（入っているか）', sixLead: false })),
+    ...first.inputs.map((x) => ({ name: x.name, note: 'PLC の入力', sixLead: false })),
+  ];
+  a.expect = { ops, targets };
+  return a.expect;
+}
+
+/** 動きの期待の 1 行（操作 … => 名前 状態, …）の候補 */
+function completeExpect(source: string, offset: number, prefix: string, options: CompletionOptions): CompletionResult | null {
+  const word = /([^\s,]*)$/.exec(prefix)![1];
+  const before = prefix.slice(0, prefix.length - word.length);
+  if (!before.trim() && !word && !options.explicit) return null;
+  const e = expectNames(analyze(source, offset, options), options.lookup);
+  const result = (items: CompletionItem[]): CompletionResult | null => (items.length ? { from: offset - word.length, to: offset, items } : null);
+  const arrow = before.lastIndexOf('=>');
+  if (arrow < 0) {
+    // 操作を書く位置（1 つ以上書いたら、=> も出す）
+    const items = rank(e.ops, word, (x) => [x.label, x.label.replace(/^[+-]/, ''), x.detail ?? '']);
+    const next: CompletionItem[] = /^=?$/.test(word) || !items.length ? [{ label: '=>', detail: 'このあとに、状態を書く（名前 on / off）', kind: 'keyword', apply: '=> ', retrigger: true }] : [];
+    return result(before.trim() || word.startsWith('=') ? [...next, ...items] : [...items, ...next]);
+  }
+  // => の後: 「名前 状態」を , で区切る
+  const segment = before.slice(Math.max(arrow + 2, before.lastIndexOf(',') + 1)).trim();
+  if (!segment) return result(rank(e.targets, word, (t) => [t.name, t.note]).map((t) => ({ label: quoteWord(t.name), detail: t.note, kind: 'device' as const, apply: `${quoteWord(t.name)} `, retrigger: true })));
+  const target = e.targets.find((t) => quoteWord(t.name) === segment || t.name === segment);
+  const states = [
+    { label: 'on', detail: '電圧がかかる（PLC の入力は、信号が入る）' },
+    { label: 'off', detail: '電圧がかからない' },
+    ...(target?.sixLead ? [{ label: 'star', detail: 'スター結線で電圧がかかる' }, { label: 'delta', detail: 'デルタ結線で電圧がかかる' }] : []),
+  ];
+  return result(states.filter((s) => s.label.startsWith(word.toLowerCase())).map((s) => ({ ...s, kind: 'value' as const })));
+}
+
 export function complete(source: string, offset: number, options: CompletionOptions): CompletionResult | null {
   const lineStart = source.lastIndexOf('\n', offset - 1) + 1;
   const line = source.slice(lineStart, offset);
   if (lineState(line) !== 'code') return null;
+  if (insideExpect(source, offset)) return completeExpect(source, offset, line.slice(lastBrace(line) + 1), options);
   // 1 行に書いたブロック（`PLC1 = … { IN1 = ▮`、`wire KIV { A.1 -- ▮`）は、ブロックの中の文から見る
   const prefix = line.slice(lastBrace(line) + 1);
   const result = (word: string, items: CompletionItem[]): CompletionResult | null => (items.length ? { from: offset - word.length, to: offset, items } : null);

@@ -36,6 +36,7 @@ import {
 } from './model';
 import { checkBreakerCapacity, computeProtection, protectionRating, protectionSourceOf } from './protection';
 import { checkBehaviour } from './behaviour';
+import { checkExpect } from './expect';
 import { checkLoadLogic, loadLogic, windingsOf } from './logic';
 import { checkMotorControl } from './motorControl';
 import { checkSafety } from './safety';
@@ -103,6 +104,8 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   for (let i = issues.length - 1; i >= 0; i--) if (issues[i].rule === 'one-sided-nc' && unlocked.some((u) => issues[i].devices.every((d) => u.devices.includes(d)))) issues.splice(i, 1);
   // 押しボタンなどを自動で操作して、危ない動き（非常停止を戻しただけで動く、入り切りを繰り返す、など）を探す
   checkBehaviour(m, push, logic, safetyDriven, issues);
+  // 図面に書いた「動きの期待」（この操作をしたら、これに電圧がかかる）を、同じように動かして確かめる
+  checkExpect(m, push, diagram.settings?.expect, logic);
   checkWireColors(m, push);
   checkWireNumbers(m, push);
   checkWireNoMismatch(m, push);

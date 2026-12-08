@@ -3,7 +3,7 @@
  *
  * 誤りのある文は、その行の終わりまで読み飛ばして次の文から続ける（1 回のコンパイルで複数の誤りを出す）。
  */
-import { SETTING_KEYS, type Attr, type ChainStmt, type CommentStmt, type DeviceStmt, type Endpoint, type OperationStmt, type Program, type SettingStmt, type SheetBlock, type Stmt, type Text, type WireBlock } from './ast';
+import { SETTING_KEYS, type Attr, type ChainStmt, type CommentStmt, type DeviceStmt, type Endpoint, type ExpectLine, type ExpectStmt, type OperationStmt, type Program, type SettingStmt, type SheetBlock, type Stmt, type Text, type WireBlock } from './ast';
 import { lex, type Span, type Token } from './lexer';
 
 export interface SyntaxError {
@@ -15,7 +15,7 @@ class Bail extends Error {}
 
 const NUMBER = /^-?\d+(\.\d+)?$/;
 /** 文の始まりのキーワード */
-const STATEMENT_WORDS = new Set<string>(['wire', 'sheet', 'comment', 'operation', ...SETTING_KEYS]);
+const STATEMENT_WORDS = new Set<string>(['wire', 'sheet', 'comment', 'operation', 'expect', ...SETTING_KEYS]);
 
 export function parse(source: string): { program: Program; errors: SyntaxError[] } {
   const { tokens, errors: lexErrors } = lex(source);
@@ -300,6 +300,49 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
     return stmt;
   };
 
+  /** 動きの期待の 1 行: `PB2 +EMG1 COS1=2 => MC1 off, M1 off`（操作は省ける） */
+  const parseExpectLine = (): ExpectLine => {
+    const first = peek();
+    const line: ExpectLine = { ops: [], sees: [], span: first.span };
+    const EXAMPLE = '（例: PB2 => MC1 on, M1 on）';
+    while (!isPunct(peek(), '=>')) {
+      const t = peek();
+      if (t.kind !== 'word' && t.kind !== 'string') {
+        fail(t.kind === 'newline' || t.kind === 'eof' || isPunct(t, '}') ? `操作のあとに => と、そのあとの状態を書きます${EXAMPLE}` : `操作を読めません（${describe(t)} があります）。PB2（押して離す）、+EMG1 / -EMG1（動作させたまま / 戻す）、COS1=2（位置を選ぶ）のように書き、=> のあとに状態を書きます${EXAMPLE}`, t.kind === 'newline' || t.kind === 'eof' ? line.span : t.span);
+      }
+      next();
+      let op = text(t);
+      // COS1=2（切り換えスイッチの位置）
+      if (isPunct(peek(), '=')) {
+        next();
+        const v = peek();
+        if (v.kind !== 'word' && v.kind !== 'string') fail(`${t.text}= の後に、切り換えスイッチの位置を書きます（例: ${t.text}=2）`, v.kind === 'newline' || v.kind === 'eof' ? t.span : v.span);
+        next();
+        op = { value: `${t.text}=${v.text}`, span: join(t.span, v.span) };
+      }
+      line.ops.push(op);
+      line.span = join(line.span, op.span);
+    }
+    const arrow = next();
+    line.span = join(line.span, arrow.span);
+    for (;;) {
+      const target = peek();
+      if (target.kind !== 'word' && target.kind !== 'string') fail(`=> のあとに、状態を「名前 状態」で書きます（状態は on・off・star・delta）${EXAMPLE}`, target.kind === 'newline' || target.kind === 'eof' ? arrow.span : target.span);
+      next();
+      const state = peek();
+      if (state.kind !== 'word') fail(`${target.text} の後に、状態（on・off・star・delta）を書きます${EXAMPLE}`, state.kind === 'newline' || state.kind === 'eof' ? target.span : state.span);
+      next();
+      line.sees.push({ target: text(target), state: text(state) });
+      line.span = join(line.span, state.span);
+      if (!isPunct(peek(), ',')) break;
+      next();
+      // , の後で改行してもよい
+      skipNewlines();
+    }
+    endOfStatement();
+    return line;
+  };
+
   const parseBlockBody = (what: string, open: Token): Stmt[] => {
     const body: Stmt[] = [];
     for (;;) {
@@ -376,6 +419,34 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
           }
         }
         endOfStatement();
+        return stmt;
+      }
+      if (isWord(t, 'expect') && (n.kind === 'string' || isPunct(n, '{'))) {
+        // expect "名前" { 操作 … => 名前 状態, … }（1 行に 1 つ。前の行の続きから動かす）
+        next();
+        if (n.kind !== 'string') fail('expect には名前が必要です（例: expect "運転と停止" { PB2 => MC1 on }）', n.span);
+        next();
+        const open = expectPunct('{', 'expect の名前の後に { が必要です（例: expect "運転と停止" { PB2 => MC1 on }）');
+        const stmt: ExpectStmt = { type: 'expect', name: text(n), lines: [], span: join(t.span, n.span) };
+        for (;;) {
+          skipNewlines();
+          const s = peek();
+          if (isPunct(s, '}')) {
+            next();
+            break;
+          }
+          if (s.kind === 'eof') {
+            errors.push({ message: 'expect を閉じる } がありません', span: open.span });
+            break;
+          }
+          // 行ごとに読む（誤りのある行は、その行だけを読み飛ばす）
+          try {
+            stmt.lines.push(parseExpectLine());
+          } catch (e) {
+            if (!(e instanceof Bail)) throw e;
+            recover();
+          }
+        }
         return stmt;
       }
       if (isWord(t, 'sheet') && (n.kind === 'word' || n.kind === 'string' || isPunct(n, '{'))) {

@@ -406,6 +406,64 @@ export function startSession(sim: Simulator): SimSession {
   return { on, positions, snap: sim.start({ on, positions }) };
 }
 
+/**
+ * 名前から、操作できるものを探す（表示名・操作の ID → 機器名 → 出力の番号 → タイマーの機器名 の順。大文字・小文字は区別しない）。
+ * 1 つに決まらなければ undefined
+ */
+export function findControl(sim: Simulator, name: string): SimControl | undefined {
+  const lower = name.toLowerCase();
+  const hit = (f: (c: SimControl) => boolean) => {
+    const found = sim.controls.filter(f);
+    return found.length === 1 ? found[0] : undefined;
+  };
+  return (
+    hit((c) => c.label.toLowerCase() === lower || c.id.toLowerCase() === lower) ??
+    hit((c) => c.kind !== 'timer' && c.device.toLowerCase() === lower) ??
+    hit((c) => c.kind === 'output' && c.label.split('.').pop()!.toLowerCase() === lower) ??
+    hit((c) => c.device.toLowerCase() === lower)
+  );
+}
+
+/** 操作を書くときの名前（サーマルリレーのトリップは機器名、ほかは表示名） */
+export const controlName = (c: SimControl) => (c.kind === 'trip' ? c.device : c.label);
+
+/** 操作の書き方の、符号・名前・位置（`+EMG1` → +・EMG1、`COS1=2` → COS1・2） */
+export function splitOperation(op: string): { sign: '+' | '-' | ''; name: string; position?: string } {
+  const eq = /^([^=]+)=(.+)$/.exec(op);
+  if (eq) return { sign: '', name: eq[1], position: eq[2] };
+  const sign = op.startsWith('+') ? '+' : op.startsWith('-') ? '-' : '';
+  return { sign, name: op.slice(sign.length) };
+}
+
+/**
+ * 操作の書き方（コマンドの sim と、図面に書く「動きの期待」で同じ）を読む。
+ * - `PB2`: 押しボタンは押して離す。タイマーは時間がたつ。ほかは入・切の切り替え
+ * - `+EMG1` / `-EMG1`: 動作させたままにする / 戻す
+ * - `COS1=2`: 切り換えスイッチの位置を選ぶ
+ * 読めなければ、理由（error）を返す
+ */
+export function parseOperation(sim: Simulator, op: string): { control: SimControl; action: SimAction } | { error: string } {
+  const { sign, name, position } = splitOperation(op);
+  const c = findControl(sim, name);
+  if (!c) {
+    const names = [...new Set(sim.controls.map(controlName))];
+    return { error: `操作できるもの "${name}" が見つかりません。この図面で操作できるもの: ${names.length ? `${names.slice(0, 30).join('・')}${names.length > 30 ? ' …' : ''}` : 'なし'}（コイルで動くリレー・電磁接触器は、直接は操作できません）` };
+  }
+  if (c.kind === 'selector') {
+    if (position === undefined || !c.positions!.includes(position)) return { error: `${c.label} は、位置を選びます（${c.positions!.map((x) => `${c.label}=${x}`).join('、')}）` };
+    return { control: c, action: { position } };
+  }
+  if (position !== undefined) return { error: `${c.label} は切り換えスイッチではないので、位置（=${position}）は書けません（${c.kind === 'timer' ? `${c.label} と書くと、時間がたったことにします` : `${controlName(c)}、+${controlName(c)}、-${controlName(c)} のどれかを書きます`}）` };
+  return { control: c, action: c.kind === 'timer' ? 'elapse' : sign === '+' ? 'on' : sign === '-' ? 'off' : 'tap' };
+}
+
+/** 操作を、書き方に戻す（画面で行った操作を「動きの期待」として保存するとき） */
+export function operationText(c: SimControl, action: SimAction): string {
+  if (typeof action === 'object') return `${c.label}=${action.position}`;
+  if (c.kind === 'timer' || action === 'tap' || action === 'elapse') return controlName(c);
+  return `${action === 'on' ? '+' : '-'}${controlName(c)}`;
+}
+
 /** 2 つの状態の間で、電圧がかかるようになった・かからなくなった負荷 */
 export function changeText(before: SimSnapshot, after: SimSnapshot): string {
   const was = new Set(before.loads.filter((l) => l.on).map((l) => l.name));

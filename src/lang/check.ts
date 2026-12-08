@@ -47,9 +47,10 @@ export function sortCompileDiagnostics(diagnostics: Diagnostic[]): Diagnostic[] 
 
 /**
  * 配線チェックの指摘を、その電線・機器を書いた位置つきの診断にする（重いものから、書いた位置の順）。
- * wires・devices は、電線 ID・機器名 → 書いた位置（配線言語は文の位置、図面 JSON は要素の位置と場所）
+ * wires・devices は、電線 ID・機器名 → 書いた位置（配線言語は文の位置、図面 JSON は要素の位置と場所）。
+ * expects は、動きの期待の行（「期待の番号:行の番号」）→ 書いた位置。動きの期待の指摘は、その行を指す
  */
-export function issuesToDiagnostics(issues: CheckIssue[], places: { wires: Map<string, PlaceOf>; devices: Map<string, PlaceOf> }): Diagnostic[] {
+export function issuesToDiagnostics(issues: CheckIssue[], places: { wires: Map<string, PlaceOf>; devices: Map<string, PlaceOf>; expects?: Map<string, PlaceOf> }): Diagnostic[] {
   const order = { error: 0, warning: 1, info: 2 };
   const checked = issues.map((issue): Diagnostic => {
     const all = [
@@ -61,12 +62,15 @@ export function issuesToDiagnostics(issues: CheckIssue[], places: { wires: Map<s
     const wirePlaces = located.filter((p) => p.wire);
     const named = wirePlaces.find((p) => (p.place.name ? issue.message.includes(p.place.name) : mentions(issue.message, p.label)));
     const latest = wirePlaces.reduce<(typeof located)[number] | undefined>((best, p) => (!best || before(best.place.span, p.place.span) < 0 ? p : best), undefined);
-    const first = named ?? latest ?? located[0];
+    // 動きの期待の指摘は、その期待の行を指す（関わる機器は「関連」に出す）
+    const line = issue.expect ? places.expects?.get(`${issue.expect.case}:${issue.expect.step}`) : undefined;
+    const lineAt = line?.span ? { label: '', place: line as PlaceOf & { span: Span }, wire: false } : undefined;
+    const first = lineAt ?? named ?? latest ?? located[0];
     const rest = located.filter((p) => p !== first);
     // 同じ行を指すものは 1 つにまとめる
     const seen = new Set(first ? [first.place.span.start.line] : []);
     const related = rest.filter((p) => !seen.has(p.place.span.start.line) && seen.add(p.place.span.start.line));
-    const path = first?.place.path ?? all.find((p) => p.place?.path)?.place?.path;
+    const path = line?.path ?? first?.place.path ?? all.find((p) => p.place?.path)?.place?.path;
     return {
       severity: issue.severity,
       code: issue.rule,
@@ -93,7 +97,7 @@ export function checkSource(source: string, options: CompileOptions): CheckResul
     const p = wires.get(w.id);
     if (p) (p as PlaceOf).name = wireName(w);
   }
-  const checked = issuesToDiagnostics(issues, { wires, devices: toPlaces(result.map.devices) });
+  const checked = issuesToDiagnostics(issues, { wires, devices: toPlaces(result.map.devices), expects: toPlaces(result.map.expects) });
   return { ...result, diagnostics: [...diagnostics, ...checked], issues, checked: true };
 }
 

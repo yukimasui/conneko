@@ -93,6 +93,7 @@ import {
   nextDeviceId,
   nextWireId,
   parseDiagram,
+  renameExpectDevice,
   renameOperationDevice,
   sheetsOf,
   toDiagramFile,
@@ -1262,7 +1263,7 @@ function Editor() {
         es.map((e) => ({ ...e, source: e.source === oldId ? newId : e.source, target: e.target === oldId ? newId : e.target })),
       );
       setSchematic((s) => renameSchematicDevice(s, oldId, newId));
-      setSettings((s) => renameOperationDevice(s, oldId, newId));
+      setSettings((s) => renameExpectDevice(renameOperationDevice(s, oldId, newId), oldId, newId));
       return null;
     },
     [nodes, setNodes, setEdges],

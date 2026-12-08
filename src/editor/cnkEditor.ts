@@ -29,7 +29,8 @@ import type { DeviceDefinition } from '../devices/types';
 import type { Span } from '../lang/lexer';
 
 /** 行の先頭に来るキーワード */
-const STATEMENT_KEYWORDS = new Set(['wire', 'sheet', 'comment', 'operation', 'title', 'author', 'revision', 'requiredPL', 'tubeRoll']);
+const EXPECT_STATE_WORDS = new Set(['on', 'off', 'star', 'delta']);
+const STATEMENT_KEYWORDS = new Set(['wire', 'sheet', 'comment', 'operation', 'expect', 'title', 'author', 'revision', 'requiredPL', 'tubeRoll']);
 const DECL_KEYWORDS = new Set(['at', 'on', 'slot']);
 
 interface LineState {
@@ -69,8 +70,11 @@ const cnkLanguage = StreamLanguage.define<LineState>({
     if (stream.match(/^[{}[\](),:]/)) {
       return 'punctuation';
     }
+    // 動きの期待の「操作 => 状態」
+    if (stream.match('=>')) return 'operator';
     if (stream.match('=')) {
-      if (state.index === 2) state.afterEq = true;
+      // 機器の宣言（名前 = 種別）。動きの期待の COS1=2 => … は宣言ではない
+      if (state.index === 2 && !stream.string.includes('=>')) state.afterEq = true;
       return 'operator';
     }
     const word = stream.match(/^[^\s{}[\](),=:"<>]+/) as RegExpMatchArray | null;
@@ -88,9 +92,11 @@ const cnkLanguage = StreamLanguage.define<LineState>({
     if (state.decl && DECL_KEYWORDS.has(text)) return 'keyword';
     // operation "工程" 10s off M2, M3 の off
     if (text === 'off' && /^\s*operation\b/.test(stream.string)) return 'keyword';
+    // 動きの期待の状態（=> の後の on・off・star・delta）
+    if (EXPECT_STATE_WORDS.has(text) && stream.string.slice(0, stream.start).includes('=>')) return 'keyword';
     if (/^\d+(\.\d+)?(sq|mm|s)$/i.test(text) || /^-?\d+(\.\d+)?$/.test(text)) return 'number';
     // 宣言の機器名（次が =）
-    if (first && /^\s*=/.test(stream.string.slice(stream.pos))) return 'definition';
+    if (first && /^\s*=/.test(stream.string.slice(stream.pos)) && !stream.string.includes('=>')) return 'definition';
     // 線番（次が :）
     if (/^\s*:/.test(stream.string.slice(stream.pos))) return 'labelName';
     const dot = text.indexOf('.');

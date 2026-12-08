@@ -183,6 +183,11 @@ export const operationDeviceMessage = (step: string, name: string, ids: Iterable
   return `工程「${step}」の off: 機器 ${name} が宣言されていません${near.length ? `（もしかして: ${near.join('、')}）` : ''}`;
 };
 
+export const expectNameMessage = '動きの期待の名前がありません（expect "運転と停止" { PB2 => MC1 on } のように書きます）';
+export const expectStateMessage = (target: string, v: string) => `${target} の状態 ${v} は書けません（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線）`;
+export const expectEmptyMessage = (name: string) => `動きの期待「${name}」に、確かめる行がありません（{ } の中に PB2 => MC1 on のように、操作と、そのあとの状態を書きます）`;
+export const expectDuplicateMessage = (target: string) => `${target} の状態が、同じ行に 2 回書かれています（後のほうを読みます）`;
+
 // ---------------------------------------------------------------- 端子
 
 export type Port = Pick<TerminalDef, 'id' | 'role' | 'connector'>;

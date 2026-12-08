@@ -1,7 +1,7 @@
 /**
  * 配線言語（.cnk）の構文木。
  *
- * 文は 7 種類:
+ * 文は 8 種類:
  * - 機器の宣言      `ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20) "コメント"`
  * - 配線            `R1: ELB1.2 -- MC1.1/L1 black 3.5sq`
  * - 電線の既定      `wire KIV 3.5sq black { … }`
@@ -9,6 +9,7 @@
  * - 端子のコメント  `comment IN1.CN1#1 "PH1 ワーク検出"`
  * - 図面の設定      `title "コンベア制御盤"`、`tubeRoll 100`
  * - 運転の工程      `operation "搬送" 10s off M2, M3`
+ * - 動きの期待      `expect "運転と停止" { PB2 => MC1 on … }`
  */
 import type { Span } from './lexer';
 
@@ -91,7 +92,24 @@ export interface OperationStmt {
   span: Span;
 }
 
-export type Stmt = ChainStmt | DeviceStmt | WireBlock | SheetBlock | CommentStmt | SettingStmt | OperationStmt;
+/** 動きの期待の 1 行（`PB2 +EMG1 => MC1 off, M1 off`） */
+export interface ExpectLine {
+  /** 操作（`PB2`・`+EMG1`・`COS1=2`。sim と同じ書き方） */
+  ops: Text[];
+  /** そのあとの状態（名前と、on / off / star / delta） */
+  sees: { target: Text; state: Text }[];
+  span: Span;
+}
+
+/** 動きの期待（図面の settings.expect の 1 つ）。配線チェックが、書いたとおりに動くかを確かめる */
+export interface ExpectStmt {
+  type: 'expect';
+  name: Text;
+  lines: ExpectLine[];
+  span: Span;
+}
+
+export type Stmt = ChainStmt | DeviceStmt | WireBlock | SheetBlock | CommentStmt | SettingStmt | OperationStmt | ExpectStmt;
 
 export interface Program {
   body: Stmt[];

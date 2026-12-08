@@ -98,6 +98,7 @@ sheet S1 "主回路" {
 | `settings.title`・`author`・`revision`・`requiredPL` | `title "…"`・`author "…"`・`revision "…"`・`requiredPL d` |
 | `settings.tubeRoll` | `tubeRoll 100` |
 | `settings.operation` | `operation "搬送" 10s off M2` |
+| `settings.expect` | `expect "運転と停止" { PB2 => MC1 on }` |
 | `schematic`（展開図の配置） | 書きません（JSON だけに残ります） |
 
 - 並び（`[R, S, T]: PS1.[R, S, T] -- ELB1.[1, 3, 5]`）、渡り配線（`A -- B -- C`）、`wire … { }` のまとめ書きは、配線言語だけの書き方です。JSON では電線を 1 本ずつ `wires` に書きます。
@@ -251,8 +252,9 @@ CPU の右に連結する増設ユニットや、ベースユニットに装着�
 | `title`, `author`, `revision` | 図面名・作成者・版（印刷の図面枠に入る） |
 | `tubeRoll` | 部品表のチューブの巻の長さ（`20` か `100`[m]）。省略時は 20m 巻。配線言語では `tubeRoll 100` |
 | `operation` | 運転の工程（同時に使う機器の組）の配列。`{ "name": "搬送", "seconds": 10, "off": ["M2"] }` のように、工程の名前・時間[秒]・その工程で止まっている機器 ID を書く（書いていない機器は動いているとみなす）。遮断器ごとに工程ごとの電流の合計を定格と比べる（`breaker-capacity`）。省略時はすべての機器を同時に使うとみなす。配線言語では `operation "搬送" 10s off M2` |
+| `expect` | 動きの期待（設計の意図）の配列。`{ "name": "運転と停止", "steps": [{ "do": ["PB2"], "see": { "MC1": "on", "M1": "on" } }, { "do": ["PB1"], "see": { "MC1": "off" } }] }` のように、名前と、行（`steps`）を書く。`do` は操作（`"PB2"` 押して離す・タイマーは時間がたつ、`"+EMG1"` / `"-EMG1"` 動作させたまま / 戻す、`"COS1=2"` 切り換えスイッチの位置。空の配列なら操作なし）、`see` は、そのあとの状態（名前 → `"on"`・`"off"`、6 本出しの電動機は `"star"`・`"delta"` も）。期待ごとに何も操作していない状態から始め、`steps` は前の行の続きとして動かす。配線チェックが同じ操作をして確かめ、合わなければ `expect-failed`、名前が図面になければ `expect-invalid`（どちらもエラー。場所は `settings.expect[0].steps[1]` のように示す）。配線言語では `expect "運転と停止" { PB2 => MC1 on, M1 on }`（[wiring-language.md](wiring-language.md) の「動きの期待」） |
 
-`requiredPL`・`tubeRoll`・`operation` の値の誤りは `invalid-setting`、`off` の宣言していない機器は警告。
+`requiredPL`・`tubeRoll`・`operation`・`expect` の値・形の誤りは `invalid-setting`、`off` の宣言していない機器は警告。`do` は空白で区切った 1 つの文字列（`"PB2 PB1"`）、状態は `true` / `false` でも読む。
 
 ## wires（電線）
 

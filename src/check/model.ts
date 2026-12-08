@@ -27,6 +27,8 @@ export interface CheckIssue {
   estimated?: boolean;
   /** 電線の属性を変えれば直る指摘の、直し方（wires の電線に当てる。画面の「直す」と、引いた電線の自動の色・太さに使う） */
   fix?: WireFix;
+  /** 「動きの期待」（settings.expect）の指摘の、期待と操作の番号（0 から。書いた行に戻すのに使う） */
+  expect?: { case: number; step: number };
 }
 
 /** 電線の属性の直し方 */
