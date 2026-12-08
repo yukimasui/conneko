@@ -12,8 +12,9 @@
  * セーフティリレーの中の細かい動き（安全入力がすべて入り、フィードバック・リセットのループが閉じたときに入り、安全入力が切れると切れる、とみなす）。
  */
 import { functionsOf } from '../devices/resolve';
+import type { Conductor } from '../devices/types';
 import { liveStates, type LiveState } from './live';
-import { internalLoadsOf, isManualSwitch, isMechanicalActor, loadLogic, loadName, type LoadKind, type LoadLogic } from './logic';
+import { internalLoadsOf, isManualSwitch, isMechanicalActor, loadLogic, loadName, phaseTerminalsOf, type LoadKind, type LoadLogic } from './logic';
 import { CONDUCTOR_NAMES, key, netIsWired, terminalName, type Model, type Supply, type SwitchLink } from './model';
 import { isAdjustableOverload } from './protection';
 
@@ -85,11 +86,17 @@ export interface SimLoad {
    * partial: 3 つの巻線の一部にしか電圧がかかっていない（欠相。スター用の電磁接触器が 2 極しか短絡していない、など）
    */
   mode?: WindingMode;
+  /**
+   * 三相の電動機（U・V・W の 3 端子）の、いまの回る向き（3 相とも電圧がかかっているとき）。
+   * forward: U・V・W に R・S・T の順（相順どおり）で来ている、reverse: 2 相が入れ替わっている。
+   * 正逆転できる回路の電動機では、mode にも同じ値が入る（表示に「正転」「逆転」と出す）
+   */
+  direction?: 'forward' | 'reverse';
 }
 
-/** 結線の名前 */
-export type WindingMode = 'star' | 'delta' | 'partial';
-export const MODE_NAMES: Record<WindingMode, string> = { star: 'スター結線', delta: 'デルタ結線', partial: '欠相: 巻線の一部にしか電圧がかかっていません' };
+/** 結線・回る向きの名前 */
+export type WindingMode = 'star' | 'delta' | 'partial' | 'forward' | 'reverse';
+export const MODE_NAMES: Record<WindingMode, string> = { star: 'スター結線', delta: 'デルタ結線', partial: '欠相: 巻線の一部にしか電圧がかかっていません', forward: '正転', reverse: '逆転' };
 
 export interface SimPoint {
   /** PLC の入力の名前（例: IN1.R000） */
@@ -312,6 +319,36 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m), opt
     return delta || inStar.size ? 'partial' : undefined;
   };
 
+  /**
+   * 三相の電動機（U・V・W の 3 端子）の回る向き。U・V・W に来ている電源の相が R・S・T の順（S・T・R、T・R・S も同じ）なら正転、
+   * 2 相が入れ替わっていれば逆転。3 相がそろっていなければ、向きは決まらない
+   */
+  const PHASES: Conductor[] = ['R', 'S', 'T'];
+  const phaseOf = (live: LiveState, k: string) => {
+    const g = group(live, k);
+    const found = new Set(powerSupplies.filter((x) => group(live, x.terminal) === g && PHASES.includes(x.conductor)).map((x) => x.conductor));
+    return found.size === 1 ? PHASES.indexOf([...found][0]) : -1;
+  };
+  const directionOf = (live: LiveState, uvw: string[]): 'forward' | 'reverse' | undefined => {
+    const [u, v, w] = uvw.map((k) => phaseOf(live, k));
+    if (u < 0 || v < 0 || w < 0 || new Set([u, v, w]).size < 3) return undefined;
+    return (v - u + 3) % 3 === 1 ? 'forward' : 'reverse';
+  };
+  /** 三相の電動機の行 → U・V・W の端子 */
+  const uvwOf = new Map<LoadLogic, string[]>();
+  for (const l of rows) {
+    if (l.load !== 'motor' || l.windings) continue;
+    const def = m.devices.get(l.device)?.def;
+    const uvw = def ? phaseTerminalsOf(def) : [];
+    if (uvw.length) uvwOf.set(l, uvw.map((t) => key(l.device, t)));
+  }
+  /**
+   * 正逆転できる回路の電動機: 接点をすべて閉じると、U・V・W のどれかどうしがつながる（正転用と逆転用の電磁接触器が、相を入れ替えてつないである）。
+   * この電動機だけ、表示に「正転」「逆転」を添える（向きを切り換えない電動機には、出さない）
+   */
+  const allClosed = uvwOf.size ? stateOf(() => true, new Set()) : undefined;
+  const reversible = new Set([...uvwOf].filter(([, uvw]) => allClosed && new Set(uvw.map((k) => group(allClosed, k))).size < 3).map(([l]) => l.device));
+
   const safetyOn = (live: LiveState, id: string, was: boolean) => {
     const power = inputsOf(id);
     if (power.length >= 2 && !energized(live, power)) return false;
@@ -368,8 +405,10 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m), opt
     return {
       state: st,
       loads: rows.map((l) => {
-        const mode = l.windings ? windingsOn(live, l.windings) : undefined;
-        return { name: loadName(l), device: l.device, note: note(l.device), load: l.load, on: l.windings ? !!mode : energized(live, l.terminals), ...(mode ? { mode } : {}) };
+        const uvw = uvwOf.get(l);
+        const direction = uvw ? directionOf(live, uvw) : undefined;
+        const mode = l.windings ? windingsOn(live, l.windings) : direction && reversible.has(l.device) ? direction : undefined;
+        return { name: loadName(l), device: l.device, note: note(l.device), load: l.load, on: l.windings ? !!mode : energized(live, l.terminals), ...(mode ? { mode } : {}), ...(direction ? { direction } : {}) };
       }),
       inputs: points.map((k) => ({ name: terminalName(m, k).split(/[\s(（]/)[0], device: k.split(':')[0], on: lit(live, k) })),
       stable,

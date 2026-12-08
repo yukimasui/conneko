@@ -38,7 +38,7 @@ import { buildFamilies } from '../src/devices/familyRules';
 import { ampParam, ampPick, fitsAmp, mainRating, splitAmp } from '../src/devices/rating';
 import { resolveDevice } from '../src/devices/resolve';
 import type { DeviceDefinition, ParamValues } from '../src/devices/types';
-import { CATEGORY_NAMES, score, searchEntries, type Entry } from '../src/editor/paletteSearch';
+import { CATEGORY_NAMES, isFamilyWord, onlyInDescription, score, searchEntries, type Entry } from '../src/editor/paletteSearch';
 import { buildPrompt, WIRING_RULES } from '../src/io/prompt';
 import { detectFormat, readSource, stripFence, type SourceFormat, type SourceResult } from '../src/io/source';
 import { checkNote, formatDiagnostic, summarize } from '../src/lang/check';
@@ -364,7 +364,12 @@ const commands: Record<string, () => void> = {
       // 2 文字以下の語（CR・MC など）は略号。型式の中の 1 語（サージキラーの「CR」）に合っても、型式で引いたとはみなさない
       return is(d.model) || (query.length > 2 && d.model.split(/[\s/／,、]+/).some(is)) ? 1 : 0;
     };
-    const results = (words.length ? searchEntries(entries, words) : entries.filter((e) => !e.family.hidden))
+    // 機器の種類の名前（電磁接触器・サーマルリレーなど）で引いたときは、説明文でその種類に触れているだけの別の種類を出さない
+    // （「電磁接触器 19A」で、説明に電磁接触器と書いた 6 本出しのモーターなど。ほかに合う種類がないときは、そのまま出す）
+    const familyWords = words.filter((w) => isFamilyWord(entries, w));
+    const named = (e: Entry) => familyWords.every((w) => e.family.members.some((d) => !onlyInDescription(d, e.family, w)));
+    const found = words.length ? searchEntries(entries, words) : entries.filter((e) => !e.family.hidden);
+    const results = (familyWords.length && found.some(named) ? found.filter(named) : found)
       // 定格で絞るときは、その定格を選べる機種のあるファミリーだけ
       .filter((e) => e.family.members.some((d) => fitsAmp(d, amp) && (amp === undefined || !words.length || score(d, e.family, words) > 0)))
       .map((e, i) => ({ e, i, exact: Math.max(...e.family.members.map(exactOf)) }))

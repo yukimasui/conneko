@@ -29,6 +29,16 @@
     機器ごとの電流の数え方（`windingShares`、src/check/windingShare.ts。その機器の先でつながる巻線の端が 1 つなら巻線の電流 1/√3、2 つ以上なら線電流、スター用は 1/3。
     `checkContactCurrents`・`checkLoadProtection`、src/check/checkDiagram.ts。サーマルリレーの整定は src/check/motorControl.ts の `inWinding`）、
     順序起動の自己保持の迂回 `sequence-hold-bypass`（src/check/logic.ts）。回路テンプレート `star-delta-starter`、展開図の記号 `motor-6p`
+  - 動きの期待（src/check/expect.ts の `runExpect`・`checkExpect`・`expectSummary`）: 設計の意図を、配線言語の `expect "名前" { 操作 … => 名前 状態, … }`（src/lang/ の構文・印字・入力候補）と
+    図面 JSON の `settings.expect`（`{ name, steps: [{ do, see }] }`）に書く。配線チェックが「動かして確かめる」と同じ操作（`parseOperation`、src/check/simulate.ts）をして、
+    合わなければ `expect-failed`、図面にない名前は `expect-invalid`、機器はあるが電線がまだなら `expect-unwired`（期待 1 つにつき 1 つ。`createSimulator` の `assumeWired` で、配線すれば操作・観測できる名前かを見分ける）。
+    画面は、「動きの確認」（src/editor/LogicList.tsx）で操作した結果を名前を付けて残すボタンと、期待の一覧（合わない行と理由、はじめから動かして見せる、消す）、タブの「期待 N 件 OK」（IssuePanel.tsx）。
+    `check` の最後に、期待のまとめを 1 行出す。期待の指摘には「推定の値を含む」の印を付けない
+  - スターデルタの追加（第 13 段階）: デルタ結線の相の順 `star-delta-phase`・主の電磁接触器のない 2 台の形 `star-delta-live`（どちらも注意。src/check/motorControl.ts）。
+    テンプレートのデルタ結線を、巻線の終わりを 1 つ前の相へつなぐ向きに直した（位相の計算による。メーカーの資料とは照らし合わせていない）。
+    スターデルタ用のタイマー `omron.h3cr-g8l.*`（`buildH3crG8l`、src/devices/generic/omron-h3cr.ts。スター用の接点は `timed: 'interval'` = 計時中だけ閉じる。
+    シミュレーションは `closed()` で、読み返しは「計時中 a」と出す。取り違えは `timedSwap`、src/check/behaviour.ts）、
+    三菱電機のサーマルリレー TH-T50・T65・T100（`buildThT`、src/devices/mitsubishi/th-t.ts。TH-T25 と共通の定義）。新しい機器の端子番号・整定範囲・外形は推定（`estimated`）
   - 電位の決め方: 接点をすべて閉じると相が混ざる網（正逆転・スターデルタの主回路）は、いちばん近い電源（開閉する接点を 1 つずつ越えて、最初に電源のある段）の電位にする
     （`nearestPotential`、src/check/model.ts）。これで、相が入れ替わる電線の太さ・保護・受電も見る
   - 展開図の制御回路の自動配置: c 接点（共通 → b 接点側・a 接点側）を通る段も並べる。逆向きにたどる段では、記号を 180° 回す（src/schematic/autoLayout.ts）

@@ -120,8 +120,9 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
     return !!info && hasEstimates(info.def);
   };
   for (const i of issues) {
-    // 動きの期待（expect-…）は、機器の仕様ではなく動きの話なので、印を付けない
-    if (i.rule.startsWith('expect-')) continue;
+    // 動きの期待（expect-…）は、機器の仕様ではなく動きの話なので、印を付けない。
+    // 電線をつないでいない（未接続）という指摘も、機器の値によらないので付けない
+    if (i.rule.startsWith('expect-') || i.rule === 'unconnected' || i.rule === 'device-unwired') continue;
     const ids = [...i.devices, ...i.wires.flatMap((w) => wireEnds.get(w) ?? [])];
     if (ids.some(estimated)) i.estimated = true;
   }

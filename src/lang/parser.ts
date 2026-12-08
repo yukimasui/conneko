@@ -327,10 +327,10 @@ export function parse(source: string): { program: Program; errors: SyntaxError[]
     line.span = join(line.span, arrow.span);
     for (;;) {
       const target = peek();
-      if (target.kind !== 'word' && target.kind !== 'string') fail(`=> のあとに、状態を「名前 状態」で書きます（状態は on・off・star・delta）${EXAMPLE}`, target.kind === 'newline' || target.kind === 'eof' ? arrow.span : target.span);
+      if (target.kind !== 'word' && target.kind !== 'string') fail(`=> のあとに、状態を「名前 状態」で書きます（状態は on・off。電動機は star・delta・forward・reverse も）${EXAMPLE}`, target.kind === 'newline' || target.kind === 'eof' ? arrow.span : target.span);
       next();
       const state = peek();
-      if (state.kind !== 'word') fail(`${target.text} の後に、状態（on・off・star・delta）を書きます${EXAMPLE}`, state.kind === 'newline' || state.kind === 'eof' ? target.span : state.span);
+      if (state.kind !== 'word') fail(`${target.text} の後に、状態（on・off。電動機は star・delta・forward・reverse も）を書きます${EXAMPLE}`, state.kind === 'newline' || state.kind === 'eof' ? target.span : state.span);
       next();
       line.sees.push({ target: text(target), state: text(state) });
       line.span = join(line.span, state.span);

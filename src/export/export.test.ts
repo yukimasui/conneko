@@ -113,8 +113,10 @@ describe('推定の値', () => {
     const est = deviceDefinitions.find((d) => hasEstimates(d) && d.category !== 'link');
     expect(est).toBeDefined();
     const issues = checkDiagram({ devices: [{ id: 'X1', type: est!.type, x: 0, y: 0 }], wires: [] }, lookup);
-    const mine = issues.filter((i) => i.devices.includes('X1'));
+    // 電線をつないでいない（未接続）という指摘は、機器の値によらないので、印を付けない
+    const mine = issues.filter((i) => i.devices.includes('X1') && i.rule !== 'unconnected' && i.rule !== 'device-unwired');
     if (mine.length) expect(mine.every((i) => i.estimated)).toBe(true);
+    expect(issues.filter((i) => i.rule === 'unconnected' || i.rule === 'device-unwired').some((i) => i.estimated)).toBe(false);
     const plain = checkDiagram(sampleDiagram, lookup).filter((i) => i.devices.includes('FAN1'));
     expect(plain.some((i) => i.estimated)).toBe(false);
   });

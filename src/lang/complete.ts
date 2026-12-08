@@ -19,7 +19,7 @@ import { allowableCurrent, WIRE_COLORS, WIRE_TYPES } from '../data/wires';
 import { resolveDevice, type ResolvedDevice } from '../devices/resolve';
 import { paramOptions, type DeviceDefinition, type TerminalDef } from '../devices/types';
 import { computeBus, effectiveParams } from '../model/bus';
-import { loadLogic, loadName } from '../check/logic';
+import { loadLogic, loadName, phaseTerminalsOf } from '../check/logic';
 import { buildModel } from '../check/model';
 import { controlName, createSimulator } from '../check/simulate';
 import { CABLE_WIRE_TYPE, type Diagram } from '../model/diagram';
@@ -63,7 +63,7 @@ interface Analysis {
   names: Set<string>;
   diagram: Diagram;
   /** 動きの期待に書けるもの（操作と、状態を見るもの）。使うときに求める */
-  expect?: { ops: CompletionItem[]; targets: { name: string; note: string; sixLead: boolean }[] };
+  expect?: { ops: CompletionItem[]; targets: { name: string; note: string; sixLead: boolean; threePhase?: boolean }[] };
 }
 
 /** 最大の候補数（一覧の描画が重くならないように） */
@@ -234,8 +234,9 @@ function expectNames(a: Analysis, lookup: DefLookup): NonNullable<Analysis['expe
   }
   const first = sim.start();
   const sixLead = new Set(logic.filter((l) => l.windings).map((l) => loadName(l)));
+  const threePhase = new Set(logic.filter((l) => l.load === 'motor' && !l.windings && phaseTerminalsOf(m.devices.get(l.device)?.def ?? {}).length).map((l) => l.device));
   const targets = [
-    ...first.loads.map((l) => ({ name: l.name, note: l.note, sixLead: sixLead.has(l.name) })),
+    ...first.loads.map((l) => ({ name: l.name, note: l.note, sixLead: sixLead.has(l.name), threePhase: threePhase.has(l.device) })),
     ...sim.safety.map((id) => ({ name: id, note: '安全機器（入っているか）', sixLead: false })),
     ...first.inputs.map((x) => ({ name: x.name, note: 'PLC の入力', sixLead: false })),
   ];
@@ -265,6 +266,7 @@ function completeExpect(source: string, offset: number, prefix: string, options:
     { label: 'on', detail: '電圧がかかる（PLC の入力は、信号が入る）' },
     { label: 'off', detail: '電圧がかからない' },
     ...(target?.sixLead ? [{ label: 'star', detail: 'スター結線で電圧がかかる' }, { label: 'delta', detail: 'デルタ結線で電圧がかかる' }] : []),
+    ...(target?.threePhase ? [{ label: 'forward', detail: '正転の向きで電圧がかかる（U・V・W に R・S・T の順）' }, { label: 'reverse', detail: '逆転の向きで電圧がかかる（2 相が入れ替わっている）' }] : []),
   ];
   return result(states.filter((s) => s.label.startsWith(word.toLowerCase())).map((s) => ({ ...s, kind: 'value' as const })));
 }

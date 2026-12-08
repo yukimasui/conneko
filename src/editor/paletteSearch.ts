@@ -235,6 +235,22 @@ export function score(d: DeviceDefinition, f: DeviceFamily, given: string[]): nu
   return total;
 }
 
+/**
+ * 検索語が、機器の種類の名前（ファミリーの名前・別名そのもの。「電磁接触器」「サーマルリレー」など）かどうかと、
+ * その語が、機種の説明文にしか出てこない（名前・型式・type には出てこない）かどうか。
+ * 種類の名前で引いたときに、説明文でその種類に触れているだけの別の種類（「電磁接触器」で、説明に電磁接触器と書いたモーター）を除くのに使う
+ */
+export function isFamilyWord(entries: Entry[], word: string): boolean {
+  const w = norm(word);
+  return !!w && entries.some((e) => norm(e.family.name) === w || e.family.keywords.some((k) => norm(k) === w));
+}
+export function onlyInDescription(d: DeviceDefinition, f: DeviceFamily, word: string): boolean {
+  const w = norm(word);
+  const words = [w, ...(SYNONYM_MAP.get(w) ?? [])];
+  const named = [`${f.name} ${f.keywords.join(' ')}`, d.name, d.model, d.type, CATEGORY_NAMES[d.category]].map(norm);
+  return !named.some((x) => words.some((a) => x.includes(a)));
+}
+
 /** 検索語に合うファミリーを、合う度合いの高い順に返す */
 export function searchEntries(entries: Entry[], given: string[]): Entry[] {
   const words = searchWords(given);

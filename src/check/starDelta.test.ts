@@ -412,11 +412,23 @@ describe('スターデルタ用のタイマー（スター用の接点・デル�
     const swapped = swap(swap(g8l, '304: TR1.5 -- MC8.21', '304: TR1.6 -- MC8.21'), '306: TR1.6 -- MC7.21', '306: TR1.5 -- MC7.21');
     expect(rules(swapped)).toEqual(['star-delta-direct']);
     const text = issue(swapped, 'star-delta-direct')!.message;
-    expect(text).toContain('デルタ用 MC8 のコイルの回路に、TR1 のスター用の接点（端子 8–5）が入っています');
-    expect(text).toContain('デルタ用の接点（端子 8–6）につなぎ替えます');
-    expect(text).toContain('スター用 MC7 のコイルの回路に、TR1 のデルタ用の接点（端子 8–6）が入っています');
+    // つなぎ替える電線（線番と両端）と、移す先の端子を言う。指摘の位置は、その電線
+    expect(text).toContain('デルタ用 MC8 のコイルの回路に、TR1 のスター用の接点（端子 8–5。電線 306（TR1.5 – MC7.21））が入っています');
+    expect(text).toContain('デルタ用の接点（端子 8–6）につなぎ替えます（電線の TR1 側を、端子 6 へ）');
+    expect(text).toContain('スター用 MC7 のコイルの回路に、TR1 のデルタ用の接点（端子 8–6。電線 304（TR1.6 – MC8.21））が入っています');
+    expect(text).toContain('スター用の接点（端子 8–5）につなぎ替えます（電線の TR1 側を、端子 5 へ）');
+    expect(issue(swapped, 'star-delta-direct')!.wires).toHaveLength(2);
     // 限時 a・b 接点の取り違え（ふつうのタイマー）の文は出さない
     expect(text).not.toContain('限時 b 接点');
+  });
+
+  it('コイルと並列の運転表示灯を、タイマーの接点の共通の端子から渡しても、「接点を通らない」とは言わない', () => {
+    // テンプレートの運転表示灯 PL3 は、主 MC6 のコイルと並列。渡りを、タイマーの接点の共通（端子 8）から取る
+    const lamp = swap(g8l, '303: PL3.X1 -- PB8.4 -- MC6.14 -- MC6.A1 -- TR1.7 -- TR1.8', '303: PB8.4 -- MC6.14 -- MC6.A1 -- TR1.7 -- TR1.8 -- PL3.X1');
+    expect(rules(lamp, ['error', 'warning', 'info']).filter((r) => r === 'contact-not-switching')).toEqual([]);
+    // 接点で入り切りされる負荷と並列でない表示灯（タイマーの接点の共通につなぎ、反対側は別の線）には、これまでどおり言う
+    const alone = swap(swap(g8l, '303: PL3.X1 -- PB8.4', '303: PB8.4'), '301: THR3.96 -- PB7.1', '301: THR3.96 -- PB7.1 -- PL3.X1');
+    expect(rules(alone, ['error', 'warning', 'info'])).toContain('contact-not-switching');
   });
 
   /** 15kW（定格 56A）のスターデルタ始動: 巻線の電流 32.3A。主・デルタ用は S-T50、スター用は S-T25、サーマルリレーは TH-T50 の 35A */

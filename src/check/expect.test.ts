@@ -149,7 +149,7 @@ expect "空" {
       [lineOf(src, 'expect "空"'), 'invalid-setting'],
     ]);
     expect(d[0].message).toContain('操作のあとに => と、そのあとの状態を書きます');
-    expect(d[1].message).toBe('MC1 の状態 入 は書けません（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線）');
+    expect(d[1].message).toBe('MC1 の状態 入 は書けません（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線、forward・reverse: 三相の電動機の正転・逆転）');
     expect(d[4].message).toContain('動きの期待「空」に、確かめる行がありません');
     expect(read(src).checked).toBe(false);
   });
@@ -185,7 +185,7 @@ expect "名前の誤り" {
     ]);
     expect(bad([{ name: 'a', steps: [{ do: [1], see: { MC1: '入' } }] }])).toEqual([
       ['settings.expect[0].steps[0].do', expect.stringContaining('do は、操作の配列')],
-      ['settings.expect[0].steps[0].see.MC1', 'MC1 の状態 入 は書けません（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線）'],
+      ['settings.expect[0].steps[0].see.MC1', 'MC1 の状態 入 は書けません（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線、forward・reverse: 三相の電動機の正転・逆転）'],
     ]);
     // do は空白で区切った文字列、状態は true / false でも読む
     const ok = read(JSON.stringify({ ...base, settings: { expect: [{ name: 'a', steps: [{ do: 'PB2 PB1', see: { MC1: false } }] }] } }));

@@ -75,6 +75,14 @@ export function windingsOf(def: { schematic?: { elements?: { kind: string; termi
   return e ? [0, 1, 2].map((i) => [e.terminals[i], e.terminals[i + 3]] as [string, string]) : [];
 }
 
+/**
+ * 三相の電動機の端子（U・V・W の順）。記号の要素 motor の端子が 3 つのもの。回る向き（正転・逆転）を、ここに来ている相の順で決める。
+ * 三相の電動機でない機器は空
+ */
+export function phaseTerminalsOf(def: { schematic?: { elements?: { kind: string; terminals: string[] }[] } }): string[] {
+  return def.schematic?.elements?.find((x) => x.kind === 'motor' && x.terminals.length === 3)?.terminals ?? [];
+}
+
 export type LoadKind = 'coil' | 'lamp' | 'motor' | 'buzzer' | 'other';
 
 const MAX_DEPTH = 12;
@@ -630,6 +638,11 @@ export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLo
     if (!l.actuator || (l.kind !== 'always' && l.kind !== 'when')) continue;
     if (l.kind === 'always' && contactors.has(l.device)) continue;
     const used = new Set(l.terms.flat().map((x) => x.id));
+    // 接点で入り切りされるほかの負荷（コイルなど）と、両方の端子が同じ線でつながっている（並列。コイルと並列の運転表示灯など）なら、
+    // 接点の端子は、渡りに借りているだけ（その負荷と一緒に入り切りされる）
+    const nets = new Set(l.terminals.map(root));
+    const parallel = (o: LoadLogic) => o.device !== l.device && o.kind === 'when' && o.terminals.length === l.terminals.length && o.terminals.every((k) => nets.has(root(k))) && new Set(o.terminals.map(root)).size === nets.size;
+    if (l.kind === 'when' && nets.size >= 2 && logic.some(parallel)) continue;
     for (const k of l.terminals) {
       const hit = (m.wiresAt.get(k) ?? [])
         .map((w) => (key(w.from.device, w.from.terminal) === k ? key(w.to.device, w.to.terminal) : key(w.from.device, w.from.terminal)))

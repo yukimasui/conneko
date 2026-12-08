@@ -391,6 +391,37 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
     }
   }
 
+  // --- 互いの b 接点でインタロックした 2 台の電磁接触器が、主回路では同じ線どうしをつないでいる（並列）: 逆転用で相を入れ替えていない ---
+  {
+    const poles = new Map<string, SwitchLink[]>();
+    for (const s of m.switchLinks) if (isMainPole(s)) poles.set(s.device, [...(poles.get(s.device) ?? []), s]);
+    const pairKey = (s: SwitchLink) => [root(s.a), root(s.b)].sort().join('|');
+    const coil = (id: string) => logic.find((l) => l.device === id && l.load === 'coil' && !l.part && l.kind === 'when');
+    /** そのコイルのどの経路にも、相手の b 接点が入っている */
+    const lockedBy = (id: string, other: string) => {
+      const row = coil(id);
+      return !!row && row.terms.length > 0 && row.terms.every((t) => t.some((x) => x.device === other && x.contact === 'b' && !x.actor && !x.timed));
+    };
+    const ids = [...poles].filter(([, links]) => links.length >= 3 && links.every((x) => root(x.a) !== root(x.b))).map(([id]) => id);
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        const [a, b] = [ids[i], ids[j]];
+        const ka = new Set(poles.get(a)!.map(pairKey));
+        const kb = new Set(poles.get(b)!.map(pairKey));
+        if (ka.size < 3 || ka.size !== kb.size || ![...ka].every((k) => kb.has(k))) continue;
+        if (!lockedBy(a, b) || !lockedBy(b, a)) continue;
+        push({
+          severity: 'warning',
+          rule: 'reverse-not-swapped',
+          message: `${a}・${b}: 互いの b 接点でインタロックしてありますが、主回路は 3 極とも同じ線どうしをつないでいます（2 台が並列）。どちらが入っても、電動機は同じ向きに回ります（正逆転の回路なら、逆転用の電磁接触器の二次側で、3 相のうち 2 相（R 相と T 相など）を入れ替えてつなぎます。向きは「動かして確かめる」に「正転」「逆転」と出ます）`,
+          devices: [a, b],
+          wires: [...new Set(poles.get(b)!.flatMap((x) => [...(m.wiresAt.get(x.a) ?? []), ...(m.wiresAt.get(x.b) ?? [])]).map((w) => w.id))],
+          key: `reverse-not-swapped:${a}:${b}`,
+        });
+      }
+    }
+  }
+
   // --- 安全出力（非常停止など）で電動機が切れるか ---
   const safetyContactors = new Set([...safetyDriven.values()].flat().filter((id) => mains.has(id)));
   if (!safetyContactors.size) return;

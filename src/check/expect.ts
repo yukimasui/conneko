@@ -10,7 +10,7 @@
  *   合わなかった行より後は動かさない（前提が崩れているので、1 つの期待につき最初の 1 行だけを知らせる）。
  */
 import type { ExpectCase, ExpectState } from '../model/diagram';
-import { internalLoadsOf, isMechanicalActor, loadLogic, loadName, windingsOf, type LoadLogic } from './logic';
+import { internalLoadsOf, isMechanicalActor, loadLogic, loadName, phaseTerminalsOf, windingsOf, type LoadLogic } from './logic';
 import { key, netIsWired, type DeviceInfo, type Model, type Push } from './model';
 import { createSimulator, findControl, MODE_NAMES, operate, parseOperation, splitOperation, startSession, type SimAction, type SimControl, type SimSession, type SimSnapshot, type Simulator } from './simulate';
 
@@ -40,12 +40,20 @@ export interface ExpectResult {
   steps: ExpectStepResult[];
 }
 
-const STATE_TEXT: Record<ExpectState, string> = { on: 'on（電圧がかかる）', off: 'off（電圧がかからない）', star: 'star（スター結線で電圧がかかる）', delta: 'delta（デルタ結線で電圧がかかる）' };
+const STATE_TEXT: Record<ExpectState, string> = {
+  on: 'on（電圧がかかる）',
+  off: 'off（電圧がかからない）',
+  star: 'star（スター結線で電圧がかかる）',
+  delta: 'delta（デルタ結線で電圧がかかる）',
+  forward: 'forward（正転の向きで電圧がかかる）',
+  reverse: 'reverse（逆転の向きで電圧がかかる）',
+};
+const DIRECTION_NAMES = { forward: '正転', reverse: '逆転' } as const;
 const INPUT_TEXT: Record<'on' | 'off', string> = { on: 'on（信号が入る）', off: 'off（信号が入らない）' };
 
 /** 状態を見るもの（負荷・PLC の入力・安全機器） */
 type Watch =
-  | { kind: 'load'; names: string[]; devices: string[]; windings: boolean }
+  | { kind: 'load'; names: string[]; devices: string[]; windings: boolean; threePhase: boolean }
   | { kind: 'input'; name: string; device: string }
   | { kind: 'safety'; id: string };
 
@@ -59,13 +67,15 @@ export function runExpect(m: Model, cases: ExpectCase[], logic: LoadLogic[] = lo
   if (!cases.length) return [];
   const first = sim.start();
   const sixLead = new Set(logic.filter((l) => l.windings).map((l) => loadName(l)));
+  /** 三相の電動機（U・V・W の 3 端子。回る向きを forward・reverse で書ける） */
+  const threePhase = new Set(logic.filter((l) => l.load === 'motor' && !l.windings && phaseTerminalsOf(m.devices.get(l.device)?.def ?? {}).length).map((l) => l.device));
 
   const watchOf = (name: string): Watch | undefined => {
     const byName = first.loads.filter((l) => l.name === name);
     const loose = byName.length ? byName : first.loads.filter((l) => same(l.name, name));
     // 機器名で書いたとき: その機器の負荷（機器の中にいくつかあるときは、どれかに電圧がかかっていれば on）
     const loads = loose.length ? loose : first.loads.filter((l) => same(l.device, name));
-    if (loads.length) return { kind: 'load', names: loads.map((l) => l.name), devices: [...new Set(loads.map((l) => l.device))], windings: loads.some((l) => sixLead.has(l.name)) };
+    if (loads.length) return { kind: 'load', names: loads.map((l) => l.name), devices: [...new Set(loads.map((l) => l.device))], windings: loads.some((l) => sixLead.has(l.name)), threePhase: loads.some((l) => threePhase.has(l.device)) };
     const input = first.inputs.find((x) => x.name === name) ?? first.inputs.find((x) => same(x.name, name));
     if (input) return { kind: 'input', name: input.name, device: input.device };
     const safety = sim.safety.find((id) => same(id, name));
@@ -99,9 +109,11 @@ export function runExpect(m: Model, cases: ExpectCase[], logic: LoadLogic[] = lo
       const loads = snap.loads.filter((l) => w.names.includes(l.name));
       const on = loads.filter((l) => l.on);
       const mode = on.find((l) => l.mode)?.mode;
-      const ok = want === 'on' ? on.length > 0 : want === 'off' ? on.length === 0 : mode === want;
+      const direction = on.find((l) => l.direction)?.direction;
+      const ok = want === 'on' ? on.length > 0 : want === 'off' ? on.length === 0 : want === 'forward' || want === 'reverse' ? direction === want : mode === want;
       if (ok) return undefined;
-      const now = on.length ? `電圧がかかっています${mode ? `（${MODE_NAMES[mode]}）` : ''}` : '電圧がかかっていません';
+      const how = mode ? MODE_NAMES[mode] : direction ? DIRECTION_NAMES[direction] : want === 'forward' || want === 'reverse' ? '3 相がそろっていないので、向きは決まりません' : '';
+      const now = on.length ? `電圧がかかっています${how ? `（${how}）` : ''}` : '電圧がかかっていません';
       return `${name} は ${STATE_TEXT[want]}のはずですが、${now}`;
     }
     if (w.kind === 'input') {
@@ -134,6 +146,8 @@ export function runExpect(m: Model, cases: ExpectCase[], logic: LoadLogic[] = lo
           invalid.push(`"${name}" は、状態を見られるもの（電線をつないだコイル・表示灯・電磁弁・電動機と、PLC の入力）にありません。この図面で書けるもの: ${all.length ? `${all.slice(0, 30).join('・')}${all.length > 30 ? ' …' : ''}` : 'なし'}`);
         } else if ((want === 'star' || want === 'delta') && !(watch.kind === 'load' && watch.windings)) {
           invalid.push(`${name} は 6 本出しの電動機ではないので、${want} は書けません（on か off を書きます）`);
+        } else if ((want === 'forward' || want === 'reverse') && !(watch.kind === 'load' && watch.threePhase)) {
+          invalid.push(`${name} は三相の電動機（端子 U・V・W）ではないので、${want} は書けません（on か off を書きます。6 本出しの電動機は star・delta）`);
         } else sees.push({ name, watch, want });
       }
       if (!Object.keys(step.see).length) invalid.push('操作のあとの状態が書かれていません（PB2 => MC1 on のように、=> のあとに「名前 状態」を書きます）');
@@ -228,8 +242,8 @@ export function checkExpect(m: Model, push: Push, cases: ExpectCase[] | undefine
   });
 }
 
-/** 状態の書き方（電圧がかかっていなければ off。6 本出しの電動機は、結線が分かれば star・delta） */
-const stateOfLoad = (l: { on: boolean; mode?: string }): ExpectState => (!l.on ? 'off' : l.mode === 'star' || l.mode === 'delta' ? l.mode : 'on');
+/** 状態の書き方（電圧がかかっていなければ off。6 本出しの電動機は、結線が分かれば star・delta。正逆転できる電動機は、向きが分かれば forward・reverse） */
+const stateOfLoad = (l: { on: boolean; mode?: string }): ExpectState => (!l.on ? 'off' : l.mode === 'star' || l.mode === 'delta' || l.mode === 'forward' || l.mode === 'reverse' ? l.mode : 'on');
 
 /**
  * 画面で行った操作と、その結果を、動きの期待にする（「この動きでよい」と確かめた人が、図面に残す）。

@@ -255,21 +255,35 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
       // スターデルタ用のタイマー（スター用の接点 = 計時中だけ閉じる a 接点、デルタ用の接点 = 限時 a 接点）: 2 つの接点の取り違え
       const isInterval = (lit: LogicLiteral) => lit.id.includes(':interval:');
       /** そのタイマーの、スター用（interval）・デルタ用（on-delay）の接点 */
-      const sdContact = (device: string, timed: 'interval' | 'on-delay') => {
-        const x = m.switchLinks.find((y) => y.device === device && y.link.timed === timed && m.switchLinks.some((z) => z.device === device && z.link.timed === 'interval'));
-        const idOf = (k: string) => m.terminals.get(k)?.terminal.id ?? k;
-        return x ? `（端子 ${idOf(x.a)}–${idOf(x.b)}）` : '';
-      };
+      const idOf = (k: string) => m.terminals.get(k)?.terminal.id ?? k;
       const isStarDeltaTimer = (device: string) => m.switchLinks.some((z) => z.device === device && z.link.timed === 'interval');
+      const sdLink = (device: string, timed: 'interval' | 'on-delay') => (isStarDeltaTimer(device) ? m.switchLinks.find((y) => y.device === device && y.link.timed === timed) : undefined);
+      const sdContact = (device: string, timed: 'interval' | 'on-delay') => {
+        const x = sdLink(device, timed);
+        return x ? `端子 ${idOf(x.a)}–${idOf(x.b)}` : '';
+      };
+      /** 取り違えた接点につないだ電線（その接点だけの端子につないだもの）と、移す先の端子 */
+      const sdMove = (device: string, from: 'interval' | 'on-delay', to: 'interval' | 'on-delay') => {
+        const x = sdLink(device, from);
+        const y = sdLink(device, to);
+        const own = (p: SwitchLink, q: SwitchLink) => [p.a, p.b].find((k) => k !== q.a && k !== q.b);
+        const at = x && y ? own(x, y) : undefined;
+        const dest = x && y ? own(y, x) : undefined;
+        const ws = at ? (m.wiresAt.get(at) ?? []) : [];
+        wires.push(...ws.map((w) => w.id));
+        return { here: ws.length ? `。電線 ${ws.map(wireName).join('・')}` : '', move: ws.length && dest ? `（電線の ${device} 側を、端子 ${idOf(dest)} へ）` : '' };
+      };
       for (const d of delta)
         for (const lit of [...new Map(timedIn(d).filter(isInterval).map((x) => [x.id, x])).values()]) {
           if (timedIn(d).some((x) => x.device === lit.device && !isInterval(x))) continue;
-          out.push(`デルタ用 ${d} のコイルの回路に、${lit.device} のスター用の接点${sdContact(lit.device, 'interval')}が入っています（電圧がかかると閉じ、時間がたつと開く接点なので、起動と同時に ${d} が入ります）。デルタ用の接点${sdContact(lit.device, 'on-delay')}につなぎ替えます`);
+          const t = sdMove(lit.device, 'interval', 'on-delay');
+          out.push(`デルタ用 ${d} のコイルの回路に、${lit.device} のスター用の接点（${sdContact(lit.device, 'interval')}${t.here}）が入っています（電圧がかかると閉じ、時間がたつと開く接点なので、起動と同時に ${d} が入ります）。デルタ用の接点（${sdContact(lit.device, 'on-delay')}）につなぎ替えます${t.move}`);
         }
       for (const d of star)
         for (const lit of [...new Map(timedIn(d).filter((x) => !isInterval(x) && x.contact === 'a' && isStarDeltaTimer(x.device)).map((x) => [x.id, x])).values()]) {
           if (timedIn(d).some((x) => x.device === lit.device && isInterval(x))) continue;
-          out.push(`スター用 ${d} のコイルの回路に、${lit.device} のデルタ用の接点${sdContact(lit.device, 'on-delay')}が入っています（時間がたつまで開いている接点なので、起動のときに ${d} が入りません）。スター用の接点${sdContact(lit.device, 'interval')}につなぎ替えます`);
+          const t = sdMove(lit.device, 'on-delay', 'interval');
+          out.push(`スター用 ${d} のコイルの回路に、${lit.device} のデルタ用の接点（${sdContact(lit.device, 'on-delay')}${t.here}）が入っています（時間がたつまで開いている接点なので、起動のときに ${d} が入りません）。スター用の接点（${sdContact(lit.device, 'interval')}）につなぎ替えます${t.move}`);
         }
       for (const d of delta)
         for (const lit of timedOf(d, 'b')) {

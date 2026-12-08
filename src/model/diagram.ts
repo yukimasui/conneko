@@ -100,8 +100,8 @@ export interface OperationStep {
   off?: string[];
 }
 
-/** 「動きの期待」で書ける状態（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線） */
-export const EXPECT_STATES = ['on', 'off', 'star', 'delta'] as const;
+/** 「動きの期待」で書ける状態（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線、forward・reverse: 三相の電動機の回る向き） */
+export const EXPECT_STATES = ['on', 'off', 'star', 'delta', 'forward', 'reverse'] as const;
 export type ExpectState = (typeof EXPECT_STATES)[number];
 
 /** 動きの期待の 1 行（操作と、そのあとの状態） */
@@ -359,7 +359,7 @@ export function renameOperationDevice(settings: DiagramSettings, from: string, t
   return { ...settings, operation: settings.operation.map((s) => (s.off?.includes(from) ? { ...s, off: s.off.map((d) => (d === from ? to : d)) } : s)) };
 }
 
-/** 状態の値（"on"・"off"・"star"・"delta"。true / false は on / off として読む）。読めなければ undefined */
+/** 状態の値（"on"・"off"・"star"・"delta"・"forward"・"reverse"。true / false は on / off として読む）。読めなければ undefined */
 export function expectStateOf(v: unknown): ExpectState | undefined {
   if (v === true) return 'on';
   if (v === false) return 'off';
