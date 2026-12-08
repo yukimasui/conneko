@@ -61,6 +61,8 @@ export function buildMsT20Frame(spec: MsT20FrameSpec): DeviceDefinition {
     maker: '三菱電機',
     category: 'contactor',
     description: spec.description,
+    // 直流操作形（SD-T）のコイルは、サージ吸収素子を内蔵しているものとして扱う（外付けのサージキラーを促さない）
+    ...(spec.coil === 'DC24V' ? { coilSurgeSuppressed: true, estimated: 'コイルのサージ吸収素子の内蔵は推定（直流操作形は PLC のトランジスタ出力で直接駆動できる、という資料の記述から。内蔵と明記した箇所は未確認）' } : {}),
     labelPrefix: 'MC',
     width: W,
     height: H,

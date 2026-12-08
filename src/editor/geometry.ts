@@ -99,6 +99,7 @@ export function wireLayout(
     };
     const s = end(a, sideOf(a, b, w.fromSide));
     const t = end(b, sideOf(b, a, w.toSide));
+    const box = (me: NonNullable<typeof a>) => ({ x: me.n.x, y: me.n.y, w: me.rd.width, h: me.rd.height });
     geometry.set(w.id, {
       sStub: s.stub,
       tStub: t.stub,
@@ -106,11 +107,13 @@ export function wireLayout(
       tSide: t.side,
       sCenter: { x: a.x, y: a.y },
       tCenter: { x: b.x, y: b.y },
+      sBox: box(a),
+      tBox: box(b),
       sConnector: s.connector,
       tConnector: t.connector,
       ...(a.t.air?.male || b.t.air?.male ? { direct: true } : {}),
     });
-    inputs.push({ id: w.id, sx: a.x, sy: a.y, sSide: s.side, sStub: s.stub, tx: b.x, ty: b.y, tSide: t.side, tStub: t.stub, manual: !!w.bend || !!w.route });
+    inputs.push({ id: w.id, sx: a.x, sy: a.y, sSide: s.side, sStub: s.stub, tx: b.x, ty: b.y, tSide: t.side, tStub: t.stub, sBox: box(a), tBox: box(b), manual: !!w.bend || !!w.route });
   }
   return { geometry, lanes: assignLanes(inputs) };
 }
@@ -126,6 +129,8 @@ export function wirePoints(w: LayoutWire, geo: WireGeometry, lanes: Map<string, 
     tSide: geo.tSide,
     sStub: geo.sStub,
     tStub: geo.tStub,
+    sBox: geo.sBox,
+    tBox: geo.tBox,
   };
   if (w.route) return manualRoute(ends, w.route).points;
   const bend = w.bend ?? 0;

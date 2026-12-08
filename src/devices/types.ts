@@ -361,8 +361,11 @@ export interface InternalLink {
    * （EMGout → ティーチングボックスの非常停止接点 → 外の非常停止スイッチ → EMGin のように、機器の中を通るループ）
    */
   safetyContact?: boolean;
-  /** 限時接点（タイマーの接点）。on-delay は動作が遅れる（限時動作）、off-delay は復帰が遅れる（限時復帰） */
-  timed?: 'on-delay' | 'off-delay';
+  /**
+   * 限時接点（タイマーの接点）。on-delay は動作が遅れる（限時動作）、off-delay は復帰が遅れる（限時復帰）、
+   * interval は計時している間だけ動作する（通電で動作し、設定時間がたつと戻る。スターデルタ用タイマーのスター用の接点）
+   */
+  timed?: 'on-delay' | 'off-delay' | 'interval';
   /**
    * セレクタスイッチの a 接点が閉じる位置（つまみの位置の名前。例: ['2']）。短絡の状態検査では位置ごとに 1 つずつ動作させる
    * （3 ノッチの左右の接点が同時に閉じたとはみなさない）
@@ -489,7 +492,7 @@ export interface BusSpec {
       emptySlot?: number;
       /**
        * 番号が親の設定で決まり、ここでは連結順の相対番号を付ける場合 true（KV-EC01 の PDO 割付など）。
-       * 装着したユニットの先頭番号（params の ioIn / ioOut）を手で指定でき、そのユニットから後ろは指定した番号から続けて数える
+       * 装着したユニットの先頭番号（パラメータの ioIn / ioOut）を手で指定でき、そのユニットから後ろは指定した番号から続けて数える
        */
       relative?: boolean;
     };
@@ -507,13 +510,13 @@ export interface BusSpec {
     fromUnits?: (units: { type: string; def: DeviceDefinition; params: ParamValues }[]) => ParamValues;
     /**
      * 通信タイプ（シリアル伝送）のマニホールド: SI ユニットの出力を、装着した電磁弁のソレノイドへ連の順に割り付ける（src/model/bus.ts）。
-     * 出力番号は 0 から、連 1（D 側）から順に、各連の A 側・B 側の順に数える。割り付けた番号は連の params の solA / solB に入る。
+     * 出力番号は 0 から、連 1（D 側）から順に、各連の A 側・B 側の順に数える。割り付けた番号は連のパラメータの solA / solB に入る。
      * 連のソレノイドの数は、連の機器の pneumatic.valve.operators（'solenoid' の数）で数える
      */
     serial?: SerialOutputSpec;
     /**
      * プラグイン形（一括配線）のマニホールド: 親のコネクタ（D サブ・フラットケーブル）のピンを、装着した電磁弁のソレノイドへ連の順に割り付ける
-     * （src/model/bus.ts）。割り付けたピン番号は連の params の solA / solB に、ピンの割付けは親の params の plugInMap に入る。
+     * （src/model/bus.ts）。割り付けたピン番号は連のパラメータの solA / solB に、ピンの割付けは親のパラメータの plugInMap に入る。
      * ソレノイドのコイルは親のピン（受電端子）として書く（連の弁は電気の端子を持たない）
      */
     plugIn?: PlugInWiringSpec;
@@ -530,7 +533,7 @@ export interface BusSpec {
    */
   feeds?: string[];
   /**
-   * 入出力の点数と番号の表し方。装着すると params の ioIn / ioOut（先頭番号の点数）が自動で決まる。
+   * 入出力の点数と番号の表し方。装着するとパラメータの ioIn / ioOut（先頭番号の点数）が自動で決まる。
    * reserve は入出力ではなく番号を占有するだけの点数（KV-XH04ML のように内部リレーを占有するユニット）。入力の後ろに数える
    */
   io?: { inputs?: number; outputs?: number; reserve?: number; format: IoFormat };
@@ -709,6 +712,27 @@ export interface DeviceDefinition {
    * 書いた機器（または説明・端子の説明に「推定」とある機器）は、画面・部品表・チェック結果に「推定を含む」と表示する
    */
   estimated?: string;
+  /**
+   * サージ吸収素子（サージキラー。コイルに並列につないで、切ったときのサージ電圧を吸収する部品）。
+   * チェックは、コイルの両端につないであれば「サージキラーあり」とみなす
+   */
+  surgeAbsorber?: boolean;
+  /**
+   * コイルのサージ吸収素子を内蔵している（外付けのサージキラーが要らない）。メーカーの資料で確かめた機器だけに書く。
+   * 省略した機器でも、説明（description）に「サージ電圧保護回路付き」「サージキラー付き」「サージ吸収ダイオード付き」と書いてあれば内蔵とみなす（src/devices/surge.ts）
+   */
+  coilSurgeSuppressed?: boolean;
+  /**
+   * サーマルリレーを二次側に直結できる（組み合わせる）電磁接触器の形名（例: ['S-T10', 'S-T12']）。メーカーの資料にあるものだけを書く。
+   * 同じメーカーの、ここにない形名の電磁接触器に直接つなぐと、注意を出す（overload-pairing）
+   */
+  mountsOn?: string[];
+  /**
+   * 電源をもらって、外のもの（液面・温度・圧力など）を検出し、その結果で接点を開閉する機器が、検出するもの（例: '液面が上限に達する'）。
+   * 書いた機器の接点は、コイルで動くリレーの接点ではなく、検出で動く接点として扱う
+   * （「電源を入れると同時に励磁される」と言わない。動かして確かめるときは、検出する・しないを人が切り換える）
+   */
+  detects?: string;
   /** 展開図の記号に切り出すときの補足（自動の切り出しで決めきれない機器だけに書く。src/schematic/elements.ts） */
   schematic?: SchematicHint;
   /**
@@ -854,8 +878,18 @@ export interface SchematicHint {
   earthLeakage?: boolean;
   /** 保護の経路（protects）をヒューズの記号で描く（ヒューズホルダ。分類は breaker のまま） */
   fuse?: boolean;
-  /** 明示する要素（コイル・表示灯・電動機・ブザー）。ここに書いた端子は自動の切り出しに使わない */
+  /**
+   * 明示する要素（コイル・表示灯・電動機・ブザー）。ここに書いた端子は自動の切り出しに使わない。
+   * 電動機（motor）の端子は 2 つ（単相）・3 つ（三相）・6 つ（三相の 6 本出し。巻線 i は terminals[i]–terminals[i + 3]。U1・V1・W1・U2・V2・W2 の順に書く）
+   */
   elements?: { kind: 'coil' | 'lamp' | 'motor' | 'buzzer'; terminals: string[] }[];
+  /**
+   * 切り換えスイッチのつまみの位置の名前（左から順。接点が 1 つも閉じない位置（3 ノッチの中央など）も含める）。
+   * 動きの確認では、ここに書いた位置を選べる。省略すると、接点の positions に出てくる位置だけ
+   */
+  positions?: string[];
+  /** 動きの確認を始めるときのつまみの位置（省略すると positions の先頭） */
+  home?: string;
 }
 
 export type ParamValues = Record<string, number | string>;

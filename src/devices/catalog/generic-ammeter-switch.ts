@@ -53,7 +53,7 @@ const def: DeviceDefinition = {
     { id: 'A2', hint: '電流計 l', note: '電流計の l へ', x: XS[4], y: TY, side: 'bottom', role: 'signal' },
   ],
   links,
-  schematic: { actuator: 'selector' },
+  schematic: { actuator: 'selector', positions: ['OFF', 'R', 'S', 'T'] },
 };
 
 export default def;

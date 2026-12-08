@@ -1,0 +1,42 @@
+// PLC の入力を入出力番号で書く例（KEYENCE KV-8000 + 32 点入力ユニット + MIL 34 極の変換端子台）
+// 確かめ方: npm run cnk -- check examples/plc-io.cnk
+//
+// 入力ユニットの入出力番号（R000 など）はコネクタのピンにあり、電線はケーブルでつないだ変換端子台の端子につなぐ。
+// IN1.R000 のように入出力番号で書くと、その番号のピンと導通する端子台の端子（ここでは TB1 の端子）になる。
+// 親の名前で PLC1.R001 と書いてもよい（装着したユニットから探す）。図面データには正式な端子 ID（TB1.1 など）が入る。
+PS1  = generic.power-source.1p100v
+CP1  = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+PSU1 = generic.psu.dc24v
+PLC1 = keyence.kv-8000.cpu {
+  IN1 = keyence.kv-c32xc.input
+}
+TB1  = generic.mil-terminal-block.34p
+PH1  = keyence.pz-g41 "ワーク検出"
+PH2  = keyence.pz-g41 "ワーク到着"
+
+comment IN1.R000 "PH1 ワーク検出"
+comment PLC1.R001 "PH2 ワーク到着"
+
+wire KIV 1.25sq black {
+  [L, N]:   PS1.[L, N]  -- CP1.[1, 3]
+  [L1, N1]: CP1.[2, 4]  -- PSU1.[L, N]
+}
+E: PS1.PE -- PSU1.PE -- PLC1.FG  green 2sq
+
+// DC24V は、電源の端子からリンク <P24>・<N24> にして配る（センサーのリード線は中継点にしない。1 本ずつリンクから取る）
+wire KIV 0.75sq blue {
+  P24: PSU1.+V1 -- <P24>
+  N24: PSU1.-V1 -- <N24>
+  P24: <P24> -- PLC1.24V+
+  N24: <N24> -- PLC1.24V-
+  P24: <P24> -- IN1.COM0
+  P24: <P24> -- PH1.BN
+  N24: <N24> -- PH1.BU
+  P24: <P24> -- PH2.BN
+  N24: <N24> -- PH2.BU
+  R000: PH1.BK -- IN1.R000
+  R001: PH2.BK -- PLC1.R001
+}
+
+// MIL ケーブル（入出力番号で書いた電線より後ろに書いてもよい）
+CBL1: IN1.CN1 -- TB1.CN

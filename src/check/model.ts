@@ -10,6 +10,7 @@ import { connectorsMate, resolveDevice, type ResolvedAccept, type ResolvedDevice
 import { resolveNum, type Conductor, type ConnectorSpec, type DeviceDefinition, type InternalLink, type PowerSystem, type TerminalDef } from '../devices/types';
 import { computeBus, effectiveParams, fedUnitLoad, type BusLayout } from '../model/bus';
 import type { Diagram, DiagramDevice, DiagramWire } from '../model/diagram';
+import { wireName } from './wireName';
 
 export type Severity = 'error' | 'warning' | 'info';
 
@@ -24,6 +25,18 @@ export interface CheckIssue {
   wires: string[];
   /** 推定の値を含む機器定義が関わる指摘 */
   estimated?: boolean;
+  /** 電線の属性を変えれば直る指摘の、直し方（wires の電線に当てる。画面の「直す」と、引いた電線の自動の色・太さに使う） */
+  fix?: WireFix;
+  /** 「動きの期待」（settings.expect）の指摘の、期待と操作の番号（0 から。書いた行に戻すのに使う） */
+  expect?: { case: number; step: number };
+}
+
+/** 電線の属性の直し方 */
+export interface WireFix {
+  /** ボタンに出す文（例: 「青にする」） */
+  label: string;
+  color?: string;
+  sizeSq?: number;
 }
 
 export type IssueInput = Omit<CheckIssue, 'key'> & { key?: string };
@@ -132,6 +145,32 @@ export interface Model {
   /** all の電位 */
   potentialOf(k: string): Potential;
   bus: BusLayout;
+}
+
+/**
+ * 名前の並びを短く書く。末尾の数字が続くもの（R002・R003・R004）は「R002〜R004」にまとめる。並びは、名前の順
+ */
+export function runsOf(names: string[]): string[] {
+  const sorted = [...names].sort((a, b) => a.localeCompare(b, 'ja', { numeric: true }));
+  const out: string[] = [];
+  let run: string[] = [];
+  // 3 個以上続いたら「〜」でまとめる（2 個は、そのまま並べる）
+  const flush = () => {
+    if (run.length >= 3) out.push(`${run[0]}〜${run[run.length - 1]}`);
+    else out.push(...run);
+    run = [];
+  };
+  const next = (a: string, b: string) => {
+    const ma = /^(.*?)(\d+)$/.exec(a);
+    const mb = /^(.*?)(\d+)$/.exec(b);
+    return !!ma && !!mb && ma[1] === mb[1] && ma[2].length === mb[2].length && Number(mb[2]) === Number(ma[2]) + 1;
+  };
+  for (const n of sorted) {
+    if (run.length && !next(run[run.length - 1], n)) flush();
+    run.push(n);
+  }
+  flush();
+  return out;
 }
 
 /** 通信方式の表示名（チェック結果に出す） */
@@ -294,7 +333,7 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
       push({
         severity: 'error',
         rule: 'unknown-terminal',
-        message: `電線 ${w.id}: 接続先 ${bad.map((r) => `${r.device}.${r.terminal}`).join(', ')} が存在しません`,
+        message: `電線 ${wireName(w)}: 接続先 ${bad.map((r) => `${r.device}.${r.terminal}`).join(', ')} が存在しません`,
         devices: bad.map((r) => r.device).filter((d) => devices.has(d)),
         wires: [w.id],
       });
@@ -313,7 +352,7 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
       push({
         severity: 'error',
         rule: 'air-electric-mismatch',
-        message: `${w.id}: エアのポート ${air.device}.${air.terminal} と電気の端子 ${elec.device}.${elec.terminal} がつながっています`,
+        message: `電線 ${wireName(w)}: エアのポート ${air.device}.${air.terminal} と電気の端子 ${elec.device}.${elec.terminal} がつながっています`,
         devices: [w.from.device, w.to.device],
         wires: [w.id],
       });
@@ -334,7 +373,7 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
           push({
             severity: 'warning',
             rule: 'protocol-mismatch',
-            message: `ケーブル ${w.id}: ${w.from.device}.${w.from.terminal}（${protocolNames(a.protocols)}）と ${w.to.device}.${w.to.terminal}（${protocolNames(b.protocols)}）に共通の通信方式がありません`,
+            message: `ケーブル ${wireName(w)}: ${w.from.device}.${w.from.terminal}（${protocolNames(a.protocols)}）と ${w.to.device}.${w.to.terminal}（${protocolNames(b.protocols)}）に共通の通信方式がありません`,
             devices: [w.from.device, w.to.device],
             wires: [w.id],
           });
@@ -345,8 +384,8 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
           rule: 'connector-mismatch',
           message:
             a && b
-              ? `ケーブル ${w.id}: コネクタの種類が違います（${a.kind} と ${b.kind}）`
-              : `電線 ${w.id}: コネクタ（${(a ?? b)!.kind}）には同じ種類のコネクタからケーブルでつなぎます`,
+              ? `ケーブル ${wireName(w)}: コネクタの種類が違います（${a.kind} と ${b.kind}）`
+              : `電線 ${wireName(w)}: コネクタ（${(a ?? b)!.kind}）には同じ種類のコネクタからケーブルでつなぎます`,
           devices: [w.from.device, w.to.device],
           wires: [w.id],
         });
@@ -417,11 +456,10 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
       push({ severity: 'warning', rule: 'link-unwired', message: `${device.id}: ${def.name}「${name}」に${what}がつながっていません`, devices: [device.id], wires: [] });
     }
   }
+  // 相手のないリンク（名前が 1 か所だけ）。警告にするか注意にまとめるかは、電路ができてから決める（下）
+  const lone: { id: string; name: string; kind: string; key: string }[] = [];
   for (const { name, kind, keys: ks } of linkNets.values()) {
-    if (ks.length === 1) {
-      const id = ks[0].split(':')[0];
-      push({ severity: 'warning', rule: 'link-alone', message: `${id}: ${kind}「${name}」の相手がありません（同じ名前の${kind}を置きます）`, devices: [id], wires: [] });
-    }
+    if (ks.length === 1) lone.push({ id: ks[0].split(':')[0], name, kind, key: ks[0] });
     // 通信ポートのネットワーク: 同じ名前のリンクにケーブルでつないだポートどうしの通信方式を確かめる
     const ports = ks.flatMap((lk) =>
       cables
@@ -475,8 +513,94 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
 
   const fixedMembers = groupMembers(fixed, terminals.keys());
   const allMembers = groupMembers(all, terminals.keys());
+
+  // 相手のないリンク: つないだ先が「出す側」なら、予備として注意 1 件にまとめる。出す側とは、電源が来ている線（ほかの回路へ渡す取り出し口）と、
+  // 端子台・PLC の入出力点だけにつないだもの（予備の入出力）。それ以外（つながる相手を待つ負荷・センサーなどが先にある）は、
+  // 名前の書き違いのおそれがあるので 1 件ずつ警告する
+  // 電源が来ているかは、常時導通と、開閉する接点（接触器の主接点・リレーの接点など）を閉じた電路でたどる。
+  // 信号の端子（センサー・PLC の出力のトランジスタなど）は通らない（NPN 出力の先を「0V の取り出し口」とはみなさない）
+  let powered: { uf: UnionFind; members: Map<string, string[]> } | undefined;
+  const poweredGroups = () => {
+    if (powered) return powered;
+    const uf = new UnionFind();
+    for (const k of terminals.keys()) uf.union(k, fixed.find(k));
+    const isSignal = (k: string) => terminals.get(k)?.terminal.role === 'signal';
+    for (const s of switchLinks) if (!isSignal(s.a) && !isSignal(s.b)) uf.union(s.a, s.b);
+    powered = { uf, members: groupMembers(uf, terminals.keys()) };
+    return powered;
+  };
+  const isSpare = (k: string) => {
+    const { uf, members: groups } = poweredGroups();
+    const members = (groups.get(uf.find(k)) ?? []).filter((x) => x !== k);
+    if (members.some((x) => supplies.get(x)?.kind === 'power')) return true;
+    return (
+      members.length > 0 &&
+      members.every((x) => {
+        const info = terminals.get(x);
+        return !!info && (info.terminal.role === 'pass' || info.def.category === 'plc');
+      })
+    );
+  };
+  const spares = lone.filter((l) => isSpare(l.key));
+  for (const l of lone) {
+    if (spares.includes(l)) continue;
+    push({
+      severity: 'warning',
+      rule: 'link-alone',
+      message: `${l.id}: ${l.kind}「${l.name}」の相手がありません（同じ名前の${l.kind}を、つなぐ相手の端子にも付けます。画面では、端子から電線を引いて何もないところで離すと選べます。配線言語では、相手の側にも <${l.name}> と書きます）`,
+      devices: [l.id],
+      wires: [],
+    });
+  }
+  if (spares.length) {
+    push({
+      severity: 'info',
+      rule: 'link-alone',
+      message: `相手のないリンク ${spares.length} 個: ${runsOf(spares.map((l) => l.name)).join('、')}（電源の取り出し口や、予備の入出力なら、このままでかまいません。つなぐときは、相手の端子にも同じ名前のリンクを付けます）`,
+      devices: spares.map((l) => l.id),
+      wires: [],
+      key: 'link-alone:spare',
+    });
+  }
   const name = (k: string) => terminalName(model, k);
   const potentials = new Map<string, Potential>();
+  /**
+   * 接点・出力をすべて閉じると電源どうしがつながる範囲（正逆転・スターデルタの主回路など。同時には閉じない接点で、相が入れ替わる）の電位。
+   * 常時導通のまとまりから、閉じる接点の数がいちばん少なく届く電源で決める（電磁接触器の一次側は、接点を通らずに届く相。
+   * 二次側は、接点 1 つで届く相）。同じ近さで別々の電源に届くところ（相を入れ替えた先など）は、決められないので conflict のまま
+   */
+  const nearest = new Map<string, Potential>();
+  let switchNext: Map<string, string[]> | undefined;
+  const nearestPotential = (k: string): Potential => {
+    const start = fixed.find(k);
+    const hit = nearest.get(start);
+    if (hit) return hit;
+    if (!switchNext) {
+      switchNext = new Map();
+      for (const s of switchLinks) {
+        const [a, b] = [fixed.find(s.a), fixed.find(s.b)];
+        if (a === b) continue;
+        switchNext.set(a, [...(switchNext.get(a) ?? []), b]);
+        switchNext.set(b, [...(switchNext.get(b) ?? []), a]);
+      }
+    }
+    let p: Potential = { kind: 'conflict' };
+    const seen = new Set([start]);
+    let level = [start];
+    while (level.length) {
+      const found = level.flatMap((n) => (fixedMembers.get(n) ?? []).flatMap((x) => supplies.get(x) ?? []));
+      if (found.length) {
+        const c = classifySupplies(found, name);
+        if (c.kind === 'ok') p = { kind: 'ok', supply: c.supply, ...(c.bonded ? { bonded: c.bonded } : {}) };
+        break;
+      }
+      const next: string[] = [];
+      for (const n of level) for (const x of switchNext.get(n) ?? []) if (!seen.has(x)) (seen.add(x), next.push(x));
+      level = next;
+    }
+    nearest.set(start, p);
+    return p;
+  };
   const model: Model = {
     diagram,
     devices,
@@ -503,7 +627,7 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
         p = c.kind === 'ok' ? { kind: 'ok', supply: c.supply, ...(c.bonded ? { bonded: c.bonded } : {}) } : c;
         potentials.set(g, p.kind === 'conflict' ? { kind: 'conflict' } : p);
       }
-      return p.kind === 'conflict' ? { kind: 'conflict' } : p;
+      return p.kind === 'conflict' ? nearestPotential(k) : p;
     },
     bus,
   };

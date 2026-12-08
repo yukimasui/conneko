@@ -90,6 +90,8 @@ export function buildSrT5(arr: SrT5Arrangement, coil: CoilKind = 'AC200V'): Devi
       `${dc ? 'A1(+)-A2(−) に DC24V を加えると' : 'A1-A2 にコイル電圧を加えると'} a 接点が閉じ、b 接点が開く。` +
       '接点定格は AC-15 AC240V 3A・DC-13 DC24V 3A（Ith 10A）。' +
       '電磁接触器と同じ外形・操作感の制御用リレーで、シーケンス回路の自己保持・インタロック・信号の分配に使う。前面に補助接点ユニット UT-AX を付けて最大 9 極にできる（この定義には含まない）。',
+    // 直流操作形（SRD-T）のコイルは、サージ吸収素子を内蔵しているものとして扱う（外付けのサージキラーを促さない）
+    ...(dc ? { coilSurgeSuppressed: true, estimated: 'コイルのサージ吸収素子の内蔵は推定（直流操作形は PLC のトランジスタ出力で直接駆動できる、という資料の記述から。内蔵と明記した箇所は未確認）' } : {}),
     labelPrefix: 'CR',
     width: W,
     height: H,

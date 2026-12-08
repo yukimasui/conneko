@@ -7,7 +7,9 @@ import { splitCrossSheetWires } from './ops';
 /**
  * 起動時に表示するサンプル図面。
  * 三相200V → 漏電遮断器 → 電磁接触器 → サーマルリレー → モーター の主回路と、
- * サーキットプロテクタから取る操作回路・DC24V 回路。
+ * サーキットプロテクタから取る制御電源（DC24V 電源へ）・操作回路。
+ * 操作回路は、非常停止（b 接点）→ 運転リレー CR1 の a 接点（PLC の出力 R204 で動かす）→ サーマルリレーの b 接点 → 電磁接触器のコイル。
+ * 非常停止のもう 1 つの接点は PLC の入力 R005 へ入れる（非常停止の間はプログラムで運転の出力を切り、解除しただけでは再び動かさない）。
  * PLC（KEYENCE KV-8000）と入出力ユニットは MIL ケーブルで変換端子台へ、タッチパネル VT5 とは LAN でつなぐ。
  * 盤用ファン（FAN1）は「配置済み・未配線」の例として配線していない（AI 連携の練習用）。
  *
@@ -50,8 +52,11 @@ const base: Diagram = {
   devices: [
     { id: 'PS1', type: 'generic.power-source.3p200v', x: 100, y: 0 },
     { id: 'ELB1', type: 'mitsubishi.nv32-sv.3p', x: 40, y: 180, params: { ratedCurrent: 20 } },
-    { id: 'CP1', type: 'mitsubishi.cp30-ba.2p', x: 300, y: 470, params: { ratedCurrent: 3 } },
-    { id: 'CP2', type: 'mitsubishi.cp30-ba.2p', x: 420, y: 470, params: { ratedCurrent: 3 } },
+    { id: 'CP1', type: 'mitsubishi.cp30-ba.2p', x: 300, y: 470, params: { ratedCurrent: 3 }, note: '制御電源用' },
+    { id: 'CP2', type: 'mitsubishi.cp30-ba.2p', x: 420, y: 470, params: { ratedCurrent: 3 }, note: '操作回路用' },
+    { id: 'EMG1', type: 'idec.xw1e-bv402mr', x: 440, y: 730, note: '非常停止' },
+    { id: 'CR1', type: 'omron.my2n.dc24', x: 360, y: 990, note: 'コンベア運転' },
+    { id: 'SK1', type: 'generic.surge-killer.diode', x: 520, y: 1160 },
     { id: 'MC1', type: 'mitsubishi.s-t10.ac200v', x: 60, y: 680 },
     { id: 'THR1', type: 'mitsubishi.th-t18', x: 60, y: 860, params: { heater: 3.6 } },
     { id: 'M1', type: 'generic.motor.3p', x: 84, y: 1060, params: { ratedCurrent: 3.6 }, note: 'コンベア駆動' },
@@ -59,8 +64,8 @@ const base: Diagram = {
     { id: 'PL1', type: 'generic.pilot-lamp.dc24v', x: 120, y: 380, sheet: 'S2', note: 'DC24V 電源表示' },
     { id: 'FAN1', type: 'generic.panel-fan.ac200v', x: 600, y: 470, note: '盤内換気' },
     { id: 'PLC1', type: 'keyence.kv-8000.cpu', x: 200, y: 260, sheet: 'S3' },
-    { id: 'IN1', type: 'keyence.kv-c32xc.input', x: 0, y: 0, mount: { device: 'PLC1', slot: 1 }, sheet: 'S3', comments: { 'CN1#1': 'PH1 ワーク検出', 'CN1#3': 'CY1 後退端', 'CN1#5': 'CY1 前進端', 'CN1#7': 'CY2 開', 'CN1#9': 'CY2 閉' } },
-    { id: 'OUT1', type: 'keyence.kv-c32tc.output', x: 0, y: 0, mount: { device: 'PLC1', slot: 2 }, sheet: 'S3', comments: { 'CN1#1': 'PL2 運転中表示', 'CN1#3': 'SOL1 プッシャ前進', 'CN1#5': 'SOL2A チャック閉', 'CN1#7': 'SOL2B チャック開' } },
+    { id: 'IN1', type: 'keyence.kv-c32xc.input', x: 0, y: 0, mount: { device: 'PLC1', slot: 1 }, sheet: 'S3', comments: { 'CN1#1': 'PH1 ワーク検出', 'CN1#3': 'CY1 後退端', 'CN1#5': 'CY1 前進端', 'CN1#7': 'CY2 開', 'CN1#9': 'CY2 閉', 'CN1#11': 'EMG1 非常停止（b 接点）' } },
+    { id: 'OUT1', type: 'keyence.kv-c32tc.output', x: 0, y: 0, mount: { device: 'PLC1', slot: 2 }, sheet: 'S3', comments: { 'CN1#1': 'PL2 運転中表示', 'CN1#3': 'SOL1 プッシャ前進', 'CN1#5': 'SOL2A チャック閉', 'CN1#7': 'SOL2B チャック開', 'CN1#9': 'CR1 コンベア運転' } },
     { id: 'TB3', type: 'generic.mil-terminal-block.34p', x: 120, y: 690, sheet: 'S3' },
     { id: 'TB4', type: 'generic.mil-terminal-block.34p', x: 420, y: 690, sheet: 'S3' },
     { id: 'HMI1', type: 'keyence.vt5-w07', x: 520, y: 0, sheet: 'S3' },
@@ -105,16 +110,28 @@ const base: Diagram = {
     w('THR1:2/T1', 'M1:U', 'U', 'black', 2),
     w('THR1:4/T2', 'M1:V', 'V', 'black', 2),
     w('THR1:6/T3', 'M1:W', 'W', 'black', 2),
-    // 操作回路（電磁接触器のコイル）
+    // 制御電源（DC24V 電源へ。サーキットプロテクタの二次側からは制御回路の色）
     w('ELB1:2', 'CP1:1', 'R1', 'black', 3.5),
     w('ELB1:4', 'CP1:3', 'S1', 'black', 3.5),
-    w('CP1:2', 'MC1:A1', 'R2', 'red', 1.25),
-    w('CP1:4', 'MC1:A2', 'S2', 'red', 1.25),
-    // DC24V 電源
-    w('ELB1:4', 'CP2:1', 'S1', 'black', 3.5),
-    w('ELB1:6', 'CP2:3', 'T1', 'black', 3.5),
-    w('CP2:2', 'PSU1:L', 'S3', 'black', 1.25),
-    w('CP2:4', 'PSU1:N', 'T3', 'black', 1.25),
+    w('CP1:2', 'PSU1:L', 'R2', 'red', 1.25),
+    w('CP1:4', 'PSU1:N', 'S2', 'red', 1.25),
+    // 操作回路の電源は CP1 の一次側から渡る（漏電遮断器の端子に 3 本集めない）
+    w('CP1:1', 'CP2:1', 'R1', 'black', 3.5),
+    w('CP1:3', 'CP2:3', 'S1', 'black', 3.5),
+    // 操作回路（AC200V）: 非常停止（b 接点）→ 運転リレーの a 接点 → サーマルリレーの b 接点 → 電磁接触器のコイル
+    w('CP2:2', 'EMG1:21', 'R4', 'red', 1.25),
+    w('EMG1:22', 'CR1:9', '101', 'red', 1.25),
+    w('CR1:5', 'THR1:95', '102', 'red', 1.25),
+    w('THR1:96', 'MC1:A1', '103', 'red', 1.25),
+    w('CP2:4', 'MC1:A2', 'S4', 'red', 1.25),
+    // 運転リレー（コイルの + は P24、− は PLC の出力 R204。コイルにサージキラー）
+    w('PSU1:+V1', 'CR1:14', 'P24', 'blue', 0.75),
+    w('TB4:9', 'CR1:13', 'R204', 'blue', 0.75),
+    w('CR1:14', 'SK1:+', 'P24', 'blue', 0.75),
+    w('CR1:13', 'SK1:-', 'R204', 'blue', 0.75),
+    // 非常停止のもう 1 つの接点は PLC の入力へ（プラスコモンの入力なので、接点は 0V 側へつなぐ）
+    w('PSU1:-V1', 'EMG1:41', 'N24', 'blue', 0.75),
+    w('TB3:11', 'EMG1:42', 'R005', 'blue', 0.75),
     w('PSU1:+V1', 'PL1:X1', 'P24', 'blue', 0.75),
     w('PSU1:-V1', 'PL1:X2', 'N24', 'blue', 0.75),
     // PLC・タッチパネルの電源（DC24V）
@@ -123,8 +140,8 @@ const base: Diagram = {
     w('PLC1:24V+', 'HMI1:24V+', 'P24', 'blue', 1.25),
     w('PLC1:24V-', 'HMI1:24V-', 'N24', 'blue', 1.25),
     // 入力ユニットのコモン（+24V）、出力ユニットのコモン（0V）
-    w('PLC1:24V+', 'TB3:33', 'P24', 'blue', 0.75),
-    w('PLC1:24V-', 'TB4:33', 'N24', 'blue', 0.75),
+    w('PSU1:+V2', 'TB3:33', 'P24', 'blue', 0.75),
+    w('PSU1:-V2', 'TB4:33', 'N24', 'blue', 0.75),
     // 入出力機器（R000: 光電センサー、R200: 表示灯）
     w('PSU1:+V1', 'PH1:BN', 'P24', 'blue', 0.75),
     w('PSU1:-V1', 'PH1:BU', 'N24', 'blue', 0.75),
@@ -176,15 +193,15 @@ const base: Diagram = {
     w('PSU1:+V1', 'CBL2:WH', 'P24', 'blue', 0.75),
     w('PSU1:-V1', 'CBL2:BU', 'N24', 'blue', 0.75),
     w('PSU1:-V1', 'CBL2:BK', 'N24', 'blue', 0.75),
-    // スイッチングハブの電源
-    w('PLC1:24V+', 'SW1:V1+', 'P24', 'blue', 1.25),
-    w('PLC1:24V-', 'SW1:0V', 'N24', 'blue', 1.25),
+    // スイッチングハブの電源（タッチパネルの端子から渡る。1 つの端子に集めるのは 2 本まで）
+    w('HMI1:24V+', 'SW1:V1+', 'P24', 'blue', 1.25),
+    w('HMI1:24V-', 'SW1:0V', 'N24', 'blue', 1.25),
     // 接地
     w('PS1:PE', 'M1:E', 'E', 'green', 3.5),
     w('PS1:PE', 'PSU1:PE', 'E', 'green', 2),
     w('PSU1:PE', 'PLC1:FG', 'E', 'green', 2),
     w('PLC1:FG', 'HMI1:FG', 'E', 'green', 2),
-    w('PLC1:FG', 'SW1:FG', 'E', 'green', 2),
+    w('PSU1:PE', 'SW1:FG', 'E', 'green', 2),
   ],
   // 展開図の見本（主回路と、DC24V の表示灯・PLC の出力）
   schematic: {
@@ -195,12 +212,16 @@ const base: Diagram = {
         items: [
           { element: 'PS1:main', x: 60, y: 22.5, vertical: true },
           { element: 'ELB1:main', x: 60, y: 35, vertical: true },
-          { element: 'CP1:main', x: 100, y: 52.5 },
-          { element: 'CP2:main', x: 100, y: 67.5 },
+          { element: 'CP2:main', x: 100, y: 52.5 },
+          { element: 'CP1:main', x: 100, y: 67.5 },
           { element: 'MC1:main', x: 60, y: 85, vertical: true },
           { element: 'THR1:main', x: 60, y: 105, vertical: true },
           { element: 'M1:U-V-W', x: 60, y: 125, vertical: true },
-          { element: 'MC1:A1-A2', x: 200, y: 52.5 },
+          // 操作回路: 非常停止 → 運転リレーの a 接点 → サーマルリレーの b 接点 → コイル
+          { element: 'EMG1:21-22', x: 135, y: 52.5 },
+          { element: 'CR1:9-1-5', x: 165, y: 52.5 },
+          { element: 'THR1:95-96', x: 195, y: 52.5 },
+          { element: 'MC1:A1-A2', x: 230, y: 52.5 },
         ],
       },
       {

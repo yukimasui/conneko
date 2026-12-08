@@ -4,7 +4,7 @@ import { OUTPUT_PARAM, leadPins, outName, proxBody, roundConnector, roundMale, s
 /**
  * オムロン 近接センサ E2E NEXT（DC 3 線式、シールドタイプ、2 倍距離の BASIC モデル、1 出力 NO）の M12 コネクタタイプ（-M1）。
  * コード引出しタイプ（omron.e2e-x-c1 / omron.e2e-x-b1d）と同じ本体で、ケーブルの代わりに本体の後ろに M12 4 ピンのオスコネクタが付く。
- * 出力形式（NPN: E2E-X□C1□-M1 / PNP: E2E-X□B1D□-M1）とサイズ（M12 / M18）を params で選ぶ。
+ * 出力形式（NPN: E2E-X□C1□-M1 / PNP: E2E-X□B1D□-M1）とサイズ（M12 / M18）をパラメータで選ぶ。
  *
  * 出典: オムロン E2E NEXT データシート（D121）定格: 電源 DC10〜30V、消費電流 16mA 以下、制御出力 200mA 以下、残留電圧 2V 以下
  *       https://industrial.omron.pt/pt/products/E2E-X4C112-M1（E2E-X4C112-M1: M12, 4mm, DC 3-wire, NPN NO, M12 connector）
@@ -52,7 +52,7 @@ const def: DeviceDefinition = {
   category: 'sensor',
   description:
     'オムロンの近接センサ E2E NEXT（DC 3 線式、シールドタイプ、2 倍距離、オープンコレクタ 1 出力 NO）の M12 コネクタタイプ。' +
-    '出力形式は params の output（NPN: E2E-X□C1□-M1 / PNP: E2E-X□B1D□-M1）、サイズは size（M12: 検出距離 4mm / M18: 8mm）で選ぶ。' +
+    '出力形式はパラメータの output（NPN: E2E-X□C1□-M1 / PNP: E2E-X□B1D□-M1）、サイズは size（M12: 検出距離 4mm / M18: 8mm）で選ぶ。' +
     'M12 のピン 1 = +24V、3 = 0V、4 = 出力（2 は未使用）。センサーケーブル（generic.m12-4p-cable など、ピン 1 茶・2 白・3 青・4 黒）でつなぐ。' +
     'NPN は PLC 入力の COM を +24V（プラスコモン）、PNP は COM を 0V（マイナスコモン）にする。' +
     '電源 DC10〜30V、消費電流 16mA 以下、制御出力 200mA 以下（残留電圧 2V 以下）、動作表示灯（橙）は出力 ON で点灯。',

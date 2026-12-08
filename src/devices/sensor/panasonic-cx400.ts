@@ -84,7 +84,7 @@ const PLUS: Lead = { color: 'BN', label: '+V（DC12〜24V）', role: 'plus' };
 const MINUS: Lead = { color: 'BU', label: '0V', role: 'minus' };
 const OUT: Lead = { color: 'BK', label: '出力（NPN/PNP は出力形式による）', role: 'out', signal: switchedOut };
 
-/** CX-400 の機器定義を組み立てる（ケーブル 2m）。反射型は種類を params の model で選ぶ。透過型は投光器・受光器を別々に置く */
+/** CX-400 の機器定義を組み立てる（ケーブル 2m）。反射型は種類をパラメータの model で選ぶ。透過型は投光器・受光器を別々に置く */
 export function buildCx400(kind: Cx400Kind): DeviceDefinition {
   const reflective = kind === 'reflective';
   const hasOut = kind !== 'emitter';
@@ -96,8 +96,8 @@ export function buildCx400(kind: Cx400Kind): DeviceDefinition {
   const other = kind === 'emitter' ? 'receiver' : 'emitter';
   const description =
     `パナソニックの小型ビームセンサ（アンプ内蔵）CX-400 シリーズ ${reflective ? '反射型' : `透過型 ${unit}`}（ケーブル 2m）。` +
-    (reflective ? `種類は params の model で選ぶ: ${REFLECTIVE.map((m) => `CX-${m.code}（${m.kind} ${m.range}）`).join('、')}。回帰反射型はリフレクタ RF-230 を向かい合わせに付ける。` : '') +
-    (hasOut ? '出力形式は params の output で NPN / PNP を選ぶ（PNP は型式の末尾に -P）。' : '') +
+    (reflective ? `種類はパラメータの model で選ぶ: ${REFLECTIVE.map((m) => `CX-${m.code}（${m.kind} ${m.range}）`).join('、')}。回帰反射型はリフレクタ RF-230 を向かい合わせに付ける。` : '') +
+    (hasOut ? '出力形式はパラメータの output で NPN / PNP を選ぶ（PNP は型式の末尾に -P）。' : '') +
     (!reflective ? `透過型（CX-411、10m）は投光器と受光器を向かい合わせに置き、どちらにも電源をつなぐ（相手は ${typeId.replace(kind, other)}）。` : '') +
     (kind === 'emitter'
       ? '芯線は茶 = +24V、青 = 0V の 2 本（投光器には黒の出力線がない）。'

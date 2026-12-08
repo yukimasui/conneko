@@ -331,6 +331,38 @@ function motor(phases: 1 | 3, pitch = POLE): SymbolDef {
   };
 }
 
+/**
+ * 6 本出しの三相電動機（スターデルタ始動用）。巻線の始まり（端子 1〜3: U1・V1・W1）を左、終わり（端子 4〜6: U2・V2・W2）を右に並べ、
+ * 中央の円の中心へ向けてつなぐ
+ */
+function motor6(pitch = POLE): SymbolDef {
+  const r = 6;
+  const cx = 14;
+  const cy = -pitch;
+  const primitives: Primitive[] = [{ kind: 'circle', center: [cx, cy], r }];
+  const pins: Record<string, Point> = {};
+  const attributes: AttributeDef[] = [];
+  for (let i = 0; i < 6; i++) {
+    const right = i >= 3;
+    const y = -(i % 3) * pitch;
+    const x = right ? 2 * cx : 0;
+    const bend: Point = [right ? 2 * cx - 3 : 3, y];
+    const [vx, vy] = [bend[0] - cx, bend[1] - cy];
+    const len = Math.hypot(vx, vy);
+    const edge: Point = [cx + (vx / len) * r, cy + (vy / len) * r];
+    primitives.push(Math.abs(vy) < 0.01 ? line([x, y], edge) : line([x, y], bend, edge));
+    pins[i + 1] = [x, y];
+    attributes.push(attr(`T${i + 1}`, [right ? 2 * cx - 1.5 : 1.5, y + 1.5], PIN_TEXT));
+  }
+  primitives.push(text([cx, cy + 1.2], 'M', 3), text([cx, cy - 2.2], '3~', 2));
+  return {
+    description: '三相電動機（6 本出し）',
+    primitives,
+    pins,
+    attributes: [...attributes, attr('TAG', [cx, cy + r + 2], TAG_TEXT)],
+  };
+}
+
 // ---- 一次電源（受電の端子） ----
 
 /** 一次電源の端子（R・S・T など）を ○ で並べる。横向きは端子を右に出し、縦向きは ○ の上に端子名、下に端子を出す */
@@ -542,6 +574,8 @@ export const LIBRARY_SYMBOL_IDS: string[] = [
   'motor-1p',
   'motor-3p-v',
   'motor-1p-v',
+  'motor-6p',
+  'motor-6p-v',
   ...[1, 2, 3, 4].flatMap((n) => [`breaker-${n}p`, `elb-${n}p`, `contactor-${n}p`, `thermal-${n}p`, `fuse-${n}p`]),
   ...[1, 2, 3, 4].flatMap((n) => [`breaker-${n}p-v`, `elb-${n}p-v`, `contactor-${n}p-v`, `thermal-${n}p-v`, `fuse-${n}p-v`]),
   ...[2, 3, 4].flatMap((n) => [`source-${n}p`, `source-${n}p-v`]),
@@ -591,9 +625,9 @@ function buildSymbol(id: string): SymbolDef | undefined {
   }
   const src = /^source-([1-4])p(-v)?$/.exec(id);
   if (src) return source(Number(src[1]), !!src[2]);
-  const m = /^motor-(3|1)p-v$/.exec(id);
+  const m = /^motor-(3|1|6)p-v$/.exec(id);
   if (m) {
-    const def = vertical(motor(m[1] === '3' ? 3 : 1, POLE_V));
+    const def = vertical(m[1] === '6' ? motor6(POLE_V) : motor(m[1] === '3' ? 3 : 1, POLE_V));
     // 円の中の文字は縦向きでも「M」の下に相の数を置く
     const circle = def.primitives.find((p) => p.kind === 'circle');
     if (circle?.kind === 'circle') {
@@ -615,6 +649,8 @@ function buildSymbol(id: string): SymbolDef | undefined {
       return motor(3);
     case 'motor-1p':
       return motor(1);
+    case 'motor-6p':
+      return motor6();
     case 'terminal':
       return terminal();
     case 'ground':

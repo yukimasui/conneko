@@ -1,11 +1,13 @@
 import type { EditorView } from '@codemirror/view';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { deviceDefinitions, getDeviceDefinition } from '../devices/registry';
-import { checkSource, summarize, type CheckResult } from '../lang/check';
+import { checkNote, checkSource, summarize, type CheckResult } from '../lang/check';
+import { LANGUAGE_GUIDE } from '../lang/guide';
 import type { Diagnostic } from '../lang/compile';
 import { printDiagram } from '../lang/print';
 import type { Diagram } from '../model/diagram';
 import { createCnkEditor, replaceDoc, revealSpan, showDiagnostics } from './cnkEditor';
+import { diagnosticsReport } from './importText';
 
 interface Props {
   /** いま開いている図面（言語に書かない配置は、ここから引き継ぐ） */
@@ -16,23 +18,6 @@ interface Props {
 }
 
 const SEVERITY_LABEL = { error: 'エラー', warning: '警告', info: '注意' } as const;
-
-const CHEAT_SHEET = `// 機器:  名前 = 機器種別(パラメータ=値, …) "コメント"
-ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20)
-// Ctrl+Space（Mac は ⌥+\` か ⌥+I でも）で入力候補（Enter か Tab で確定）。機器名の後の「.」・「= 」・「-- 」では自動で出る
-// 電線:  線番: 端子 -- 端子   色 太さ 種類
-R1: ELB1.2 -- MC1.1/L1  black 3.5sq KIV
-// 並んだ電線（同じ本数どうしを順につなぐ）
-[R, S, T]: PS1.[R, S, T] -- ELB1.[1, 3, 5]
-// 渡り配線（端子から端子へ続ける）
-P24: PSU1.+V1 -- PL1.X1 -- PL2.X1
-// 電線の既定（ブロックの中の電線に付く）
-wire KIV 0.75sq blue { … }
-// リンク（名前が同じどうしがつながる。別のシートへ渡す）
-PSU1.+V1 -- <P24>
-// シート / 装着（PLC のユニット、マニホールドの連）
-sheet "主回路" { … }
-PLC1 = keyence.kv-8000.cpu { IN1 = keyence.kv-c32xc.input }`;
 
 /**
  * 配線言語（.cnk）のエディタ。いまの図面を言語のソースにして見せ、書き換えるたびにコンパイルとチェックをして、
@@ -112,6 +97,19 @@ export function LangDialog({ diagram, onApply, onClose }: Props) {
   };
 
   const diagnostics = result?.diagnostics ?? [];
+
+  /** 指摘をコピー（読み込みの窓と同じ形。AI に貼り戻して直してもらう用） */
+  const [reportCopied, setReportCopied] = useState(false);
+  const copyReport = async () => {
+    if (!result || !fresh) return;
+    try {
+      await navigator.clipboard.writeText(diagnosticsReport(diagnostics, compiled!.source));
+      setReportCopied(true);
+      window.setTimeout(() => setReportCopied(false), 2000);
+    } catch {
+      setReportCopied(false);
+    }
+  };
   const compileErrors = diagnostics.filter((d) => d.phase === 'compile' && d.severity === 'error').length;
 
   return (
@@ -133,11 +131,11 @@ export function LangDialog({ diagram, onApply, onClose }: Props) {
         onKeyDown={(e) => {
           // Ctrl+Z / Ctrl+Y は、ダイアログのボタンにフォーカスがあっても裏の図面の取り消しにしない（エディタの中ではエディタの取り消し）
           if ((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key)) e.stopPropagation();
+          // Esc で閉じる（入力候補が出ているときは、エディタが先に候補を閉じて preventDefault する）
+          if (e.key === 'Escape' && !e.defaultPrevented) close();
         }}
       >
-        <h2>
-          配線言語 <span className="lang__badge">試験的</span>
-        </h2>
+        <h2>配線言語</h2>
         <p className="muted">
           いまの図面を、機器と電線を文字で書いた形にしたものです。書き換えるとその場でコンパイルし、誤りを行番号つきで示します。
           機器の位置などの配置は書きません（「図面に反映」で、同じ名前の機器・同じ端子の電線の配置を引き継ぎます）。
@@ -146,6 +144,7 @@ export function LangDialog({ diagram, onApply, onClose }: Props) {
           <div className="lang__editor" ref={host} />
           <div className="lang__side">
             <div className="lang__summary">{compiled?.failure ? 'コンパイラの内部エラー' : result ? summarize(diagnostics) : 'コンパイル中…'}</div>
+            {result && checkNote(result) && <div className="import__summary muted">{checkNote(result)}</div>}
             {compiled?.failure && <p className="lang__failure">コンパイルの途中で問題が起きました（{compiled.failure}）。ソースを見直すか、「元に戻す」を試してください。</p>}
             <ul className="lang__issues">
               {diagnostics.map((d, i) => (
@@ -166,8 +165,8 @@ export function LangDialog({ diagram, onApply, onClose }: Props) {
               ))}
             </ul>
             <details className="lang__help">
-              <summary>書き方</summary>
-              <pre>{CHEAT_SHEET}</pre>
+              <summary>書き方（Ctrl+Space で入力候補）</summary>
+              <pre>{LANGUAGE_GUIDE}</pre>
             </details>
           </div>
         </div>
@@ -175,7 +174,10 @@ export function LangDialog({ diagram, onApply, onClose }: Props) {
           <span className="lang__note muted">
             {compileErrors ? `構文・名前のエラーが ${compileErrors} 件あるため、図面に反映できません` : text === initial ? '' : '変更があります'}
           </span>
-          <button type="button" onClick={copy} title="ソースをクリップボードにコピーします">コピー</button>
+          <button type="button" onClick={copyReport} disabled={!diagnostics.length || !fresh} title="指摘を行番号つきの文にしてコピーします（AI に貼り戻して直してもらう用）">
+            {reportCopied ? 'コピーしました' : '指摘をコピー'}
+          </button>
+          <button type="button" onClick={copy} title="ソースをクリップボードにコピーします">ソースをコピー</button>
           <button type="button" onClick={() => view.current && replaceDoc(view.current, initial)} disabled={text === initial} title="いまの図面から作ったソースに戻します">元に戻す</button>
           <button type="button" onClick={close}>閉じる</button>
           <button type="button" className="primary" onClick={apply} disabled={fresh && (!result?.ok || !!compileErrors)}>

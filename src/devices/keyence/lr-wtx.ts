@@ -117,8 +117,8 @@ export function buildLrw(conn: 'cable' | 'M12'): DeviceDefinition {
     labelPrefix: 'PH',
     description:
       `KEYENCE のホワイトスポット光電センサ LR-W シリーズ（${conn === 'M12' ? 'M12 4ピン コネクタ' : 'ケーブル 2m'}）。` +
-      `種類は params の model で選ぶ: ${LRW_TYPES.map((m) => `LR-${m.code}（${m.kind} ${m.range}）`).join('、')}。` +
-      'NPN / PNP は初期設定で選ぶ（params の output）。' +
+      `種類はパラメータの model で選ぶ: ${LRW_TYPES.map((m) => `LR-${m.code}（${m.kind} ${m.range}）`).join('、')}。` +
+      'NPN / PNP は初期設定で選ぶ（パラメータの output）。' +
       `${conn === 'M12' ? 'M12 のピン 1（茶）= +24V、3（青）= 0V、4（黒）= 制御出力、2（白）= 外部入力' : '芯線は茶 = +24V、青 = 0V、黒 = 制御出力、白 = 外部入力'}。` +
       '外部入力はチューニング / 投光停止を選べ、NPN の設定では 0V、PNP の設定では +V と短絡で ON。制御出力はオープンコレクタ DC30V 以下・50mA 以下（IO-Link 対応）。' +
       cableHint(conn) +
@@ -209,13 +209,13 @@ export function buildLrt(conn: 'cable' | 'M12-pigtail'): DeviceDefinition {
   const YB = 104;
   const bk: Lead = {
     color: 'BK',
-    label: '出力1 / 外部入力（params の io で選ぶ）',
+    label: '出力1 / 外部入力（パラメータの io で選ぶ）',
     role: 'out',
     signal: (p) => (String(p.io).startsWith('in') ? sensorInput(p) : switchedOut(p)),
   };
   const wh: Lead = {
     color: 'WH',
-    label: '出力2 / 出力1 / アナログ（params の io で選ぶ）',
+    label: '出力2 / 出力1 / アナログ（パラメータの io で選ぶ）',
     role: 'out',
     signal: (p) => (String(p.io).endsWith('analog') ? analogOut(p) : switchedOut(p)),
   };
@@ -228,8 +228,8 @@ export function buildLrt(conn: 'cable' | 'M12-pigtail'): DeviceDefinition {
     labelPrefix: 'LS',
     description:
       `KEYENCE のアンプ内蔵型 TOF レーザセンサ LR-T シリーズ（${conn === 'cable' ? 'ケーブル 2m' : 'ケーブル付 M12 4ピン コネクタ（0.15m）'}）。` +
-      `種類は params の model で選ぶ: ${LRT_TYPES.map((m) => `LR-${m.code}（${m.range}）`).join('、')}。` +
-      'NPN / PNP（params の output）と、黒・白の線の機能（params の io）は初期設定で選ぶ: 黒 = 出力1・白 = 出力2 / 黒 = 外部入力・白 = 出力1 / 白 = アナログ出力（TB5000 のみ、params の analog で 4〜20mA か 0〜10V）。' +
+      `種類はパラメータの model で選ぶ: ${LRT_TYPES.map((m) => `LR-${m.code}（${m.range}）`).join('、')}。` +
+      'NPN / PNP（パラメータの output）と、黒・白の線の機能（パラメータの io）は初期設定で選ぶ: 黒 = 出力1・白 = 出力2 / 黒 = 外部入力・白 = 出力1 / 白 = アナログ出力（TB5000 のみ、パラメータの analog で 4〜20mA か 0〜10V）。' +
       `${conn === 'cable' ? '芯線は茶 = +24V、青 = 0V、黒・白 = 入出力' : 'M12 のピン 1（茶）= +24V、3（青）= 0V、4（黒）・2（白）= 入出力'}。` +
       '外部入力（投光停止 / チューニング / DATUM 更新）は NPN の設定では 0V、PNP の設定では +V と短絡で ON。制御出力はオープンコレクタ DC30V 以下・50mA 以下（IO-Link 対応）。' +
       cableHint(conn) +
@@ -297,7 +297,7 @@ export function buildLrx(conn: 'cable' | 'M8'): DeviceDefinition {
   const YB = 150;
   const wh: Lead = {
     color: 'WH',
-    label: '制御出力2 / 外部入力（params の pin2 で選ぶ）',
+    label: '制御出力2 / 外部入力（パラメータの pin2 で選ぶ）',
     role: 'out',
     signal: (p) => (p.pin2 === 'in' ? sensorInput(p) : switchedOut(p)),
   };
@@ -314,8 +314,8 @@ export function buildLrx(conn: 'cable' | 'M8'): DeviceDefinition {
     labelPrefix: 'LS',
     description:
       `KEYENCE の CMOS レーザセンサ LR-X シリーズ 標準タイプ（センサヘッドとケーブル中継アンプが一体、${conn === 'M8' ? 'アンプの先に M8 4ピン コネクタ' : 'ケーブル 2m'}）。` +
-      `種類は params の model で選ぶ: ${LRX_TYPES.map((m) => `LR-${m.code}（${m.range}）`).join('、')}。` +
-      'NPN / PNP（params の output）と、白線（ピン 2）を出力2 と外部入力のどちらに使うか（params の pin2）は初期設定で選ぶ。' +
+      `種類はパラメータの model で選ぶ: ${LRX_TYPES.map((m) => `LR-${m.code}（${m.range}）`).join('、')}。` +
+      'NPN / PNP（パラメータの output）と、白線（ピン 2）を出力2 と外部入力のどちらに使うか（パラメータの pin2）は初期設定で選ぶ。' +
       `${conn === 'M8' ? 'M8 のピン 1（茶）= +24V、3（青）= 0V、4（黒）= 出力1、2（白）= 出力2 / 外部入力' : '芯線は茶 = +24V、青 = 0V、黒 = 出力1、白 = 出力2 / 外部入力'}。` +
       '外部入力は NPN の設定では 0V、PNP の設定では +V と短絡で ON。制御出力はオープンコレクタ DC30V 以下・50mA 以下（IO-Link 対応）。' +
       cableHint(conn) +

@@ -112,6 +112,7 @@ const def: DeviceDefinition = {
     ['S0', 'S2'],
   ],
   loadCurrent: 0.032,
+  detects: '液面が上限（E1）に達する',
   estimated: '消費電力（約 3.2VA として電源電流 0.032A とした）、電源電圧の許容範囲（定格の 85〜110%）、外形の見た目',
 };
 

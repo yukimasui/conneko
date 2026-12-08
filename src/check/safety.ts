@@ -20,7 +20,11 @@ interface Chain {
 
 const PL_ORDER = ['a', 'b', 'c', 'd', 'e'] as const;
 
-export function checkSafety(m: Model, push: Push) {
+/**
+ * @returns 安全出力で駆動しているコイル（安全機器の ID → 接触器・リレーの ID）。電動機が安全出力で切れるかの検査（motorControl.ts）に使う
+ */
+export function checkSafety(m: Model, push: Push): Map<string, string[]> {
+  const drivenCoils = new Map<string, string[]>();
   const linksAt = new Map<string, SwitchLink[]>();
   for (const s of m.switchLinks) {
     for (const k of [s.a, s.b]) {
@@ -251,6 +255,7 @@ export function checkSafety(m: Model, push: Push) {
     }
 
     if (coilDevices.size) {
+      drivenCoils.set(id, [...coilDevices.keys()]);
       const edm = byFunction('edm');
       // 冗長化されていない出力（カテゴリ 3/4 の機器で接触器 1 台）
       if ((def.safety?.category === '3' || def.safety?.category === '4') && coilDevices.size === 1) {
@@ -278,7 +283,7 @@ export function checkSafety(m: Model, push: Push) {
           for (const d of coilDevices.keys()) {
             const contacts = loop.links.filter((s) => s.device === d);
             let problem: string | undefined;
-            if (!contacts.length) problem = `${d} の接点が EDM ループに入っていません`;
+            if (!contacts.length) problem = `${d} の接点が EDM ループに入っていません（安全出力から動かす接触器・リレーは、溶着を見つけるため、すべての b 接点（ミラー接点）を EDM のループに直列に入れます）`;
             else if (contacts.some((s) => s.link.switch === 'NO')) problem = `EDM ループに ${d} の a 接点が入っています（b 接点を使います）`;
             else if (!contacts.some((s) => s.link.switch === 'NC' && s.link.linked)) problem = `EDM ループの ${d} の b 接点はミラー接点・強制ガイド接点ではありません`;
             if (problem) {
@@ -371,6 +376,7 @@ export function checkSafety(m: Model, push: Push) {
       });
     }
   }
+  return drivenCoils;
 }
 
 /** 安全出力の接点か（セーフティリレーの 13-14 など。端子の function が 'safety-contact'） */

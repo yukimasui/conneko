@@ -1,141 +1,111 @@
 import { useMemo, useState } from 'react';
 import { deviceFamilies } from '../devices/families';
-import { deviceDefinitions, getDeviceDefinition, instantiateSvg } from '../devices/registry';
-import type { DeviceCategory, DeviceDefinition } from '../devices/types';
+import { ampLabel, ampParams, fitsAmp, pickForAmp, splitAmp } from '../devices/rating';
+import { deviceDefinitions, getDeviceDefinition } from '../devices/registry';
+import type { DeviceCategory, DeviceDefinition, ParamValues } from '../devices/types';
+import { DeviceThumb } from './DeviceThumb';
 import { CATEGORY_NAMES, GENERIC_MAKER, hiddenGuide, makerOf, searchEntries, type Entry } from './paletteSearch';
+import type { PlaceMemory } from './placeMemory';
 
 export const DEVICE_DRAG_TYPE = 'application/x-conneko-device';
+/** ドラッグで置く機器に付けるパラメータ（検索で電流を打って選んだときの定格。JSON） */
+export const DEVICE_DRAG_PARAMS = 'application/x-conneko-device-params';
 
 const CATEGORY_ORDER = Object.keys(CATEGORY_NAMES) as DeviceCategory[];
-const RECENT_LIMIT = 6;
-const STORAGE_KEY = 'conneko.palette';
+/** パレットの「最近使った機器」に出す数（1 行） */
+const RECENT_SHOWN = 6;
 
-interface Stored {
-  collapsed: DeviceCategory[];
-  recent: string[];
-  /** ファミリーごとに最後に選んだ機種（次に置くときの既定にする） */
-  last: Record<string, string>;
-}
-
-// 折りたたみ状態と最近使った機器は、閲覧者ごとの便利機能としてブラウザに保存する（保存できなくても動く）
-function load(): Stored {
-  try {
-    const v = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Partial<Stored>;
-    return { collapsed: v.collapsed ?? [], recent: v.recent ?? [], last: v.last ?? {} };
-  } catch {
-    return { collapsed: [], recent: [], last: {} };
-  }
-}
-
-function save(v: Stored) {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(v));
-  } catch {
-    // 保存できない環境では何もしない
-  }
-}
-
-function Thumb({ def }: { def: DeviceDefinition }) {
-  const svg = useMemo(() => instantiateSvg(def, `thumb-${def.type}`), [def]);
-  return <svg className="palette__thumb" viewBox={`0 0 ${def.width} ${def.height}`} dangerouslySetInnerHTML={{ __html: svg }} />;
-}
-
-function Item({ entry, onUse }: { entry: Entry; onUse: (e: Entry, how: 'click' | 'drag') => void }) {
+function Item({ entry, amp, onUse, onChoose }: { entry: Entry; amp?: number; onUse: (e: Entry, how: 'click' | 'drag') => void; onChoose: (e: Entry) => void }) {
   const { family, members, def, hit } = entry;
-  const makers = [...new Set(members.map(makerOf))];
+  // 検索で電流を打ったとき（「ブレーカー 50A」）は、その定格で置く
+  const params = ampParams(def, amp);
+  const rating = ampLabel(def, amp);
   const guide = hiddenGuide(family);
+  const many = members.length > 1;
   return (
-    <button
-      type="button"
-      className="palette__item"
-      draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData(DEVICE_DRAG_TYPE, def.type);
-        e.dataTransfer.effectAllowed = 'move';
-        onUse(entry, 'drag');
-      }}
-      onClick={() => onUse(entry, 'click')}
-      title={
-        (members.length > 1
-          ? `${family.name}（${members.length} 機種: ${makers.join('・')}）\nクリックで機種を選んで置く。ドラッグで ${def.model} を置く`
-          : [def.name, `${def.maker ? def.maker + ' ' : ''}${def.model}`, def.description].filter(Boolean).join('\n')
-        ) + (guide ? `\n\n${guide}` : '')
-      }
-    >
-      <Thumb def={def} />
-      <span className="palette__text">
-        <span className="palette__name">{family.name}</span>
-        <span className="palette__model">
-          {guide && <span className="palette__guide">装着用</span>}
-          {hit ? (
-            <>
-              {hit.maker && <span className="palette__maker">{hit.maker}</span>}
-              {hit.model}
-            </>
-          ) : members.length > 1 ? (
-            <>
-              <span className="palette__variants">{members.length} 機種</span>
-              {makers.join('・')}
-            </>
-          ) : (
-            <>
-              {def.maker && <span className="palette__maker">{def.maker}</span>}
-              {def.model}
-            </>
-          )}
+    <div className="palette__row">
+      <button
+        type="button"
+        className="palette__item"
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData(DEVICE_DRAG_TYPE, def.type);
+          if (params) e.dataTransfer.setData(DEVICE_DRAG_PARAMS, JSON.stringify(params));
+          e.dataTransfer.effectAllowed = 'move';
+          onUse(entry, 'drag');
+        }}
+        onClick={() => onUse(entry, 'click')}
+        title={
+          [def.name, `${def.maker ? def.maker + ' ' : ''}${def.model}`, def.description].filter(Boolean).join('\n') +
+          (many ? `\n\nクリック・ドラッグでこの機種を置く（${members.length} 機種。右の「⋯」で選んで置く）` : '') +
+          (guide ? `\n\n${guide}` : '')
+        }
+      >
+        <DeviceThumb def={def} className="palette__thumb" />
+        <span className="palette__text">
+          <span className="palette__name">{family.name}</span>
+          <span className="palette__model">
+            {guide && <span className="palette__guide">装着用</span>}
+            {def.maker && <span className="palette__maker">{def.maker}</span>}
+            {(hit ?? def).model}
+            {rating && <span className="palette__rating">{rating}</span>}
+          </span>
         </span>
-      </span>
-    </button>
+      </button>
+      {many && (
+        <button
+          type="button"
+          className="palette__choose"
+          onClick={() => onChoose(entry)}
+          title={`${family.name}の機種（${members.length}）を選んで置く`}
+          aria-label={`${family.name}の機種を選んで置く`}
+        >
+          <span className="palette__choose-count">{members.length}</span>⋯
+        </button>
+      )}
+    </div>
   );
 }
 
 interface PaletteProps {
-  /** 機器をそのまま置く */
-  onAdd: (type: string) => void;
+  /** 置いたときの記憶（最近使った機器・前に選んだ機種・折りたたみ） */
+  memory: PlaceMemory;
+  onMemory: (m: PlaceMemory) => void;
+  /** 図面に合わせた既定の機種（前に選んだ機種がないファミリーで使う） */
+  hint?: Record<string, string>;
+  /** 機器を（表示中の中央付近に）置く。置いた機種は呼び出し側で覚える。params は、検索で電流を打って選んだときの定格 */
+  onAdd: (type: string, params?: ParamValues) => void;
+  /** ドラッグを始めた機種を覚える（置くのはキャンバスへのドロップ） */
+  onDragType: (type: string) => void;
   /** 「機種を選ぶ」ダイアログを開く（initial は最初に選んでおく機種） */
   onPick: (familyId: string, initial: string, onChosen: (type: string) => void) => void;
 }
 
-export function Palette({ onAdd, onPick }: PaletteProps) {
+export function Palette({ memory, hint, onMemory, onAdd, onDragType, onPick }: PaletteProps) {
   const [query, setQuery] = useState('');
-  const [maker, setMaker] = useState<string | null>(null);
-  const [stored, setStored] = useState<Stored>(load);
-
-  const update = (v: Stored) => {
-    setStored(v);
-    save(v);
-  };
-
-  /** 置いた機種を「最近使った機器」とファミリーの既定に覚える */
-  const remember = (type: string, cur: Stored = stored) => {
-    const family = deviceFamilies.find((f) => f.members.some((m) => m.type === type));
-    const next = {
-      ...cur,
-      recent: [type, ...cur.recent.filter((t) => t !== type)].slice(0, RECENT_LIMIT),
-      last: family ? { ...cur.last, [family.id]: type } : cur.last,
-    };
-    update(next);
-  };
+  const [maker, setMaker] = useState<string>('');
 
   const use = (e: Entry, how: 'click' | 'drag') => {
-    if (how === 'drag') return remember(e.def.type);
+    if (how === 'drag') return onDragType(e.def.type);
     // 親のエディタから足すほうがよい機器は、案内してから置く
     const guide = hiddenGuide(e.family);
     if (guide && !window.confirm(`${guide}\n\nこのまま単独で置きますか？`)) return;
-    if (e.members.length < 2) {
-      remember(e.def.type);
-      onAdd(e.def.type);
-      return;
-    }
+    // 機種が複数あっても、前に選んだ機種（なければ既定）をすぐ置く。機種は右の「⋯」か、置いたあとプロパティで変える
+    onAdd(e.def.type, ampParams(e.def, amp));
+  };
+
+  const choose = (e: Entry) => {
+    const guide = hiddenGuide(e.family);
+    if (guide && !window.confirm(`${guide}\n\nこのまま単独で置きますか？`)) return;
     onPick(e.family.id, e.def.type, (type) => {
-      remember(type, load());
-      onAdd(type);
+      const d = getDeviceDefinition(type);
+      onAdd(type, d ? ampParams(d, amp) : undefined);
     });
   };
 
   const toggle = (cat: DeviceCategory) => {
-    const collapsed = stored.collapsed.includes(cat) ? stored.collapsed.filter((c) => c !== cat) : [...stored.collapsed, cat];
-    update({ ...stored, collapsed });
+    const collapsed = memory.collapsed.includes(cat) ? memory.collapsed.filter((c) => c !== cat) : [...memory.collapsed, cat];
+    onMemory({ ...memory, collapsed });
   };
 
   const makers = useMemo(() => {
@@ -145,60 +115,71 @@ export function Palette({ onAdd, onPick }: PaletteProps) {
     return [...counts].sort((a, b) => (a[0] === GENERIC_MAKER ? 1 : b[0] === GENERIC_MAKER ? -1 : b[1] - a[1]));
   }, []);
 
-  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  // 「ブレーカー 50A」のように電流を足すと、その電流を選べる機種だけにして、その定格で置く（クイック追加・コマンドと同じ絞り方）
+  const { amp, words: plain } = splitAmp(query.trim().split(/\s+/).filter(Boolean));
+  const words = plain.map((w) => w.toLowerCase());
+  const searching = words.length > 0 || amp !== undefined;
 
   /** メーカーの絞り込みに合うファミリーと、置く機種 */
   const entries: Entry[] = deviceFamilies.flatMap((family) => {
     const members = family.members.filter((d) => !maker || makerOf(d) === maker);
     if (!members.length) return [];
-    const last = stored.last[family.id];
-    const def = members.find((d) => d.type === last) ?? members.find((d) => d.type === family.defaultType) ?? members[0];
-    return [{ family, members, def }];
+    const find = (type: string | undefined) => (type ? members.find((d) => d.type === type) : undefined);
+    const prefer = find(memory.last[family.id]) ?? find(hint?.[family.id]) ?? find(family.defaultType) ?? members[0];
+    if (amp === undefined) return [{ family, members, def: prefer }];
+    const fits = members.filter((d) => fitsAmp(d, amp));
+    const def = pickForAmp(fits, amp, prefer);
+    return def ? [{ family, members: fits, def }] : [];
   });
 
-  const results = words.length ? searchEntries(entries, words) : [];
+  const results = words.length ? searchEntries(entries, words) : amp !== undefined ? entries.filter((e) => !e.family.hidden) : [];
 
   const groups = CATEGORY_ORDER.map((cat) => ({
     cat,
     entries: entries.filter((e) => e.family.category === cat && !e.family.hidden).sort((a, b) => a.family.order - b.family.order || a.family.name.localeCompare(b.family.name, 'ja')),
   })).filter((g) => g.entries.length);
 
-  const recent = stored.recent.map((t) => getDeviceDefinition(t)).filter((d): d is DeviceDefinition => !!d);
+  const recent = memory.recent
+    .slice(0, RECENT_SHOWN)
+    .map((t) => getDeviceDefinition(t))
+    .filter((d): d is DeviceDefinition => !!d);
 
   return (
     <aside className="palette">
       <div className="palette__head">
-        <div className="panel-title">
-          機器 <span className="palette__count">{deviceFamilies.length}</span>
-          <span className="palette__count" title="型式ごとの機種の数">（{deviceDefinitions.length} 機種）</span>
+        <div className="palette__title">
+          <div className="panel-title">
+            機器 <span className="palette__count" title={`${deviceDefinitions.length} 機種`}>{deviceFamilies.length}</span>
+          </div>
+          <select className="palette__maker-select" value={maker} onChange={(e) => setMaker(e.target.value)} title="メーカーで絞り込む" aria-label="メーカーで絞り込む">
+            <option value="">全メーカー</option>
+            {makers.map(([m, n]) => (
+              <option key={m} value={m}>
+                {m}（{n}）
+              </option>
+            ))}
+          </select>
         </div>
         <input
           className="palette__search"
           type="search"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="検索（例: 漏電、電磁弁、NV32）"
-          title="名前・型式・メーカー・定格などで検索。スペース区切りで絞り込み"
-          onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
+          placeholder="検索（例: 漏電 50A、MC、NV32）"
+          aria-label="機器を検索"
+          title="名前・型式・メーカーなどで検索。スペース区切りで絞り込み。「50A」のように電流を足すと、その定格で置く。Enter で先頭の機器を置く"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setQuery('');
+            if (e.key === 'Enter' && results[0]) use(results[0], 'click');
+          }}
         />
-        <div className="palette__makers">
-          <button type="button" className={`chip${maker === null ? ' is-active' : ''}`} onClick={() => setMaker(null)}>
-            すべて
-          </button>
-          {makers.map(([m, n]) => (
-            <button key={m} type="button" className={`chip${maker === m ? ' is-active' : ''}`} onClick={() => setMaker(maker === m ? null : m)}>
-              {m}
-              <span className="chip__count">{n}</span>
-            </button>
-          ))}
-        </div>
       </div>
 
       <div className="palette__body">
-        {words.length > 0 ? (
+        {searching ? (
           <section>
             <h3 className="palette__heading is-static">検索結果 {results.length}件</h3>
-            {results.length ? results.map((e) => <Item key={e.family.id} entry={e} onUse={use} />) : <p className="palette__empty">見つかりませんでした</p>}
+            {results.length ? results.map((e) => <Item key={e.family.id} entry={e} amp={amp} onUse={use} onChoose={choose} />) : <p className="palette__empty">見つかりませんでした</p>}
           </section>
         ) : (
           <>
@@ -215,21 +196,19 @@ export function Palette({ onAdd, onPick }: PaletteProps) {
                       onDragStart={(e) => {
                         e.dataTransfer.setData(DEVICE_DRAG_TYPE, d.type);
                         e.dataTransfer.effectAllowed = 'move';
+                        onDragType(d.type);
                       }}
-                      onClick={() => {
-                        remember(d.type);
-                        onAdd(d.type);
-                      }}
+                      onClick={() => onAdd(d.type)}
                       title={`${d.name} ${d.model}`}
                     >
-                      <Thumb def={d} />
+                      <DeviceThumb def={d} className="palette__thumb" />
                     </button>
                   ))}
                 </div>
               </section>
             )}
             {groups.map((g) => {
-              const open = !stored.collapsed.includes(g.cat);
+              const open = !memory.collapsed.includes(g.cat);
               return (
                 <section key={g.cat}>
                   <button type="button" className="palette__heading" onClick={() => toggle(g.cat)} aria-expanded={open}>
@@ -239,14 +218,16 @@ export function Palette({ onAdd, onPick }: PaletteProps) {
                     {CATEGORY_NAMES[g.cat]}
                     <span className="palette__count">{g.entries.length}</span>
                   </button>
-                  {open && g.entries.map((e) => <Item key={e.family.id} entry={e} onUse={use} />)}
+                  {open && g.entries.map((e) => <Item key={e.family.id} entry={e} onUse={use} onChoose={choose} />)}
                 </section>
               );
             })}
           </>
         )}
       </div>
-      <p className="palette__hint">クリックで機種を選んで配置、ドラッグで前に選んだ機種を配置（機種はあとからプロパティで変えられます）</p>
+      <p className="palette__hint">
+        クリックで中央に、ドラッグで好きな位置に置く（行の機種）。<b>⋯</b> で機種を選ぶ。キャンバスの<b>ダブルクリック</b>か <kbd>/</kbd> でも探して置けます（回路テンプレートも）。<kbd>Ctrl+C</kbd>・<kbd>Ctrl+V</kbd> でコピー・貼り付け、<kbd>Ctrl+F</kbd> で図面の中を探す
+      </p>
     </aside>
   );
 }

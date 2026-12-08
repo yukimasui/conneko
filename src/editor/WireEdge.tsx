@@ -66,6 +66,8 @@ function WireEdgeView({ id, data, selected, sourceX, sourceY, targetX, targetY, 
     tSide,
     sStub: geo?.sStub,
     tStub: geo?.tStub,
+    sBox: geo?.sBox,
+    tBox: geo?.tBox,
   };
   // 手で編集した経路があればそれを、なければ自動の経路を使う
   const manual = data?.route ? manualRoute(ends, data.route) : null;

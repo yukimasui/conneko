@@ -5,12 +5,23 @@
  * 指摘を、その電線・機器を書いた行に戻す。プログラミング言語のコンパイラの「型エラー」にあたる。
  */
 import { checkDiagram, type CheckIssue } from '../check/checkDiagram';
+import { wireName } from '../check/wireName';
 import { compile, type CompileOptions, type CompileResult, type Diagnostic } from './compile';
 import type { Span } from './lexer';
 
 export interface CheckResult extends CompileResult {
   /** 配線チェックの指摘（構文・名前の解決に誤りがあるときは空） */
   issues: CheckIssue[];
+  /** 電気的なチェックを行ったか（構文・名前の解決に誤りがあると行わない） */
+  checked: boolean;
+}
+
+/** 指摘を戻す先（電線 ID・機器名 → ソースの位置と、図面 JSON の中の場所） */
+export interface PlaceOf {
+  span?: Span;
+  path?: string;
+  /** 利用者に見せる電線の呼び名（wireName）。電線 ID は自動採番で利用者には分からないので、「関連」の表示と、文で名指しされた電線の判定に使う */
+  name?: string;
 }
 
 /** 文に、その ID が単語として出てくるか（W1 が W12 の一部に当たらないように、前後が英数字でないことを見る。ID は任意の文字列） */
@@ -29,39 +40,65 @@ const before = (a: Span | undefined, b: Span | undefined) => {
   return a.start.line - b.start.line || a.start.col - b.start.col;
 };
 
-export function checkSource(source: string, options: CompileOptions): CheckResult {
-  const result = compile(source, options);
-  const diagnostics: Diagnostic[] = [...result.diagnostics].sort((a, b) => before(a.span, b.span));
-  if (!result.ok) return { ...result, diagnostics, issues: [] };
+/** 構文・名前の解決の指摘を、書いた位置の順に並べる */
+export function sortCompileDiagnostics(diagnostics: Diagnostic[]): Diagnostic[] {
+  return [...diagnostics].sort((a, b) => before(a.span, b.span));
+}
 
-  const issues = checkDiagram(result.diagram, options.lookup);
+/**
+ * 配線チェックの指摘を、その電線・機器を書いた位置つきの診断にする（重いものから、書いた位置の順）。
+ * wires・devices は、電線 ID・機器名 → 書いた位置（配線言語は文の位置、図面 JSON は要素の位置と場所）。
+ * expects は、動きの期待の行（「期待の番号:行の番号」）→ 書いた位置。動きの期待の指摘は、その行を指す
+ */
+export function issuesToDiagnostics(issues: CheckIssue[], places: { wires: Map<string, PlaceOf>; devices: Map<string, PlaceOf>; expects?: Map<string, PlaceOf> }): Diagnostic[] {
   const order = { error: 0, warning: 1, info: 2 };
   const checked = issues.map((issue): Diagnostic => {
-    const places = [
-      ...issue.wires.map((id) => ({ label: id, span: result.map.wires.get(id) })),
-      ...issue.devices.map((id) => ({ label: id, span: result.map.devices.get(id) })),
-    ].filter((p): p is { label: string; span: Span } => !!p.span);
+    const all = [
+      ...issue.wires.map((id) => ({ label: places.wires.get(id)?.name ?? id, place: places.wires.get(id), wire: true })),
+      ...issue.devices.map((id) => ({ label: id, place: places.devices.get(id), wire: false })),
+    ];
+    const located = all.filter((p): p is { label: string; place: PlaceOf & { span: Span }; wire: boolean } => !!p.place?.span);
     // 指摘の位置: 文中で名指しされた電線 > いちばん後ろの行に書いた電線（同じネットに後から足した電線が原因のことが多い）> 最初の機器
-    const wirePlaces = places.filter((p) => issue.wires.includes(p.label));
-    const named = wirePlaces.find((p) => mentions(issue.message, p.label));
-    const latest = wirePlaces.reduce<(typeof places)[number] | undefined>((best, p) => (!best || before(best.span, p.span) < 0 ? p : best), undefined);
-    const first = named ?? latest ?? places[0];
-    const rest = places.filter((p) => p !== first);
+    const wirePlaces = located.filter((p) => p.wire);
+    const named = wirePlaces.find((p) => (p.place.name ? issue.message.includes(p.place.name) : mentions(issue.message, p.label)));
+    const latest = wirePlaces.reduce<(typeof located)[number] | undefined>((best, p) => (!best || before(best.place.span, p.place.span) < 0 ? p : best), undefined);
+    // 動きの期待の指摘は、その期待の行を指す（関わる機器は「関連」に出す）
+    const line = issue.expect ? places.expects?.get(`${issue.expect.case}:${issue.expect.step}`) : undefined;
+    const lineAt = line?.span ? { label: '', place: line as PlaceOf & { span: Span }, wire: false } : undefined;
+    const first = lineAt ?? named ?? latest ?? located[0];
+    const rest = located.filter((p) => p !== first);
     // 同じ行を指すものは 1 つにまとめる
-    const seen = new Set(first ? [first.span.start.line] : []);
-    const related = rest.filter((p) => !seen.has(p.span.start.line) && seen.add(p.span.start.line));
+    const seen = new Set(first ? [first.place.span.start.line] : []);
+    const related = rest.filter((p) => !seen.has(p.place.span.start.line) && seen.add(p.place.span.start.line));
+    const path = line?.path ?? first?.place.path ?? all.find((p) => p.place?.path)?.place?.path;
     return {
       severity: issue.severity,
       code: issue.rule,
       message: issue.message,
       phase: 'check',
-      ...(first ? { span: first.span } : {}),
-      ...(related.length ? { related: related.slice(0, 4) } : {}),
+      ...(first ? { span: first.place.span } : {}),
+      ...(path ? { path } : {}),
+      ...(related.length ? { related: related.slice(0, 4).map((p) => ({ label: p.label, span: p.place.span })) } : {}),
       ...(issue.estimated ? { estimated: true } : {}),
     };
   });
-  checked.sort((a, b) => order[a.severity] - order[b.severity] || before(a.span, b.span));
-  return { ...result, diagnostics: [...diagnostics, ...checked], issues };
+  return checked.sort((a, b) => order[a.severity] - order[b.severity] || before(a.span, b.span));
+}
+
+export function checkSource(source: string, options: CompileOptions): CheckResult {
+  const result = compile(source, options);
+  const diagnostics = sortCompileDiagnostics(result.diagnostics);
+  if (!result.ok) return { ...result, diagnostics, issues: [], checked: false };
+
+  const issues = checkDiagram(result.diagram, options.lookup);
+  const toPlaces = (m: Map<string, Span>) => new Map([...m].map(([k, span]) => [k, { span }]));
+  const wires = toPlaces(result.map.wires);
+  for (const w of result.diagram.wires) {
+    const p = wires.get(w.id);
+    if (p) (p as PlaceOf).name = wireName(w);
+  }
+  const checked = issuesToDiagnostics(issues, { wires, devices: toPlaces(result.map.devices), expects: toPlaces(result.map.expects) });
+  return { ...result, diagnostics: [...diagnostics, ...checked], issues, checked: true };
 }
 
 const SEVERITY_NAMES = { error: 'error', warning: 'warning', info: 'info' } as const;
@@ -81,8 +118,8 @@ function displayWidth(s: string): number {
  *         |   ^^^^^^
  */
 export function formatDiagnostic(d: Diagnostic, source: string, file = ''): string {
-  const head = `${SEVERITY_NAMES[d.severity]}[${d.code}]: ${d.message}${d.estimated ? '（推定を含む）' : ''}`;
-  if (!d.span) return `${file ? `${file}: ` : ''}${head}`;
+  const head = `${SEVERITY_NAMES[d.severity]}[${d.code}]: ${d.message}${d.estimated ? '（機器の仕様に推定の値を含む）' : ''}`;
+  if (!d.span) return `${file ? `${file}: ` : ''}${head}${d.path ? `（${d.path}）` : ''}`;
   const { start, end } = d.span;
   const lines = source.split('\n');
   const text = (lines[start.line - 1] ?? '').replace(/\r$/, '').replace(/\t/g, ' ');
@@ -92,6 +129,7 @@ export function formatDiagnostic(d: Diagnostic, source: string, file = ''): stri
   const width = Math.max(1, displayWidth(chars.slice(start.col - 1, until).join('')));
   const gutter = String(start.line).padStart(5);
   const out = [`${file ? `${file}:` : ''}${start.line}:${start.col}: ${head}`, `${gutter} | ${text}`, `${' '.repeat(5)} | ${' '.repeat(lead)}${'^'.repeat(width)}`];
+  if (d.path) out.push(`${' '.repeat(5)} = 場所: ${d.path}`);
   for (const r of d.related ?? []) out.push(`${' '.repeat(5)} = 関連: ${r.label}（${r.span.start.line} 行目）`);
   return out.join('\n');
 }
@@ -101,4 +139,23 @@ export function summarize(diagnostics: Diagnostic[]): string {
   const n = (s: Diagnostic['severity']) => diagnostics.filter((d) => d.severity === s).length;
   const parts = [n('error') ? `エラー ${n('error')} 件` : '', n('warning') ? `警告 ${n('warning')} 件` : '', n('info') ? `注意 ${n('info')} 件` : ''].filter(Boolean);
   return parts.length ? parts.join('、') : '指摘なし';
+}
+
+/** 電気的なチェックで確かめる項目（「指摘なし」のときに、何を確かめたかを示す） */
+export const CHECKED_ITEMS = ['未接続', '短絡・混触', '電圧・極性', '保護機器', '電線の太さ', '接点・出力の定格', '信号の種類', '安全回路', 'PLC', 'エア', '線番'];
+
+/**
+ * まとめに添える 1 行。構文・名前のエラーで電気的なチェックを行わなかったときはそのこと、
+ * 指摘がなかったときは確かめた項目。どちらでもなければ undefined
+ */
+export function checkNote(result: { checked: boolean; diagnostics: Diagnostic[] }): string | undefined {
+  if (!result.checked) return '構文・名前のエラーがあるため、電気的なチェックはまだ行っていません';
+  if (!result.diagnostics.length) return `確認した項目: ${CHECKED_ITEMS.join('、')}`;
+  return undefined;
+}
+
+/** まとめと添える 1 行（例: 「エラー 2 件（構文・名前のエラーがあるため、…）」） */
+export function summarizeResult(result: { checked: boolean; diagnostics: Diagnostic[] }): string {
+  const note = checkNote(result);
+  return note ? `${summarize(result.diagnostics)}。${note}` : summarize(result.diagnostics);
 }

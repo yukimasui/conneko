@@ -1,11 +1,19 @@
 // アプリの「サンプル」の図面（コンベアの制御盤）を配線言語で書いたもの
 // 主回路 → DC24V 電源 → PLC → 入出力機器 → エア回路 の 5 シート。盤用ファン FAN1 は、わざと配線していない
 // 確かめ方: npm run cnk -- check examples/conveyor.cnk
+//
+// 配線の書き方の見本で、安全設計の見本ではない。実際の設計では次を決める:
+// - 小さな盤なので、主幹の漏電遮断器 ELB1（20A）が電動機の分岐の保護を兼ねている。分岐が増えるなら、電動機ごとにブレーカーを入れる
+// - 非常停止 EMG1 は、コンベアの電磁接触器のコイルを直接切り、もう 1 つの接点を PLC に入れている（セーフティリレーは使っていない）。
+//   電磁弁（エア）の電源は切っていない。把持を保つか排気するかは、機械のリスクアセスメントで決める
 sheet S1 "主回路" {
   PS1 = generic.power-source.3p200v
   ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20)
-  CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)
-  CP2 = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+  CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3) "制御電源用"
+  CP2 = mitsubishi.cp30-ba.2p(ratedCurrent=3) "操作回路用"
+  EMG1 = idec.xw1e-bv402mr "非常停止"
+  CR1 = omron.my2n.dc24 "コンベア運転"
+  SK1 = generic.surge-killer.diode
   MC1 = mitsubishi.s-t10.ac200v
   THR1 = mitsubishi.th-t18(heater=3.6)
   M1 = generic.motor.3p(ratedCurrent=3.6) "コンベア駆動"
@@ -16,7 +24,7 @@ sheet S1 "主回路" {
     [R1, S1, T1]: ELB1.[2, 4, 6] -- MC1.[1/L1, 3/L2, 5/L3]
     [U1, V1, W1]: MC1.[2/T1, 4/T2, 6/T3] -- THR1.[1/L1, 3/L2, 5/L3]
     [R1, S1]: ELB1.[2, 4] -- CP1.[1, 3]
-    [S1, T1]: ELB1.[4, 6] -- CP2.[1, 3]
+    [R1, S1]: CP1.[1, 3] -- CP2.[1, 3]
   }
 
   wire KIV 2sq black {
@@ -24,16 +32,25 @@ sheet S1 "主回路" {
   }
 
   wire KIV 1.25sq red {
-    [R2, S2]: CP1.[2, 4] -- MC1.[A1, A2]
+    R4: CP2.2 -- EMG1.21
+    101: EMG1.22 -- CR1.9
+    102: CR1.5 -- THR1.95
+    103: THR1.96 -- MC1.A1
+    S4: CP2.4 -- MC1.A2
+    CP1.4 -- <S2>
+    CP1.2 -- <R2>
+  }
+
+  wire KIV 0.75sq blue {
+    [P24, R204]: CR1.[14, 13] -- SK1.[+, -]
+    CR1.13 -- <R204>
+    CR1.14 -- <P24>
+    EMG1.42 -- <R005>
+    EMG1.41 -- <N24>
   }
 
   wire KIV 3.5sq green {
     E: PS1.PE -- M1.E
-  }
-
-  wire KIV 1.25sq black {
-    CP2.4 -- <T3>
-    CP2.2 -- <S3>
   }
 
   wire KIV 2sq green {
@@ -60,9 +77,9 @@ sheet S2 "DC24V電源" {
     PSU1.PE -- <E>
   }
 
-  wire KIV 1.25sq black {
-    PSU1.N -- <T3>
-    PSU1.L -- <S3>
+  wire KIV 1.25sq red {
+    PSU1.N -- <S2>
+    PSU1.L -- <R2>
   }
 }
 
@@ -81,30 +98,18 @@ sheet S3 "PLC" {
   comment IN1.CN1#5 "CY1 前進端"
   comment IN1.CN1#7 "CY2 開"
   comment IN1.CN1#9 "CY2 閉"
+  comment IN1.CN1#11 "EMG1 非常停止（b 接点）"
   comment OUT1.CN1#1 "PL2 運転中表示"
   comment OUT1.CN1#3 "SOL1 プッシャ前進"
   comment OUT1.CN1#5 "SOL2A チャック閉"
   comment OUT1.CN1#7 "SOL2B チャック開"
+  comment OUT1.CN1#9 "CR1 コンベア運転"
 
   wire KIV 1.25sq blue {
     [P24, N24]: PLC1.[24V+, 24V-] -- HMI1.[24V+, 24V-]
-    [P24, N24]: PLC1.[24V+, 24V-] -- SW1.[V1+, 0V]
+    [P24, N24]: HMI1.[24V+, 24V-] -- SW1.[V1+, 0V]
     PLC1.24V- -- <N24>
     PLC1.24V+ -- <P24>
-  }
-
-  wire KIV 0.75sq blue {
-    P24: PLC1.24V+ -- TB3.33
-    N24: PLC1.24V- -- TB4.33
-    TB3.9 -- <R004>
-    TB3.7 -- <R003>
-    TB3.5 -- <R002>
-    TB3.3 -- <R001>
-    TB3.1 -- <R000>
-    TB4.7 -- <R203>
-    TB4.5 -- <R202>
-    TB4.3 -- <R201>
-    TB4.1 -- <R200>
   }
 
   CBL-IN1: IN1.CN1 -- TB3.CN
@@ -115,8 +120,24 @@ sheet S3 "PLC" {
 
   wire KIV 2sq green {
     E: PLC1.FG -- HMI1.FG
-    E: PLC1.FG -- SW1.FG
     PLC1.FG -- <E>
+    SW1.FG -- <E>
+  }
+
+  wire KIV 0.75sq blue {
+    TB3.33 -- <P24>
+    TB3.11 -- <R005>
+    TB3.9 -- <R004>
+    TB3.7 -- <R003>
+    TB3.5 -- <R002>
+    TB3.3 -- <R001>
+    TB3.1 -- <R000>
+    TB4.33 -- <N24>
+    TB4.9 -- <R204>
+    TB4.7 -- <R203>
+    TB4.5 -- <R202>
+    TB4.3 -- <R201>
+    TB4.1 -- <R200>
   }
 }
 

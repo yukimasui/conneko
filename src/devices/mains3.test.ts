@@ -96,7 +96,7 @@ describe('漏電リレーと ZCT・富士電機の主回路の電気チェック
     const d = leakageCircuit();
     d.devices[4] = dev('THR1', 'fuji.tk-e2', { heater: 6 });
     d.devices[5] = dev('M1', 'generic.motor.3p', { ratedCurrent: 11 });
-    expect(issues(d).some((i) => i.rule === 'overload' && i.devices.includes('M1'))).toBe(true);
+    expect(issues(d).some((i) => i.rule === 'overload-setting' && i.devices.includes('M1'))).toBe(true);
   });
 
   it('SC-05 の主接点の定格（AC-3 13A）を超えるモーターは接点の過負荷、SC-4-0（18A）なら出ない', () => {

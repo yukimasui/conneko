@@ -49,7 +49,7 @@ const def: DeviceDefinition = {
   maker: 'KEYENCE',
   category: 'sensor',
   description:
-    'KEYENCE のデジタルファイバセンサ アンプ FS-N43（FS-N40 シリーズ、ケーブルタイプ親機、2 出力 + 外部入力 1、DIN レール取付）。出力形式は params の output で NPN（FS-N43N）/PNP（FS-N43P）を選ぶ。ケーブルは 5 芯で、茶 = +24V、青 = 0V、黒 = 制御出力1、白 = 制御出力2（オープンコレクタ 30V、2 出力合計 100mA）、桃 = 外部入力（チューニング・投光停止など）。外部入力は NPN タイプは 0V、PNP タイプは +V と短絡で ON。電源 DC10〜30V、消費電流 24V 時 34mA 以下。',
+    'KEYENCE のデジタルファイバセンサ アンプ FS-N43（FS-N40 シリーズ、ケーブルタイプ親機、2 出力 + 外部入力 1、DIN レール取付）。出力形式はパラメータの output で NPN（FS-N43N）/PNP（FS-N43P）を選ぶ。ケーブルは 5 芯で、茶 = +24V、青 = 0V、黒 = 制御出力1、白 = 制御出力2（オープンコレクタ 30V、2 出力合計 100mA）、桃 = 外部入力（チューニング・投光停止など）。外部入力は NPN タイプは 0V、PNP タイプは +V と短絡で ON。電源 DC10〜30V、消費電流 24V 時 34mA 以下。',
   labelPrefix: 'FS',
   width: W,
   height: H,

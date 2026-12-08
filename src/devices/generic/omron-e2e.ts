@@ -1,6 +1,6 @@
 /**
  * オムロン 近接センサ E2E NEXT（DC 3 線式、シールドタイプ、2 倍距離の BASIC モデル、1 出力 NO、ケーブル 2m）の機器定義を作る。
- * NPN（C1）と PNP（B1D）で型式が分かれるので、出力形式ごとに別の機器にし、サイズ（M12 / M18）は params で選ぶ。
+ * NPN（C1）と PNP（B1D）で型式が分かれるので、出力形式ごとに別の機器にし、サイズ（M12 / M18）はパラメータで選ぶ。
  *
  * 出典: オムロン E2E NEXT データシート（D121、files.omron.eu の d121_e2e_next_datasheet_en.pdf）
  *   定格（p.37）: 電源 DC10〜30V（リップル 10% 含む）、消費電流 16mA 以下、制御出力 200mA 以下、残留電圧 2V 以下、動作表示灯は橙
@@ -51,7 +51,7 @@ export function buildE2E(output: 'npn' | 'pnp'): DeviceDefinition {
     category: 'sensor',
     description:
       `オムロンの近接センサ E2E NEXT（DC 3 線式、シールドタイプ、2 倍距離、${pnp ? 'PNP' : 'NPN'} オープンコレクタ 1 出力 NO、ケーブル 2m）。` +
-      'サイズは params の size（M12: 検出距離 4mm・E2E-X4' + (pnp ? 'B1D12' : 'C112') + ' / M18: 8mm・E2E-X8' + (pnp ? 'B1D18' : 'C118') + '）。' +
+      'サイズはパラメータの size（M12: 検出距離 4mm・E2E-X4' + (pnp ? 'B1D12' : 'C112') + ' / M18: 8mm・E2E-X8' + (pnp ? 'B1D18' : 'C118') + '）。' +
       `茶を +24V、青を 0V、黒（出力）を PLC の入力につなぐ（${pnp ? 'PNP 出力なので PLC 入力の COM は 0V 側（マイナスコモン）' : 'NPN 出力なので PLC 入力の COM は +24V 側（プラスコモン）'}にする）。` +
       '電源 DC10〜30V、消費電流 16mA 以下、制御出力 200mA 以下（残留電圧 2V 以下）、動作表示灯（橙）は出力 ON で点灯。' +
       (pnp ? 'B1D は IO-Link（COM2）対応品で、IO-Link マスタにつながないときは普通の PNP 出力（SIO モード）として動く。' : ''),

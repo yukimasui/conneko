@@ -106,3 +106,94 @@ describe('手で編集した経路', () => {
     for (let i = 1; i < points.length; i++) expect(points[i].x === points[i - 1].x || points[i].y === points[i - 1].y).toBe(true);
   });
 });
+
+describe('回り込む経路（向かい合っていない端子どうし）', () => {
+  // 左下の機器の下に出る端子から、右上の機器の上に出る端子へ（相手が自分より上にある）
+  const sBox = { x: 0, y: 100, w: 100, h: 100 };
+  const tBox = { x: 200, y: 0, w: 60, h: 100 };
+  const wire = (sx: number, tx: number) => ({ sx, sy: 200, sSide: 'bottom' as const, tx, ty: 0, tSide: 'top' as const, sStub: 30, tStub: 30, sBox, tBox });
+  /** 折れ線が外形の内側（縁を除く）を通るか */
+  const crosses = (points: { x: number; y: number }[], b: typeof sBox) =>
+    points.some((p, i) => {
+      if (!i) return false;
+      const q = points[i - 1];
+      const [x1, x2, y1, y2] = [Math.min(p.x, q.x), Math.max(p.x, q.x), Math.min(p.y, q.y), Math.max(p.y, q.y)];
+      return x1 < b.x + b.w && x2 > b.x && y1 < b.y + b.h && y2 > b.y;
+    });
+
+  it('機器の本体を通らず、2 つの機器の間を回り込む', () => {
+    const { points } = routeWire(wire(50, 230), 0);
+    expect(points).toEqual([
+      { x: 50, y: 200 },
+      { x: 50, y: 230 },
+      { x: 150, y: 230 },
+      { x: 150, y: -30 },
+      { x: 230, y: -30 },
+      { x: 230, y: 0 },
+    ]);
+    // 端子の出入りの 1 区間を除いて、どちらの機器の内側も通らない
+    expect(crosses(points.slice(1, -1), sBox)).toBe(false);
+    expect(crosses(points.slice(1, -1), tBox)).toBe(false);
+  });
+
+  it('相手が自分のスタブの先より先にあれば、いままでどおり中間で折れる', () => {
+    const { points } = routeWire({ sx: 50, sy: 100, sSide: 'bottom', tx: 230, ty: 300, tSide: 'top', sStub: 30, tStub: 30 }, 0);
+    expect(points).toEqual([
+      { x: 50, y: 100 },
+      { x: 50, y: 200 },
+      { x: 230, y: 200 },
+      { x: 230, y: 300 },
+    ]);
+  });
+
+  it('向かい合った端子は、すき間がスタブより狭くても回り込まない（真下に付けた機器へまっすぐ入る）', () => {
+    const below = { x: 0, y: 220, w: 100, h: 100 };
+    const straight = routeWire({ sx: 50, sy: 200, sSide: 'bottom', tx: 50, ty: 220, tSide: 'top', sStub: 30, tStub: 30, sBox, tBox: below }, 0);
+    expect(straight.points).toEqual([
+      { x: 50, y: 200 },
+      { x: 50, y: 220 },
+    ]);
+    const shifted = routeWire({ sx: 50, sy: 200, sSide: 'bottom', tx: 70, ty: 220, tSide: 'top', sStub: 30, tStub: 30, sBox, tBox: below }, 0);
+    expect(shifted.points).toEqual([
+      { x: 50, y: 200 },
+      { x: 50, y: 210 },
+      { x: 70, y: 210 },
+      { x: 70, y: 220 },
+    ]);
+  });
+
+  it('機器の間にすき間がなければ、外側を回る', () => {
+    // 真上にある機器の上の端子へ
+    const above = { x: 0, y: -150, w: 100, h: 100 };
+    const { points } = routeWire({ sx: 50, sy: 200, sSide: 'bottom', tx: 30, ty: -150, tSide: 'top', sStub: 30, tStub: 30, sBox, tBox: above }, 0);
+    expect(crosses(points.slice(1, -1), sBox)).toBe(false);
+    expect(crosses(points.slice(1, -1), above)).toBe(false);
+    for (let i = 1; i < points.length; i++) expect(points[i].x === points[i - 1].x || points[i].y === points[i - 1].y).toBe(true);
+  });
+
+  it('並んだ端子からの電線は、重ならず交差もしない（外側の電線ほど大きく回る）', () => {
+    const wires = [
+      { id: 'a', ...wire(30, 215), manual: false },
+      { id: 'b', ...wire(50, 230), manual: false },
+      { id: 'c', ...wire(70, 245), manual: false },
+    ];
+    const lanes = assignLanes(wires);
+    // 中間セグメントから遠い端子（a）ほど外側
+    expect(lanes.get('a')).toBeGreaterThan(lanes.get('b')!);
+    expect(lanes.get('b')).toBeGreaterThan(lanes.get('c')!);
+    const routes = wires.map((w) => routeWire(w, lanes.get(w.id) ?? 0).points);
+    const segs = routes.map((pts) => pts.slice(1).map((p, i) => [pts[i], p] as const));
+    const hit = (s: readonly [{ x: number; y: number }, { x: number; y: number }], t: typeof s) => {
+      const r = (u: typeof s) => [Math.min(u[0].x, u[1].x), Math.max(u[0].x, u[1].x), Math.min(u[0].y, u[1].y), Math.max(u[0].y, u[1].y)];
+      const [a1, a2, b1, b2] = r(s);
+      const [c1, c2, d1, d2] = r(t);
+      return a1 <= c2 && a2 >= c1 && b1 <= d2 && b2 >= d1;
+    };
+    for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) for (const s of segs[i]) for (const t of segs[j]) expect(hit(s, t)).toBe(false);
+  });
+
+  it('編集用の頂点列は、直交の折れ線になる', () => {
+    const inner = autoInner(wire(50, 230), 9);
+    for (let i = 1; i < inner.length; i++) expect(inner[i].x === inner[i - 1].x || inner[i].y === inner[i - 1].y).toBe(true);
+  });
+});

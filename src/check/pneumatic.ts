@@ -10,8 +10,9 @@
  */
 import { fittingODs, threadSize } from '../data/threads';
 import { getTubeType } from '../data/tubes';
-import type { ResolvedAirPort } from '../devices/resolve';
+import { resolveDevice, type ResolvedAirPort } from '../devices/resolve';
 import { key, type Model, type Push } from './model';
+import { wireName } from './wireName';
 
 interface Edge {
   to: string;
@@ -44,6 +45,23 @@ function airPorts(m: Model): Map<string, Port> {
     }
   }
   return out;
+}
+
+/**
+ * ポートの継手の外径を want にできるパラメータ（「tubeOD=6」の形）。選択肢を 1 つ変えるだけで合うものがあれば返す
+ */
+function paramForTubeOD(m: Model, deviceId: string, portId: string, want: number): string | undefined {
+  const d = m.devices.get(deviceId);
+  if (!d) return undefined;
+  for (const param of d.def.params ?? []) {
+    if (param.options.length > 40) continue;
+    for (const o of param.options) {
+      if (o.value === d.r.params[param.key]) continue;
+      const r = resolveDevice(d.def, { ...d.r.params, [param.key]: o.value });
+      if (r.air.get(portId)?.tubeOD === want) return `${param.key}=${o.value}`;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -173,7 +191,7 @@ export function checkPneumatic(m: Model, push: Push) {
     push({
       severity: 'info',
       rule: 'air-exhaust-open',
-      message: `${device}: 排気ポート ${labels.join('・')} が開放です（サイレンサを付けるか、集合排気の配管にします。開放のままだと排気音が大きく、ごみが入ります）`,
+      message: `${device}: 排気ポート ${labels.join('・')} が開放です（サイレンサを付けるか、集合排気の配管にします。開放のままだと排気音が大きく、ごみが入ります。サイレンサは、ねじ込み形 smc.an、チューブでつなぐなら smc.an-c）`,
       devices: [device],
       wires: [],
       key: `air-exhaust-open:${device}`,
@@ -203,12 +221,12 @@ export function checkPneumatic(m: Model, push: Push) {
       if (!other) continue;
       const name = (p: Port) => `${p.device}.${p.label}`;
       if (other.spec.male) {
-        push({ severity: 'warning', rule: 'air-thread-mismatch', message: `${w.id}: おねじどうし（${name(male)} と ${name(other)}）はつなげません`, devices: [male.device, other.device], wires: [w.id] });
+        push({ severity: 'warning', rule: 'air-thread-mismatch', message: `チューブ ${wireName(w)}: おねじどうし（${name(male)} と ${name(other)}）はつなげません`, devices: [male.device, other.device], wires: [w.id] });
       } else if (!other.spec.thread) {
         push({
           severity: 'warning',
           rule: 'air-thread-mismatch',
-          message: `${w.id}: ${name(male)}（${male.spec.thread ?? 'おねじ'}）はめねじのポートにねじ込む部品ですが、${name(other)} はワンタッチ管継手のポートです`,
+          message: `チューブ ${wireName(w)}: ${name(male)}（${male.spec.thread ?? 'おねじ'}）はめねじのポートにねじ込む部品ですが、${name(other)} はワンタッチ管継手のポートです`,
           devices: [male.device, other.device],
           wires: [w.id],
         });
@@ -216,7 +234,7 @@ export function checkPneumatic(m: Model, push: Push) {
         push({
           severity: 'warning',
           rule: 'air-thread-mismatch',
-          message: `${w.id}: ${name(male)}（${male.spec.thread}）と ${name(other)}（${other.spec.thread}）のねじの大きさが合いません`,
+          message: `チューブ ${wireName(w)}: ${name(male)}（${male.spec.thread}）と ${name(other)}（${other.spec.thread}）のねじの大きさが合いません`,
           devices: [male.device, other.device],
           wires: [w.id],
         });
@@ -246,10 +264,12 @@ export function checkPneumatic(m: Model, push: Push) {
       const p = ports.get(key(r.device, r.terminal));
       const od = p?.spec.tubeOD;
       if (!p || od === undefined || w.tubeOD === undefined || od === w.tubeOD) continue;
+      // 機器のパラメータ（継手の外径など）を変えるとチューブに合うなら、そのパラメータと値を示す
+      const fit = paramForTubeOD(m, p.device, p.id, w.tubeOD);
       push({
         severity: 'warning',
         rule: 'tube-od-mismatch',
-        message: `チューブ ${w.id}（φ${w.tubeOD}）と ${p.device}.${p.label}（φ${od} 用の継手）の外径が合いません（チューブを合わせるか、異径の継手を使います）`,
+        message: `チューブ ${wireName(w)}（φ${w.tubeOD}）と ${p.device}.${p.label}（φ${od} 用の継手）の外径が合いません（チューブを φ${od} にする${fit ? `か、${p.device} のパラメータ ${fit} にすると合います` : 'と合います'}。異径の継手でつなぐこともできます）`,
         devices: [p.device],
         wires: [w.id],
         key: `tube-od-mismatch:${w.id}:${r.device}.${r.terminal}`,
@@ -261,7 +281,7 @@ export function checkPneumatic(m: Model, push: Push) {
       push({
         severity: 'warning',
         rule: 'tube-pressure',
-        message: `チューブ ${w.id}: ${t.name}の最高使用圧力 ${mpa(t.maxPressure)} を超える ${mpa(p)} がかかります`,
+        message: `チューブ ${wireName(w)}: ${t.name}の最高使用圧力 ${mpa(t.maxPressure)} を超える ${mpa(p)} がかかります`,
         devices: [w.from.device, w.to.device],
         wires: [w.id],
       });

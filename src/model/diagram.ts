@@ -100,6 +100,28 @@ export interface OperationStep {
   off?: string[];
 }
 
+/** 「動きの期待」で書ける状態（on: 電圧がかかる、off: かからない、star・delta: 6 本出しの電動機の結線、forward・reverse: 三相の電動機の回る向き） */
+export const EXPECT_STATES = ['on', 'off', 'star', 'delta', 'forward', 'reverse'] as const;
+export type ExpectState = (typeof EXPECT_STATES)[number];
+
+/** 動きの期待の 1 行（操作と、そのあとの状態） */
+export interface ExpectStep {
+  /**
+   * 操作（「動かして確かめる」・コマンドの sim と同じ書き方。順に行う）。
+   * `PB2`（押して離す。タイマーは時間がたつ）、`+EMG1` / `-EMG1`（動作させたまま / 戻す）、`COS1=2`（位置を選ぶ）。
+   * 空なら、何も操作しない（その時点の状態を確かめる）
+   */
+  do: string[];
+  /** そのあとの状態（コイル・表示灯・電磁弁・電動機・PLC の入力の名前 → 状態） */
+  see: Record<string, ExpectState>;
+}
+
+/** 動きの期待（設計の意図を図面に書いておく。配線チェックが、そのとおりに動くかを確かめる）。行は、前の行の続きから動かす */
+export interface ExpectCase {
+  name: string;
+  steps: ExpectStep[];
+}
+
 export interface DiagramSettings {
   /** 安全機能に要求するパフォーマンスレベル（ISO 13849-1）。指定すると、それを下回る安全機器を警告する */
   requiredPL?: 'a' | 'b' | 'c' | 'd' | 'e';
@@ -111,6 +133,8 @@ export interface DiagramSettings {
   tubeRoll?: 20 | 100;
   /** 運転の工程（同時に使う機器の組）。省略時はすべての機器を同時に使うとみなす */
   operation?: OperationStep[];
+  /** 動きの期待（操作と、そのあとに電圧がかかっている・いないはずのもの）。配線チェックが確かめる */
+  expect?: ExpectCase[];
 }
 
 export interface Diagram {
@@ -291,6 +315,8 @@ export function parseDiagram(input: string | unknown): Diagram {
     if (raw.settings.tubeRoll === 20 || raw.settings.tubeRoll === 100) settings.tubeRoll = raw.settings.tubeRoll;
     const operation = parseOperation(raw.settings.operation);
     if (operation.length) settings.operation = operation;
+    const expect = parseExpect(raw.settings.expect);
+    if (expect.length) settings.expect = expect;
   }
   // シートは { "id", "name" } の配列。name だけ・文字列だけでも受け付ける
   const sheets: Sheet[] = [];
@@ -331,6 +357,60 @@ function parseOperation(v: unknown): OperationStep[] {
 export function renameOperationDevice(settings: DiagramSettings, from: string, to: string): DiagramSettings {
   if (!settings.operation?.some((s) => s.off?.includes(from))) return settings;
   return { ...settings, operation: settings.operation.map((s) => (s.off?.includes(from) ? { ...s, off: s.off.map((d) => (d === from ? to : d)) } : s)) };
+}
+
+/** 状態の値（"on"・"off"・"star"・"delta"・"forward"・"reverse"。true / false は on / off として読む）。読めなければ undefined */
+export function expectStateOf(v: unknown): ExpectState | undefined {
+  if (v === true) return 'on';
+  if (v === false) return 'off';
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return (EXPECT_STATES as readonly string[]).includes(s) ? (s as ExpectState) : undefined;
+}
+
+/**
+ * 動きの期待は { "name", "steps": [{ "do": ["PB2"], "see": { "MC1": "on" } }] } の配列。
+ * do は、空白で区切った 1 つの文字列でも受け付ける。読めない状態の値は読み飛ばす（読み込みの検査が、場所つきで知らせる）
+ */
+function parseExpect(v: unknown): ExpectCase[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((x, i) => {
+    if (!isObj(x) || !Array.isArray(x.steps)) return [];
+    const steps = x.steps.flatMap((s): ExpectStep[] => {
+      if (!isObj(s)) return [];
+      const ops = typeof s.do === 'string' ? s.do.split(/\s+/) : Array.isArray(s.do) ? s.do : [];
+      const see: Record<string, ExpectState> = {};
+      if (isObj(s.see)) {
+        for (const [name, value] of Object.entries(s.see)) {
+          const state = expectStateOf(value);
+          if (name && state) see[name] = state;
+        }
+      }
+      return [{ do: ops.filter((o): o is string => typeof o === 'string' && !!o), see }];
+    });
+    return steps.length ? [{ name: typeof x.name === 'string' && x.name.trim() ? x.name : `期待${i + 1}`, steps }] : [];
+  });
+}
+
+/** 機器名を変えたときに、動きの期待に書いた名前（操作と、状態を見るもの）を付け替える */
+export function renameExpectDevice(settings: DiagramSettings, from: string, to: string): DiagramSettings {
+  if (!settings.expect?.length) return settings;
+  // 機器名そのもの、機器名.端子（PLC の入出力）、機器名（部分）、機器名[部分]
+  const renamed = (name: string) => (name === from ? to : ['.', '（', '['].some((c) => name.startsWith(from + c)) ? to + name.slice(from.length) : name);
+  const op = (o: string) => {
+    const m = /^([+-]?)([^=]+)(=.+)?$/.exec(o);
+    return m ? `${m[1]}${renamed(m[2])}${m[3] ?? ''}` : o;
+  };
+  let changed = false;
+  const expect = settings.expect.map((c) => ({
+    ...c,
+    steps: c.steps.map((s) => {
+      const ops = s.do.map(op);
+      const see = Object.fromEntries(Object.entries(s.see).map(([k, v]) => [renamed(k), v]));
+      if (ops.some((o, i) => o !== s.do[i]) || Object.keys(see).some((k) => !(k in s.see))) changed = true;
+      return { do: ops, see };
+    }),
+  }));
+  return changed ? { ...settings, expect } : settings;
 }
 
 /** mount は { "device": "PLC1", "slot": 1 } のほか "PLC1" や "PLC1#2" の文字列も受け付ける */

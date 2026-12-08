@@ -6,7 +6,7 @@ import { deviceDefinitions, getDeviceDefinition } from '../devices/registry';
 import { CABLE_WIRE_TYPE, sheetOf, type Diagram } from '../model/diagram';
 import { AIR_LINK_TYPE, LINK_TYPE, NET_LINK_TYPE } from '../model/ops';
 import { sampleDiagram } from '../model/sample';
-import { checkSource, formatDiagnostic } from './check';
+import { checkNote, checkSource, formatDiagnostic, summarizeResult } from './check';
 import { compile } from './compile';
 import { lex } from './lexer';
 import { parse } from './parser';
@@ -159,6 +159,21 @@ sheet "表示" {
     ]);
   });
 
+  it('リンクの名前の並び <[R1, S1, T1]> は、[<R1>, <S1>, <T1>] と同じ（端子の並びと順につなぐ）', () => {
+    const r = build(`
+PS1  = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20)
+MC1  = mitsubishi.s-t10.ac200v
+PS1.[R, S, T] -- ELB1.[1, 3, 5]
+ELB1.[2, 4, 6] -- <[R1, S1, T1]>
+<[R1, S1, T1]> -- MC1.[1/L1, 3/L2, 5/L3]`);
+    expect(r.diagnostics.filter((d) => d.severity === 'error')).toEqual([]);
+    expect(r.diagram.devices.filter((d) => d.type === LINK_TYPE).map((d) => d.params?.name)).toEqual(['R1', 'S1', 'T1', 'R1', 'S1', 'T1']);
+    expect(r.diagram.wires.slice(3).map((w) => w.wireNo)).toEqual(['R1', 'S1', 'T1', 'R1', 'S1', 'T1']);
+    // 3 本が 1 つの名前につながって短絡、とは読まない
+    expect(checkDiagram(r.diagram, getDeviceDefinition).filter((i) => i.rule === 'short-circuit')).toEqual([]);
+  });
+
   it('リンクの種類は相手で決まる（LAN → ネットワークリンク、エア → エアのリンク）', () => {
     const r = build('SW1 = generic.ethernet-switch.5p\nAIR1 = generic.air-source\nSW1.P1 -- <制御LAN>\nAIR1.OUT -- <元圧>');
     expect(r.diagnostics).toEqual([]);
@@ -203,6 +218,44 @@ describe('コンパイルエラー', () => {
     expect(r.ok).toBe(false);
     expect(r.diagnostics[0]).toMatchObject({ code: 'unknown-device', severity: 'error', span: { start: { line: 1, col: 7 } } });
     expect(r.diagnostics[0].message).toContain('mitsubishi.s-t10.ac200v');
+  });
+
+  it('機器種別の後ろの語を落としたときは、その続きのある種別を先に挙げる（keyence.kv-8000 → keyence.kv-8000.cpu）', () => {
+    expect(build('PLC1 = keyence.kv-8000').diagnostics[0].message).toContain('もしかして: keyence.kv-8000.cpu');
+    expect(build('IN1 = keyence.kv-c32xc').diagnostics[0].message).toContain('もしかして: keyence.kv-c32xc.input');
+    // 後ろに語が続くものがいくつもあるときは、その種類の既定の機種（表示灯は DC24V）を先に出す
+    expect(build('PL1 = generic.pilot-lamp').diagnostics[0].message).toContain('もしかして: generic.pilot-lamp.dc24v、generic.pilot-lamp.ac');
+    // 種類の名前・通称で書いたとき（日本語・英語、メーカー名のつもりの接頭辞つきも）は、その種類の既定の機種を示す
+    expect(build('PB1 = 押しボタン').diagnostics[0].message).toContain('もしかして: fuji.ar22f0r-11（押しボタンスイッチ）');
+    expect(build('PB1 = generic.push').diagnostics[0].message).toContain('もしかして: fuji.ar22f0r-11（押しボタンスイッチ）');
+    expect(build('PSU1 = generic.dc24v-power-supply').diagnostics[0].message).toContain('generic.psu.dc24v（DC24V 電源）');
+    expect(build('PH1 = generic.photoelectric-sensor').diagnostics[0].message).toContain('keyence.pz-g41（光電センサ）');
+    // 名前そのもの（relay）は、名前の一部に含むだけのもの（サーマルリレー）より先
+    expect(build('CR1 = relay').diagnostics[0].message).toContain('もしかして: omron.my2n.dc24（リレー）');
+    // 手がかりがないときは、探し方を言う
+    expect(build('X1 = xyz.qqq').diagnostics[0].message).toContain('コマンドでは devices <語>');
+    // メーカー名を付けた型式
+    expect(build('PLC1 = keyence.KV-8000').diagnostics[0].message).toContain('keyence.kv-8000.cpu');
+  });
+
+  it('端子の少ない機器は、ない端子の指摘に表示名（電線の色・役割）も添える', () => {
+    const r = build('PX1 = omron.e2e-x-c1\nPL1 = generic.pilot-lamp.dc24v\nPX1.OUT -- PL1.X2');
+    expect(r.diagnostics[0]).toMatchObject({ code: 'unknown-terminal' });
+    expect(r.diagnostics[0].message).toContain('BK「黒 出力 NO（NPN）」');
+  });
+
+  it('入出力ユニットを親の { } の外に宣言して、親の名前で入出力番号を書いたときは、書き方を案内する', () => {
+    const src = (inner: string, outer: string) => `PLC1 = keyence.kv-8000.cpu${inner}\n${outer}PL1 = generic.pilot-lamp.dc24v\nPL1.X2 -- PLC1.R000`;
+    const loose = build(src('', 'IN1 = keyence.kv-c32xc.input\n')).diagnostics.find((d) => d.code === 'unknown-terminal')!;
+    expect(loose.message).toContain('IN1 は PLC1 に装着されていません');
+    expect(loose.message).toContain('PLC1 = keyence.kv-8000.cpu { IN1 = keyence.kv-c32xc.input }');
+    expect(loose.message).toContain('このままなら IN1.R000 と書きます');
+    // ユニットがどこにもないとき
+    const none = build(src('', '')).diagnostics.find((d) => d.code === 'unknown-terminal')!;
+    expect(none.message).toContain('PLC1 に入出力ユニットを装着していません');
+    // 装着していれば、この案内は出ない（変換端子台がないので pin-wire になる）
+    const mounted = build(src(' {\n  IN1 = keyence.kv-c32xc.input\n}', '')).diagnostics.map((d) => d.code);
+    expect(mounted).toEqual(['pin-wire']);
   });
 
   it('ない端子は、その機器の端子の一覧を添えて出す（並びの中の位置を指す）', () => {
@@ -257,6 +310,18 @@ E: PS1.PE -- M1.E green 3.5sq
     const thin = r.diagnostics.filter((d) => d.code === 'wire-too-thin');
     expect(thin).toHaveLength(3);
     expect(thin.every((d) => d.phase === 'check' && d.span?.start.line === 8)).toBe(true);
+    // 電線は自動採番の ID（W3 など）ではなく、線番・端子で呼ぶ
+    expect(thin.some((d) => /\bW\d/.test(d.message))).toBe(false);
+    expect(thin.map((d) => d.message.split(':')[0]).sort()).toEqual(['電線 U（ELB1.2 – M1.U）', '電線 V（ELB1.4 – M1.V）', '電線 W（ELB1.6 – M1.W）']);
+  });
+
+  it('線番のない電線は、両端の端子で呼ぶ。チェックの wires（ID）は変えない', () => {
+    const r = checkSource(SOURCE.replace('[U, V, W]: ELB1', 'ELB1').replace('M1.[U, V, W] black 2sq', 'M1.[U, V, W] black 2sq'), options);
+    const thin = r.issues.filter((i) => i.rule === 'wire-too-thin');
+    expect(thin.length).toBeGreaterThan(0);
+    expect(thin[0].message.startsWith('電線 ELB1.')).toBe(true);
+    expect(thin[0].wires[0]).toMatch(/^W\d+$/);
+    expect(thin[0].key).toMatch(/^wire-too-thin:W\d+$/);
   });
 
   it('機器についての指摘は、機器を宣言した行に出る', () => {
@@ -522,5 +587,157 @@ describe('examples の見本', () => {
     const r = checkSource(read('short-circuit.cnk'), options);
     expect(r.ok).toBe(true);
     expect(r.diagnostics.filter((d) => d.severity === 'error').length).toBeGreaterThan(0);
+  });
+});
+
+describe('配置以外の設定（チューブの巻・工程）', () => {
+  it('tubeRoll と operation は図面の設定になり、言語にして読み直しても同じ', () => {
+    const r = build(`${HEAD}M1 = generic.motor.3p\nM2 = generic.motor.3p\ntubeRoll 100\noperation "搬送" 10s off M2\noperation "待機" off M1, M2\noperation "加工" 2.5s`);
+    expect(r.diagnostics).toEqual([]);
+    expect(r.diagram.settings).toEqual({
+      tubeRoll: 100,
+      operation: [
+        { name: '搬送', seconds: 10, off: ['M2'] },
+        { name: '待機', seconds: 10, off: ['M1', 'M2'] },
+        { name: '加工', seconds: 2.5 },
+      ],
+    });
+    const text = printDiagram(r.diagram, { lookup: getDeviceDefinition });
+    expect(text).toContain('tubeRoll 100\noperation "搬送" 10s off M2\noperation "待機" 10s off M1, M2\noperation "加工" 2.5s\n');
+    expect(build(text).diagram.settings).toEqual(r.diagram.settings);
+  });
+
+  it('図面 → 言語 → 図面で設定が変わらない（元の図面の設定は引き継がず、書いたとおりにする）', () => {
+    const d: Diagram = { ...sampleDiagram, settings: { ...sampleDiagram.settings, tubeRoll: 100, operation: [{ name: '搬送', seconds: 30, off: ['M1'] }] } };
+    const text = printDiagram(d, { lookup: getDeviceDefinition });
+    expect(compile(text, { ...options, base: d }).diagram.settings).toEqual(d.settings);
+    const removed = text.replace(/^operation .*\n/m, '');
+    expect(compile(removed, { ...options, base: d }).diagram.settings?.operation).toBeUndefined();
+  });
+
+  it('値の誤りは invalid-setting、off の未宣言の機器は警告', () => {
+    expect(codes(`${HEAD}tubeRoll 50\noperation "搬送" -3s off MC9\noperation ""`)).toEqual(['invalid-setting 5:10', 'invalid-setting 6:16', 'unknown-device 6:24', 'invalid-setting 7:11']);
+  });
+});
+
+describe('診断の改善', () => {
+  it('行末の -- の後に端子がないときは、その -- を指す（-- の後の改行で続ける書き方はそのまま）', () => {
+    const { errors } = parse('wire KIV {\n  P24: A.1 -- B.1 --\n}\nC.1 --\nD = generic.motor.3p\nE.1 --\n  F.1');
+    expect(errors.map((e) => [e.message, `${e.span.start.line}:${e.span.start.col}`])).toEqual([
+      ['-- の後ろに端子がありません', '2:19'],
+      ['-- の後ろに端子がありません', '4:5'],
+    ]);
+  });
+
+  it('エラーがあれば電気的なチェックを行わないことを、指摘なしなら確かめた項目を添える', () => {
+    const bad = checkSource(`${HEAD}ELB1.9 -- MC1.A1`, options);
+    expect(bad.checked).toBe(false);
+    expect(checkNote(bad)).toBe('構文・名前のエラーがあるため、電気的なチェックはまだ行っていません');
+    const clean = checkSource(readFileSync(resolve(import.meta.dirname, '../../examples/motor-starter.cnk'), 'utf8'), options);
+    expect(clean.diagnostics).toEqual([]);
+    expect(checkNote(clean)).toMatch(/^確認した項目: 未接続、短絡・混触、/);
+    expect(summarizeResult(clean)).toMatch(/^指摘なし。確認した項目: /);
+  });
+
+  it('電線色の注意は、同じ線番の電線を 1 件にまとめる', () => {
+    const r = checkSource(
+      `PSU1 = generic.psu.dc24v\nPL1 = generic.pilot-lamp.dc24v\nPL2 = generic.pilot-lamp.dc24v\nwire KIV 0.75sq black {\n  P24: PSU1.+V1 -- PL1.X1 -- PL2.X1\n  N24: PSU1.-V1 -- PL1.X2 -- PL2.X2\n}`,
+      options,
+    );
+    const colors = r.diagnostics.filter((d) => d.code === 'wire-color');
+    expect(colors.map((d) => d.message.split(':')[0]).sort()).toEqual(['電線 N24（PSU1.-V1 – PL1.X2） ほか 1 本', '電線 P24（PSU1.+V1 – PL1.X1） ほか 1 本']);
+    expect(colors.some((d) => /\bW\d/.test(d.message))).toBe(false);
+    expect(r.issues.find((i) => i.rule === 'wire-color' && i.message.includes('P24'))?.wires).toEqual(['W1', 'W2']);
+  });
+
+  it('端子台の同じ極の両側（1a・1b）に当たる書き方には、どれにつないでも同じことを添える', () => {
+    const r = checkSource('PS1 = generic.power-source.3p200v\nTE1 = phoenix.pt-2.5-pe(poles=10)\nPS1.PE -- TE1.1  green 2sq', options);
+    const d = r.diagnostics.find((x) => x.code === 'ambiguous-terminal');
+    expect(d?.message).toBe(
+      'TE1.1 に当たる端子が 2 個あります（TE1.1a「1」、TE1.1b「1」）。どれも機器の中でつながった同じ極（端子台の両側など）なので、どれにつないでも同じです。端子 ID で書きます（例: TE1.1a）',
+    );
+  });
+
+  it('ほかの機器の端子 ID の先頭を機器名として書いたとき（SW1.BK）は、機器名を前に付けた書き方を示す', () => {
+    const r = checkSource('PS1 = generic.power-source.3p200v\nCY1 = smc.cm2(switch=M9N)\nPS1.R -- SW1.BK', options);
+    expect(r.diagnostics.find((x) => x.code === 'unknown-device')?.message).toBe('機器 SW1 が宣言されていません。CY1.SW1.BK の端子のことなら、機器名を前に付けて CY1.SW1.BK と書きます');
+  });
+
+  it('相手のないリンクの文言は、画面と配線言語での直し方を示す', () => {
+    // 相手を待つ側（負荷）に付けたリンクは、名前の書き違いのおそれがあるので警告
+    const r = checkSource('PL1 = generic.pilot-lamp.dc24v\nPL1.X1 -- <I0>', options);
+    expect(r.diagnostics.find((d) => d.code === 'link-alone')?.message).toBe('LK1: リンク「I0」の相手がありません（同じ名前のリンクを、つなぐ相手の端子にも付けます。画面では、端子から電線を引いて何もないところで離すと選べます。配線言語では、相手の側にも <I0> と書きます）');
+    expect(r.diagnostics.find((d) => d.code === 'link-alone')?.severity).toBe('warning');
+  });
+
+  it('電源の取り出し口・予備の入出力に付けた、相手のないリンクは、注意 1 件にまとめる', () => {
+    const r = checkSource(
+      'PSU1 = generic.psu.dc24v\nTB1 = generic.terminal-block.6p\nPSU1.+V1 -- <P24>\nPSU1.-V1 -- <N24>\nTB1.1a -- <X1>\nTB1.2a -- <X2>\nTB1.3a -- <X3>',
+      options,
+    );
+    const alone = r.diagnostics.filter((d) => d.code === 'link-alone');
+    expect(alone.map((d) => `${d.severity}: ${d.message}`)).toEqual([
+      'info: 相手のないリンク 5 個: N24、P24、X1〜X3（電源の取り出し口や、予備の入出力なら、このままでかまいません。つなぐときは、相手の端子にも同じ名前のリンクを付けます）',
+    ]);
+  });
+
+  it('電線が 1 本もつながっていない機器は警告（device-unwired）。未接続の指摘が出ている機器には重ねない', () => {
+    const r = checkSource(`${HEAD}PL1 = fuji.dr22d0l-e3\nM1 = generic.motor.3p\n[R, S, T]: PS1.[R, S, T] -- ELB1.[1, 3, 5]`, options);
+    const unwired = r.diagnostics.filter((d) => d.code === 'device-unwired');
+    expect(unwired.map((d) => [d.message.split('（')[0], d.span?.start.line])).toEqual([['PL1', 5]]);
+    expect(r.diagnostics.some((d) => d.code === 'unconnected' && d.message.startsWith('M1:'))).toBe(true);
+  });
+
+  it('同じ線（共締め・端子台・リンク）に違う線番が付いていれば注意（wire-no-mismatch）。機器の中を通った先は別の線', () => {
+    const r = checkSource(
+      `${HEAD}TB1 = generic.terminal-block.6p\nM1 = generic.motor.3p\n[R, S, T]: PS1.[R, S, T] -- ELB1.[1, 3, 5]\n[R1, S1, T1]: ELB1.[2, 4, 6] -- MC1.[1/L1, 3/L2, 5/L3]\nT9: ELB1.2 -- MC1.A1\nU: MC1.2/T1 -- M1.U\nV: MC1.4/T2 -- TB1.1a\nV9: TB1.1b -- M1.V`,
+      options,
+    );
+    const m = r.diagnostics.filter((d) => d.code === 'wire-no-mismatch');
+    expect(m.map((d) => [d.message, d.span?.start.line])).toEqual([
+      ['同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 R1・T9 が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください。例: R1 に）', 9],
+      ['同じ線（共締め・端子台・リンクでつながった範囲）に違う線番 V・V9 が付いています（分岐した電線にも同じ線番を付けます。どれか 1 つにそろえてください。例: V に）', 12],
+    ]);
+    expect(m[0].severity).toBe('info');
+  });
+});
+
+describe('構文の誤りは、どう書けばよいかを言う', () => {
+  const first = (line: string) => checkSource(`${HEAD}${line}\n`, options).diagnostics.find((d) => d.severity === 'error')?.message ?? '';
+
+  it('宣言でも電線でもない書き出し（device X: 種別、X 種別）には、宣言と電線の書き方を言う', () => {
+    expect(first('device PL1: generic.pilot-lamp.dc24v')).toContain('機器の宣言は「名前 = 機器種別」、電線は「端子 -- 端子」と書きます');
+    expect(first('PL1 generic.pilot-lamp.dc24v')).toContain('「PL1」で始まる文は書けません');
+    expect(first('PL1: generic.pilot-lamp.dc24v')).toContain('機器の宣言なら「名前 = 機器種別」と書きます');
+  });
+
+  it('空白のない -- は、空白を入れた書き方を見せる', () => {
+    expect(first('ELB1.2--MC1.1/L1')).toBe('-- の前後に空白を入れます（ELB1.2 -- MC1.1/L1 と書きます）');
+  });
+
+  it('-> や - でつないだときは、-- と書くことを言う', () => {
+    expect(first('ELB1.2 -> MC1.1/L1')).toContain('-> や - ではなく、前後を空白で区切った -- でつなぎます');
+    expect(first('ELB1.2 - MC1.1/L1')).toContain('-> や - ではなく、前後を空白で区切った -- でつなぎます');
+  });
+
+  it('括弧のないパラメータは書き方を言い、宣言は生かす（その機器を使う電線を「宣言されていません」にしない）', () => {
+    const r = checkSource(`${HEAD}M1 = generic.motor.3p ratedCurrent=3.6\nMC1.2/T1 -- M1.U\n`, options);
+    const errors = r.diagnostics.filter((d) => d.severity === 'error');
+    expect(errors.map((d) => d.message)).toEqual(['パラメータは、機器種別のすぐ後の ( ) の中に書きます（例: M1 = generic.motor.3p(ratedCurrent=値)）']);
+  });
+
+  it('端子 1 つだけの行は、相手がないと言う（「行末 があります」とは言わない）', () => {
+    expect(first('ELB1.2')).toBe('電線は「端子 -- 端子」と書きます（-- と相手の端子がありません）');
+  });
+
+  it('端子を書く所に機器名だけを書いたときは、その機器の端子を添える', () => {
+    const r = checkSource('SOL1 = smc.sy3120-5lz\nSIL1 = smc.an(thread=M5)\nSOL1.EA -- SIL1\n', options);
+    const errors = r.diagnostics.filter((d) => d.severity === 'error');
+    expect(errors.map((d) => d.message)).toEqual(['端子は「機器名.端子ID」と書きます（「SIL1」）。SIL1 の端子: IN（例: SIL1.IN）']);
+    // 宣言のない名前には添えない
+    const r2 = checkSource('SOL1 = smc.sy3120-5lz\nSOL1.EA -- SILX\n', options);
+    expect(r2.diagnostics.filter((d) => d.severity === 'error')[0].message).toBe(
+      '端子は「機器名.端子ID」と書きます（「SILX」）。SILX が機器の名前でなく、電源や信号の線の名前なら、リンク <SILX> と書きます（同じ名前のリンクどうしがつながります）',
+    );
   });
 });

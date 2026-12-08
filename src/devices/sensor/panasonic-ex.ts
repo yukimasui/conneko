@@ -117,7 +117,7 @@ const CX = 35;
 const TOP = 16;
 const EXIT_Y = TOP + 56;
 
-/** EX-10 / EX-20 の機器定義を組み立てる（ケーブル引出し）。種類は params の model、透過型は投光器・受光器を別々に置く */
+/** EX-10 / EX-20 の機器定義を組み立てる（ケーブル引出し）。種類はパラメータの model、透過型は投光器・受光器を別々に置く */
 export function buildEx(kind: ExKind): DeviceDefinition {
   const reflective = kind === 'reflective';
   const hasOut = kind !== 'emitter';
@@ -134,9 +134,9 @@ export function buildEx(kind: ExKind): DeviceDefinition {
   const name = (m: ExType) => `${m.code}${m.ab ? 'A' : ''}（EX-${m.series} ${m.kind} ${m.range}）`;
   const description =
     `パナソニックの超小型ビームセンサ（アンプ内蔵）EX-10 / EX-20 シリーズ Ver.2 ${reflective ? '反射型' : `透過型 ${unit}`}（ケーブル引出し）。` +
-    `種類は params の model で選ぶ: ${list.map(name).join('、')}。` +
+    `種類はパラメータの model で選ぶ: ${list.map(name).join('、')}。` +
     '動作モードは型式で決まる（末尾 A: 入光時 ON、B: 遮光時 ON。EX-23 は A/B なし）。' +
-    (hasOut ? '出力形式は params の output で NPN / PNP を選ぶ（PNP は型式の末尾に -PN）。' : '') +
+    (hasOut ? '出力形式はパラメータの output で NPN / PNP を選ぶ（PNP は型式の末尾に -PN）。' : '') +
     (!reflective ? `透過型は投光器と受光器を向かい合わせに置き、どちらにも電源をつなぐ（相手は ${typeId.replace(kind, other)}。組で注文する）。` : '') +
     (kind === 'emitter'
       ? '芯線は茶 = +24V、青 = 0V の 2 本（投光器には黒の出力線がない）。'

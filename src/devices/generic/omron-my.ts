@@ -126,7 +126,7 @@ export function buildMy(poles: 2 | 4, coil: Coil): DeviceDefinition {
     led: { x: W - 10, y: 53, color: dc ? '#3ad45a' : '#ff4a3a' },
   };
   const rating = poles === 2 ? 'AC220V 5A / DC24V 5A（抵抗負荷）' : 'AC220V 3A / DC24V 3A（抵抗負荷）';
-  return buildRelaySocket({
+  const def = buildRelaySocket({
     type: `omron.my${poles}n.${coil}`,
     name: `リレー（${poles}c、ソケット付き）`,
     model: `${name} ${c.model} + ${socket}`,
@@ -152,6 +152,8 @@ export function buildMy(poles: 2 | 4, coil: Coil): DeviceDefinition {
     loadCurrent: c.current,
     socketName: socket,
   });
+  // MY2N・MY4N（型式に D2 の付かないもの）は、動作表示 LED だけで、コイルのサージ吸収用ダイオードは内蔵していない
+  return dc ? { ...def, coilSurgeSuppressed: false } : def;
 }
 
 /** PYF08A-E の端子番号の印字位置（1・2 段目は下、3・4 段目は上） */
@@ -187,7 +189,7 @@ export function buildH3y(): DeviceDefinition {
       description:
         'オムロンのソリッドステート・タイマ H3Y-2（オンディレー、限時 c 接点 2 極、電源 DC24V・約 0.9W）を DIN レール用ソケット PYF08A-E に挿した状態。' +
         '電源 13(−)・14(+) に通電すると、設定時間の後に限時接点が切り換わる（極 1: COM 9・NC 1・NO 5、極 2: COM 12・NC 4・NO 8。瞬時接点はない）。' +
-        '電源電圧の許容範囲は定格の 85〜110%、接点定格 AC250V 5A（抵抗負荷）。時間レンジ（0.5s〜3h の 13 種類）は params の range で選ぶ（型式の末尾に付く）。' +
+        '電源電圧の許容範囲は定格の 85〜110%、接点定格 AC250V 5A（抵抗負荷）。時間レンジ（0.5s〜3h の 13 種類）はパラメータの range で選ぶ（型式の末尾に付く）。' +
         '図面では限時接点を普通の a 接点・b 接点として表す。',
       labelPrefix: 'TR',
       width: W,

@@ -23,6 +23,7 @@ const LENS_COLORS: Record<string, { label: string; hi: string; mid: string; dark
   red: { label: '赤', hi: '#ff9a8a', mid: '#e5221c', dark: '#8e0c0a', edge: '#6a0706' },
   green: { label: '緑', hi: '#a6ffb8', mid: '#19b33c', dark: '#0a5e1e', edge: '#063f14' },
   yellow: { label: '黄', hi: '#fff8b8', mid: '#f6c700', dark: '#a07c00', edge: '#6e5500' },
+  orange: { label: '橙', hi: '#ffd9a8', mid: '#f57c00', dark: '#9c4a00', edge: '#6b3200' },
   white: { label: '白', hi: '#ffffff', mid: '#f4f1e6', dark: '#b3ae9f', edge: '#7f7a6c' },
   blue: { label: '青', hi: '#b0d4ff', mid: '#1f6fe0', dark: '#0b3a85', edge: '#072a5e' },
 };
@@ -102,7 +103,7 @@ const def: DeviceDefinition = {
   model: 'Φ22 LED DC24V',
   category: 'control',
   description:
-    'Φ22 取付の LED 表示灯（DC24V）。X1 に +24V、X2 に 0V(-) を接続する。レンズ色は params で選択する。',
+    'Φ22 取付の LED 表示灯（DC24V）。X1 に +24V、X2 に 0V(-) を接続する。レンズ色はパラメータで選択する。',
   labelPrefix: 'PL',
   width: W,
   height: H,

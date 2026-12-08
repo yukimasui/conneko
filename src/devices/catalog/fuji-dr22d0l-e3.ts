@@ -13,7 +13,7 @@ export default buildPanelSwitch({
   model: 'DR22D0L-E3□',
   maker: '富士電機',
   description:
-    '富士電機の Φ22 表示灯 DR22（平形、LED 照光、AC/DC24V（E3））。端子は X1・X2（推定。極性なし）。レンズの色は params の color（型式の □ に入る色記号）。' +
+    '富士電機の Φ22 表示灯 DR22（平形、LED 照光、AC/DC24V（E3））。端子は X1・X2（推定。極性なし）。レンズの色はパラメータの color（型式の □ に入る色記号）。' +
     'LED の電流（約 12mA）と端子の印字、青の色記号（S）は推定。',
   labelPrefix: 'PL',
   operator: 'illuminated',

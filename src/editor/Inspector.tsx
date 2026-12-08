@@ -8,10 +8,19 @@ import { ioName, parseIoName, resolveDevice } from '../devices/resolve';
 import { familyOf } from '../devices/families';
 import { deviceModel, paramOptions, paramsWithDefaults, type DeviceDefinition, type ParamValues, type SafetyRating, type Termination } from '../devices/types';
 import type { CheckIssue } from '../check/checkDiagram';
+import type { InputLogic, LoadLogicRow } from '../check/logic';
+
+/** 選んだ機器の動きの読み返し（負荷の条件と、安全機器の入力の条件） */
+export interface SelectedLogic {
+  loads: LoadLogicRow[];
+  inputs: InputLogic[];
+}
+const NO_LOGIC: SelectedLogic = { loads: [], inputs: [] };
 import { busAccepts, plugInPinOf, serialOutputOf, type BusLayout } from '../model/bus';
 import { CABLE_WIRE_TYPE, type Sheet } from '../model/diagram';
 import { hasEstimates } from '../devices/estimates';
 import { terminalFacts } from './terminalInfo';
+import { terminalPeers } from './terminalPeers';
 import { hasMateCandidates } from '../model/mates';
 import { wireWidth } from './WireEdge';
 import type { DeviceFlowNode, WireEdgeData, WireFlowEdge } from './flow';
@@ -27,8 +36,13 @@ interface Props {
   params: Map<string, ParamValues | undefined>;
   bus: BusLayout;
   issues: CheckIssue[];
+  /** 選んだ機器の、電圧がかかる条件（動きの読み返し） */
+  logic?: SelectedLogic;
   wireDefaults: WireDefaults;
   onWireDefaultsChange: (d: WireDefaults) => void;
+  /** 引いた電線の色・太さを、回路に合わせて自動で直すか */
+  wireAuto: boolean;
+  onWireAutoChange: (on: boolean) => void;
   onRenameDevice: (oldId: string, newId: string) => string | null;
   onParamChange: (id: string, key: string, value: number | string) => void;
   onNoteChange: (id: string, note: string) => void;
@@ -46,7 +60,114 @@ interface Props {
   /** 機種を変える（「機種を選ぶ」ダイアログを開く） */
   onChangeType: (id: string) => void;
   onWireChange: (id: string, patch: Partial<WireEdgeData>) => void;
+  /** 選んでいる電線（2 本以上ならまとめて編集する） */
+  selectedEdges?: WireFlowEdge[];
+  /** 電線をまとめて変える（1 回の操作。種類を変えて太さが合わない電線は呼び出し側で直す） */
+  onWiresChange?: (ids: string[], patch: Partial<WireEdgeData>) => void;
   onDelete: () => void;
+}
+
+const MIXED = '（混在）';
+
+/** 全部が同じ値ならその値、違えば undefined と mixed */
+function common<T>(values: T[]): { value: T | undefined; mixed: boolean } {
+  const first = values[0];
+  const mixed = values.some((v) => v !== first);
+  return { value: mixed ? undefined : first, mixed };
+}
+
+/** 電線をまとめて編集する（色・太さ・種類・端末処理。線番は電線ごとに違うので変えない） */
+function MultiWirePanel({ edges, props }: { edges: WireFlowEdge[]; props: Props }) {
+  const wires = edges.filter((e) => e.data && e.data.wireType !== CABLE_WIRE_TYPE && !isTubeType(e.data.wireType));
+  const others = edges.length - wires.length;
+  const ids = wires.map((e) => e.id);
+  const data = wires.map((e) => e.data!);
+  const color = common(data.map((d) => d.color));
+  const type = common(data.map((d) => d.wireType));
+  const size = common(data.map((d) => d.sizeSq));
+  const term = common(data.flatMap((d) => [d.fromTermination ?? '', d.toTermination ?? '']));
+  const typeDef = WIRE_TYPES.find((t) => t.id === type.value);
+  const sizes = typeDef?.sizes ?? [...new Set(WIRE_TYPES.flatMap((t) => t.sizes))].sort((a, b) => a - b);
+  const change = (patch: Partial<WireEdgeData>) => props.onWiresChange?.(ids, patch);
+  const issues = props.issues.filter((i) => i.wires.some((w) => ids.includes(w)));
+  const nodeCount = props.nodes.filter((n) => n.selected).length;
+  return (
+    <aside className="inspector">
+      <div className="panel-title">電線 {edges.length} 本</div>
+      <p className="muted small">
+        選んだ電線の色・種類・太さ・端末処理をまとめて変えます。線番は 1 本ずつ（またはツールの「線番を自動で付ける」で）付けます。
+        {others > 0 && ` ケーブル・チューブ ${others} 本は対象外です。`}
+        {nodeCount > 0 && ` 機器 ${nodeCount} 台も選んでいます。`}
+      </p>
+      {wires.length > 0 && (
+        <>
+          <label className="field">
+            <span>色{color.mixed && <span className="muted">{MIXED}</span>}</span>
+            <div className="swatches">
+              {WIRE_COLORS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`swatch${c.id === color.value ? ' is-active' : ''}`}
+                  style={{ background: c.stripeHex ? `repeating-linear-gradient(45deg, ${c.hex} 0 5px, ${c.stripeHex} 5px 10px)` : c.hex }}
+                  title={c.name}
+                  onClick={() => change({ color: c.id })}
+                />
+              ))}
+            </div>
+          </label>
+          <label className="field">
+            <span>種類</span>
+            <select value={type.value ?? ''} onChange={(e) => e.target.value && change({ wireType: e.target.value })}>
+              {type.mixed && <option value="">{MIXED}</option>}
+              {WIRE_TYPES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}（{t.description}）
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>太さ</span>
+            <select value={size.value === undefined ? '' : String(size.value)} onChange={(e) => e.target.value && change({ sizeSq: Number(e.target.value) })}>
+              {size.mixed && <option value="">{MIXED}</option>}
+              {sizes.map((s) => (
+                <option key={s} value={String(s)}>
+                  {s} sq
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>端末処理（両端）</span>
+            <select
+              value={term.mixed ? '\u0000' : (term.value ?? '')}
+              onChange={(e) => {
+                if (e.target.value === '\u0000') return;
+                const t = (e.target.value || undefined) as Termination | undefined;
+                change({ fromTermination: t, toTermination: t });
+              }}
+            >
+              {term.mixed && <option value={'\u0000'}>{MIXED}</option>}
+              <option value="">未指定</option>
+              {TERMINATIONS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </>
+      )}
+      <div className="field">
+        <span>チェック</span>
+        <IssueList issues={issues} />
+      </div>
+      <button type="button" className="danger" onClick={props.onDelete}>
+        {nodeCount > 0 ? `選んだ機器 ${nodeCount} 台・電線 ${edges.length} 本を削除` : `電線 ${edges.length} 本を削除`}
+      </button>
+    </aside>
+  );
 }
 
 function WireFields({ value, onChange }: { value: WireDefaults; onChange: (patch: Partial<WireDefaults>) => void }) {
@@ -103,6 +224,37 @@ function WireFields({ value, onChange }: { value: WireDefaults; onChange: (patch
         </div>
       </label>
     </>
+  );
+}
+
+/** 動きの読み返し: 選んだ機器（コイル・表示灯・電磁弁・電動機など）に、電圧がかかる条件 */
+function LogicInfo({ logic }: { logic: SelectedLogic }) {
+  // 電源装置・PLC などの「常時」は出さない（動かす・表示する負荷と、接点で入り切りされるものだけ）
+  const shown = logic.loads.filter((l) => l.actuator || l.kind === 'when');
+  if (!shown.length && !logic.inputs.length) return null;
+  return (
+    <div className="device-logic" title="接点・出力の開閉だけから求めた条件です。タイマーの時間、PLC のプログラム、機械的な連動は見ていません">
+      {shown.length > 0 && <div className="device-logic__title">電圧がかかる条件</div>}
+      {shown.map((l) => (
+        <div key={l.part ?? ''} className={`device-logic__row${l.kind === 'always' || l.kind === 'never' ? ' is-fixed' : ''}`}>
+          {l.part ? `${l.part}: ` : ''}
+          {l.text}
+          {l.via.slice(0, 4).map((v) => (
+            <div key={v.device} className="device-logic__via">
+              └ {v.device} が動く条件: {v.text}
+            </div>
+          ))}
+        </div>
+      ))}
+      {logic.inputs.length > 0 && <div className="device-logic__title">入力が入る条件</div>}
+      {logic.inputs.map((x) => (
+        <div key={x.label} className={`device-logic__row${x.kind === 'always' || x.kind === 'never' ? ' is-fixed' : ''}`}>
+          <span className="device-logic__label">{x.label}: </span>
+          {x.text}
+        </div>
+      ))}
+      <div className="device-logic__note">(a) は a 接点（動作・押したときに閉じる）、(b) は b 接点（動作していない間は閉じている）。意図した動きと合っているかを確かめます</div>
+    </div>
   );
 }
 
@@ -272,6 +424,8 @@ function BusHostInfo({ id, bus }: { id: string; bus: BusLayout }) {
 export function Inspector(props: Props) {
   const { node, edge } = props;
 
+  if (!node && (props.selectedEdges?.length ?? 0) > 1) return <MultiWirePanel edges={props.selectedEdges!} props={props} />;
+
   if (node) {
     const def = getDeviceDefinition(node.data.deviceType);
     const params = props.params.get(node.id) ?? node.data.params;
@@ -303,9 +457,21 @@ export function Inspector(props: Props) {
           <>
             <div className="device-info">
               <div className="device-info__name">{def.name}</div>
-              <div className="muted">
-                {def.maker ? `${def.maker} ` : ''}
-                {deviceModel(def, params)}
+              <div className="device-info__model">
+                <span className="muted">
+                  {def.maker ? `${def.maker} ` : ''}
+                  {deviceModel(def, params)}
+                </span>
+                {(familyOf(def.type)?.members.length ?? 0) > 1 && (
+                  <button
+                    type="button"
+                    className="small device-info__change"
+                    onClick={() => props.onChangeType(node.id)}
+                    title={`${familyOf(def.type)?.name ?? ''}のほかの機種（${familyOf(def.type)?.members.length ?? 0}）に変える。つないだ電線は同じ端子があれば残ります`}
+                  >
+                    機種を変える…
+                  </button>
+                )}
               </div>
               {def.safety && <div className="safety-badge">安全性能 {safetyText(def.safety)}</div>}
               {hasEstimates(def) && (
@@ -313,13 +479,9 @@ export function Inspector(props: Props) {
                   推定の値を含む機器データ
                 </div>
               )}
-              {(familyOf(def.type)?.members.length ?? 0) > 1 && (
-                <button type="button" className="small device-info__change" onClick={() => props.onChangeType(node.id)}>
-                  機種を変える…
-                </button>
-              )}
               {def.description && <p className="muted small">{def.description}</p>}
             </div>
+            <LogicInfo logic={props.logic ?? NO_LOGIC} />
             {def.bus && !def.bus.host && <MountInfo node={node} def={def} props={props} />}
             {def.bus?.host && !props.valveDevices?.has(node.id) && <BusHostInfo id={node.id} bus={props.bus} />}
             {props.valveDevices?.has(node.id) && !node.data.mount && (
@@ -392,6 +554,8 @@ export function Inspector(props: Props) {
                 <tbody>
                   {resolved!.terminals.map((t) => {
                     const f = terminalFacts(t, resolved!);
+                    // つなぎ先（相手の端子と線番）。接点のどちら側が電源側かなどを、ここから読み取れる
+                    const peers = connected.has(t.id) ? terminalPeers(node.id, t.id, props.edges, props.nodes) : '';
                     return (
                       <tr key={t.id} className={connected.has(t.id) ? 'is-connected' : undefined}>
                         <td className="terminal-table__printed" title={connected.has(t.id) ? '接続済み' : '未接続'}>
@@ -401,6 +565,7 @@ export function Inspector(props: Props) {
                           {f.hint && <strong>{f.hint}</strong>}
                           {f.note && f.note !== f.hint && <div className="muted">{f.note}</div>}
                           <div className="muted">{[f.kind, f.power, f.wire].filter(Boolean).join('・')}</div>
+                          {peers && <div className="terminal-table__peers">→ {peers}</div>}
                           {hasMateCandidates(t.connector) && !connected.has(t.id) && (
                             <button type="button" className="small" onClick={(e) => props.onPickMate(node.id, t.id, e.currentTarget.getBoundingClientRect())}>
                               つなぐ機器を選ぶ…
@@ -554,6 +719,10 @@ export function Inspector(props: Props) {
     <aside className="inspector">
       <div className="panel-title">新しく引く電線</div>
       <WireFields value={props.wireDefaults} onChange={(patch) => props.onWireDefaultsChange({ ...props.wireDefaults, ...patch })} />
+      <label className="check-field" title="接地は緑/黄、直流の制御回路は青、交流の制御回路は赤にし、上流の保護機器の定格に足りない太さは太くします。回路が決まらないとき（電源につながっていないとき）は、上の色・太さのままです">
+        <input type="checkbox" checked={props.wireAuto} onChange={(e) => props.onWireAutoChange(e.target.checked)} />
+        <span>引いた電線の色・太さを、回路に合わせて直す</span>
+      </label>
       <div className="help">
         <p>端子（機器上の小さな丸）から別の端子へドラッグすると配線できます。</p>
         <p>エアのポート（青い二重丸）どうしをつなぐとチューブになります。外径はポートの継手に合わせ、種類と色は前に引いたチューブに合わせます。</p>

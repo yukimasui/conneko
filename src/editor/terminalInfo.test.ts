@@ -29,11 +29,11 @@ const facts = (id: string, params?: Record<string, number>) => {
 };
 
 describe('terminalFacts', () => {
-  it('受電端子は受けられる電圧の範囲と導体を出す', () => {
-    expect(facts('A1')).toEqual({ printed: 'A1', hint: 'コイル+', note: 'コイル +（+24V）', kind: '受電', power: '受けられる電源: DC 19.2〜26.4V（+）' });
+  it('電源入力の端子は、つなぐ電源の電圧の範囲と導体を出す', () => {
+    expect(facts('A1')).toEqual({ printed: 'A1', hint: 'コイル+', note: 'コイル +（+24V）', kind: '電源入力', power: 'つなぐ電源: DC 19.2〜26.4V（+）' });
   });
   it('上限と下限が同じ電圧は 1 つだけ出す', () => {
-    expect(facts('Z').power).toBe('受けられる電源: AC 100V');
+    expect(facts('Z').power).toBe('つなぐ電源: AC 100V');
   });
   it('電源出力はパラメータで決まる電圧を解決し、安全出力は区別する', () => {
     expect(facts('P').power).toBe('電源: DC24V（+）');

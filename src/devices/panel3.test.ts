@@ -75,7 +75,7 @@ describe('富士電機 TR-0N/3・TR-5-1N/3 とパナソニックの遮断器', (
   it('整定範囲の上限がモーターの定格電流より小さいと過負荷の警告', () => {
     const d = motorCircuit();
     d.devices[3] = dev('THR1', 'fuji.tr-0n3', { heater: 6 });
-    expect(issues(d).some((i) => i.rule === 'overload' && i.devices.includes('M1'))).toBe(true);
+    expect(issues(d).some((i) => i.rule === 'overload-setting' && i.devices.includes('M1'))).toBe(true);
   });
 
   it('SC-4-0 + TR-5-1N/3（16〜22A）は 15.4A のモーターを開閉できる。SC-05 では主接点の過負荷', () => {

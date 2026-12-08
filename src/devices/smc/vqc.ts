@@ -100,7 +100,7 @@ export interface VqcValveSpec {
 /** 弁の型式（VQC1100-51、VQC1201N-51 など） */
 export const vqcValveModel = (fn: SyFunction, p: ParamValues) => `VQC1${SY_FUNCTIONS[fn].digit}0${p.seal === '1' ? '1' : '0'}${p.common === 'N' ? 'N' : ''}-51`;
 
-/** プラグイン形の電磁弁（1 連）。ソレノイドの電気端子はなく、つながるコネクタのピン番号（params の solA / solB）を札に書く */
+/** プラグイン形の電磁弁（1 連）。ソレノイドの電気端子はなく、つながるコネクタのピン番号（パラメータの solA / solB）を札に書く */
 export function buildVqcValve(s: VqcValveSpec): DeviceDefinition {
   const f = SY_FUNCTIONS[s.fn];
   const W = VQC_STATION;

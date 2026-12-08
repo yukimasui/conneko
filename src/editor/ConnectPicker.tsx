@@ -17,6 +17,8 @@ interface Props {
   onLink: (name: string) => void;
   /** LAN ポートの場合: ネットワーク名を選ぶ・入れる */
   onNetwork: (name: string) => void;
+  /** 「ほかの機器を探して置く…」: クイック追加で機器を選んで置き、引いてきた端子とつなぐ（指定したときだけ出す） */
+  onFindDevice?: () => void;
   onClose: () => void;
 }
 
@@ -40,7 +42,7 @@ function mateText(c: MateCandidate, from: string) {
  * 端子から電線を引いて何もないところで離したときの、接続先の候補。
  * 電源（リンクの名前）・空いている PLC の入出力・名前を入れてリンクを置く、から選ぶ。
  */
-export function ConnectPicker({ x, y, from, suggestions, mates: allMates, onMate, onPower, onIo, onLink, onNetwork, onClose }: Props) {
+export function ConnectPicker({ x, y, from, suggestions, mates: allMates, onMate, onPower, onIo, onLink, onNetwork, onFindDevice, onClose }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [linkName, setLinkName] = useState(suggestions.defaultName);
@@ -169,6 +171,11 @@ export function ConnectPicker({ x, y, from, suggestions, mates: allMates, onMate
           <p className="muted small">候補がありません。名前を入れて{lan ? 'ネットワークリンク' : 'リンク'}を置けます。</p>
         )}
       </div>
+      {onFindDevice && (
+        <button type="button" className="connect-picker__find" onClick={onFindDevice} title="機器を検索して引いた先に置き、相・極を合わせてこの端子とつなぎます">
+          ほかの機器を探して置く…
+        </button>
+      )}
       {!connectorOnly && (
         <div className="connect-picker__link">
           <input

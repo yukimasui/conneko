@@ -3,7 +3,7 @@ import licenses from 'virtual:third-party-licenses';
 import logoUrl from '../assets/conneko-logo.webp?inline';
 
 /** 「Conneko について」: バージョン、ライセンスの要約、免責、商標、同梱の外部ライブラリのライセンス */
-export function AboutDialog({ onClose }: { onClose: () => void }) {
+export function AboutDialog({ onClose, onKeys }: { onClose: () => void; /** キー操作の一覧を開く */ onKeys?: () => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     window.addEventListener('keydown', onKey);
@@ -15,6 +15,14 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
         <img className="about__logo" src={logoUrl} alt="Conneko のロゴ" />
         <h2>Conneko v{__APP_VERSION__}</h2>
         <p className="muted">生産設備の電気配線とエア回路を、専門知識や専用 CAD なしで手軽に描ける作図ツール。</p>
+        {onKeys && (
+          <p className="small">
+            キャンバスのダブルクリックか <kbd>/</kbd> キーで機器を検索して置けます。{' '}
+            <button type="button" className="link-button" onClick={onKeys}>
+              キー操作の一覧（?）
+            </button>
+          </p>
+        )}
         <section>
           <h3>ライセンス（Conneko License 1.1）</h3>
           <ul>

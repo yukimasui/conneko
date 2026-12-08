@@ -5,6 +5,7 @@
  * - 電線は「種類・太さ・色」が同じものを wire ブロックにまとめ、同じ 2 台の間に並ぶ電線は `A.[…] -- B.[…]` に、
  *   同じ線番で端子から端子へ続く電線（渡り配線）は `A -- B -- C` にまとめる
  * - リンク（シート間の接続記号）は機器として宣言せず、電線の端に `<名前>` と書く
+ * - 図面の設定は先頭に、動きの期待（expect）は最後に書く
  *
  * 機器の位置・電線の曲がり・展開図の配置は書かない（positions を指定すれば機器の位置だけ `at x,y` で書く）。
  */
@@ -60,6 +61,11 @@ export function printDiagram(d: Diagram, options: PrintOptions): string {
   if (s.author) out.push(`author ${quoteString(s.author)}`);
   if (s.revision) out.push(`revision ${quoteString(s.revision)}`);
   if (s.requiredPL) out.push(`requiredPL ${s.requiredPL}`);
+  if (s.tubeRoll) out.push(`tubeRoll ${s.tubeRoll}`);
+  for (const step of s.operation ?? []) {
+    const off = (step.off ?? []).map(quoteWord);
+    out.push(`operation ${quoteString(step.name)} ${step.seconds}s${off.length ? ` off ${off.join(', ')}` : ''}`);
+  }
   if (out.length) out.push('');
 
   const paramText = (def: DeviceDefinition | undefined, key: string, v: number | string): string => {
@@ -213,6 +219,20 @@ export function printDiagram(d: Diagram, options: PrintOptions): string {
     });
     printWires(wires, indent);
     if (!single) out.push('}', '');
+  }
+
+  // 動きの期待（機器・電線のあとに書く。操作と、そのあとの状態を 1 行ずつ）
+  for (const e of s.expect ?? []) {
+    const op = (o: string) => {
+      const m = /^([+-]?)([^=]+)(?:=(.+))?$/.exec(o);
+      return m ? `${m[1]}${quoteWord(m[2])}${m[3] !== undefined ? `=${quoteWord(m[3])}` : ''}` : quoteWord(o);
+    };
+    out.push('', `expect ${quoteString(e.name)} {`);
+    for (const step of e.steps) {
+      const sees = Object.entries(step.see).map(([name, state]) => `${quoteWord(name)} ${state}`);
+      out.push(`  ${[...step.do.map(op), '=>'].join(' ')} ${sees.join(', ')}`);
+    }
+    out.push('}');
   }
   while (out.length && out[out.length - 1] === '') out.pop();
   return `${out.join('\n')}\n`;

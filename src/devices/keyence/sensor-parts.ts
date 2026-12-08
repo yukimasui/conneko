@@ -341,7 +341,7 @@ export function pigtailMale(cx: number, y: number, size: 'M8' | 'M12' = 'M12') {
   };
 }
 
-/** センサーの形状・出力などの選択肢（params の model）から表示用の情報を引く */
+/** センサーの形状・出力などの選択肢（パラメータの model）から表示用の情報を引く */
 export function pick<T extends { code: string }>(list: T[], code: number | string | undefined): T {
   return list.find((m) => m.code === String(code)) ?? list[0];
 }

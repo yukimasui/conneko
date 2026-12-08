@@ -359,6 +359,14 @@ export function allowableCurrent(wireType: string, sizeSq: number): number | und
   return ALLOWABLE[wireType]?.[String(sizeSq)];
 }
 
+/** その電流を流せる、いちばん細い太さ[sq]。データがない種類・足りる太さがないときは undefined */
+export function minSizeFor(wireType: string, current: number): number | undefined {
+  const sizes = Object.entries(ALLOWABLE[wireType] ?? {})
+    .filter(([, a]) => a >= current)
+    .map(([sq]) => Number(sq));
+  return sizes.length ? Math.min(...sizes) : undefined;
+}
+
 export function getWireColor(id: string): WireColorSpec | undefined {
   return WIRE_COLORS.find((c) => c.id === id);
 }

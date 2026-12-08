@@ -136,7 +136,10 @@ describe('VQC1000 のプラグイン形マニホールド（VV5QC11）', () => {
     expect(issues({ ...d, wires: d.wires.filter((w) => w.wireType !== 'CABLE') }).some((i) => i.rule === 'connector-unconnected' && i.devices.includes('MF1'))).toBe(true);
     // 出力 1 → 芯線 14（連 1 の SOL.B）の電線を外す
     const noOut = { ...d, wires: d.wires.filter((w) => !(w.from.device === 'OUT1' && w.from.terminal === '1')) };
-    expect(issues(noOut).filter((i) => i.rule === 'no-power').map((i) => i.message)).toEqual(['MF1 の端子 14 連1 SOL.B に電源が来ていません']);
+    // どこで途切れているか（ケーブルの芯線 14 の先に電線がない）も言う
+    expect(issues(noOut).filter((i) => i.rule === 'no-power').map((i) => i.message)).toEqual([
+      'MF1 の端子 14 連1 SOL.B に電源が来ていません（CBL1 の CN の 14 番ピンまではつながっていますが、その先の端子 14 に電線がありません。接点・中継の端子は、両側の端子に配線して、電源までつなぎます）',
+    ]);
   });
 
   it('連の弁は SUP・EXH の通路で給気され、圧力が A・B へ届く', () => {

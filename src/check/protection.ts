@@ -6,15 +6,32 @@
  * - checkBreakerCapacity: 工程ごとの電流の合計を遮断器の定格と比べる（breaker-capacity）
  */
 import type { Diagram, OperationStep } from '../model/diagram';
-import { resolveNum } from '../devices/types';
+import { resolveNum, type DeviceDefinition, type ParamValues } from '../devices/types';
 import { buildModel, key, loadCurrentOf, type DefLookup, type Model, type Push } from './model';
+
+/**
+ * サーマルリレーの整定範囲（ヒーター呼びに対する倍率。メーカーの表ではなく概算）。
+ * ダイヤルで呼びの 0.8〜1.2 倍に整定できるので、保護電流は整定できる上限（呼びの 1.2 倍）で比べる
+ * （呼び 3.4A のサーマルリレーに定格 3.6A の電動機をつないでも、整定の範囲に入っていれば「保護電流を超える」とは言わない）。
+ */
+export const SETTING_RANGE = { min: 0.8, max: 1.2, margin: 0.05 };
+
+/** 整定できる過負荷保護（サーマルリレー・電磁開閉器）か */
+export const isAdjustableOverload = (def: DeviceDefinition): boolean => def.category === 'contactor' && def.protectionCurrent !== undefined;
+
+/** 保護機器の保護電流[A]（整定できるものは、整定の上限） */
+export function protectionRating(def: DeviceDefinition, params: ParamValues | undefined): number | undefined {
+  const rating = resolveNum(def.protectionCurrent, def, params);
+  if (rating === undefined || !isAdjustableOverload(def)) return rating;
+  return Math.round(rating * SETTING_RANGE.max * 100) / 100;
+}
 
 /**
  * 電源から links の向きに沿ってたどり、各端子の保護電流[A]を求める（接点・出力は閉とみなす）。
  * 保護機器を通っていない端子は Infinity。複数経路がある場合は大きい方（安全側）を採用する。
  */
 export function computeProtection(m: Model): Map<string, number> {
-  type Edge = { to: string; protects?: number };
+  type Edge = { to: string; protects?: number; device?: string };
   const adj = new Map<string, Edge[]>();
   const add = (a: string, e: Edge) => adj.set(a, [...(adj.get(a) ?? []), e]);
   for (const w of m.wires) {
@@ -28,33 +45,47 @@ export function computeProtection(m: Model): Map<string, number> {
     add(b, { to: a });
   }
   for (const { device, def, r } of m.devices.values()) {
-    const rating = resolveNum(def.protectionCurrent, def, device.params);
+    const rating = protectionRating(def, device.params);
     for (const l of r.links) {
       const a = key(device.id, l.from);
       const b = key(device.id, l.to);
-      const e: Edge = { to: b, ...(l.protects && rating !== undefined ? { protects: rating } : {}) };
+      const e: Edge = { to: b, ...(l.protects && rating !== undefined ? { protects: rating, device: device.id } : {}) };
       add(a, e);
-      if (!l.directed) add(b, { to: a, ...(e.protects !== undefined ? { protects: e.protects } : {}) });
+      if (!l.directed) add(b, { to: a, ...(e.protects !== undefined ? { protects: e.protects, device: device.id } : {}) });
     }
   }
 
   const result = new Map<string, number>();
-  const queue: [string, number][] = [];
+  // その保護電流を決めている機器（保護機器、または出力電流に上限のある電源）
+  const sources = new Map<string, string>();
+  const queue: [string, number, string | undefined][] = [];
   for (const [k, s] of m.supplies) {
     if (s.conductor === 'PE' || m.potentialOf(k).kind !== 'ok') continue;
     const info = m.terminals.get(k)!;
     const limit = resolveNum(info.terminal.supply!.limitCurrent, info.def, info.device.params) ?? Infinity;
-    queue.push([k, limit]);
+    queue.push([k, limit, Number.isFinite(limit) ? info.device.id : undefined]);
   }
   while (queue.length) {
-    const [k, prot] = queue.shift()!;
+    const [k, prot, by] = queue.shift()!;
     const prev = result.get(k);
     if (prev !== undefined && prev >= prot) continue;
     result.set(k, prot);
-    for (const e of adj.get(k) ?? []) queue.push([e.to, e.protects !== undefined ? Math.min(prot, e.protects) : prot]);
+    if (by) sources.set(k, by);
+    else sources.delete(k);
+    for (const e of adj.get(k) ?? []) {
+      // 定格が同じ保護機器が続くときは、負荷に近い方（あとで通る方）の名前で言う
+      const lower = e.protects !== undefined && e.protects <= prot;
+      queue.push([e.to, lower ? e.protects! : prot, lower ? e.device : by]);
+    }
   }
+  protectionSources.set(result, sources);
   return result;
 }
+
+/** computeProtection の結果ごとの、保護電流を決めている機器（端子キー → 機器 ID） */
+const protectionSources = new WeakMap<Map<string, number>, Map<string, string>>();
+/** その端子の保護電流を決めている機器（保護機器・電源）。分からなければ undefined */
+export const protectionSourceOf = (protection: Map<string, number>, k: string): string | undefined => protectionSources.get(protection)?.get(k);
 
 /** 遮断器の下流の負荷（極ごと） */
 export interface Protector {

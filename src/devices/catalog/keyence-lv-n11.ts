@@ -52,7 +52,7 @@ const def: DeviceDefinition = {
   maker: 'KEYENCE',
   category: 'sensor',
   description:
-    'KEYENCE のデジタルレーザセンサ LV-N シリーズのアンプ LV-N11（ケーブルタイプ親機、2 出力 + 外部入力 1、DIN レール取付）。センサヘッド（LV-NH シリーズ）は別売。出力形式は params の output で NPN（LV-N11N）/PNP（LV-N11P）を選ぶ。ケーブルは 5 芯で、茶 = +24V、青 = 0V、黒 = 制御出力1、白 = 制御出力2（オープンコレクタ 30V、2 出力合計 100mA）、桃 = 外部入力（NPN は 0V、PNP は +V と短絡で ON）。子機（LV-N12）を mount で連結できる。電源 DC24V（動作 DC10〜30V）、消費電流 24V 時 30mA 以下。',
+    'KEYENCE のデジタルレーザセンサ LV-N シリーズのアンプ LV-N11（ケーブルタイプ親機、2 出力 + 外部入力 1、DIN レール取付）。センサヘッド（LV-NH シリーズ）は別売。出力形式はパラメータの output で NPN（LV-N11N）/PNP（LV-N11P）を選ぶ。ケーブルは 5 芯で、茶 = +24V、青 = 0V、黒 = 制御出力1、白 = 制御出力2（オープンコレクタ 30V、2 出力合計 100mA）、桃 = 外部入力（NPN は 0V、PNP は +V と短絡で ON）。子機（LV-N12）を mount で連結できる。電源 DC24V（動作 DC10〜30V）、消費電流 24V 時 30mA 以下。',
   labelPrefix: 'LS',
   width: W,
   height: H,

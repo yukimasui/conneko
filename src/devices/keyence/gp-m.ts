@@ -122,7 +122,7 @@ const outLinks = (ids: { out1: string; out2: string; plus: string; minus: string
   sensorOutputLinks(p.out2 === 'analog' ? [ids.out1] : [ids.out1, ids.out2], 0.25, ids)(p);
 
 const DESCRIPTION =
-  'KEYENCE の高耐久圧力センサ GP-M シリーズ（ゲージ圧、G3/4 ネジ込み、気体・液体）。型式（定格圧力範囲）は params の model で選ぶ（001: −100〜+100kPa、010: −0.1〜+1MPa、025: −0.1〜+2.5MPa、100: 0〜10MPa、250: 0〜25MPa、400: 0〜40MPa）。電源・I/O は M12 4ピンコネクタで、ピン 1 茶 = +24V、3 青 = 0V、4 黒 = 出力1（NPN/PNP 切換のオープンコレクタ 30V 250mA。params の output）、2 白 = 出力2（制御出力またはアナログ 4〜20mA を切換。params の out2）。アナログ出力は PLC のアナログ入力ユニット（電流入力）へ。電源 DC10〜30V、消費電流 50mA 以下（出力を除く）。ピンと線色の対応は M12 センサの標準割り当てによる推定。';
+  'KEYENCE の高耐久圧力センサ GP-M シリーズ（ゲージ圧、G3/4 ネジ込み、気体・液体）。型式（定格圧力範囲）はパラメータの model で選ぶ（001: −100〜+100kPa、010: −0.1〜+1MPa、025: −0.1〜+2.5MPa、100: 0〜10MPa、250: 0〜25MPa、400: 0〜40MPa）。電源・I/O は M12 4ピンコネクタで、ピン 1 茶 = +24V、3 青 = 0V、4 黒 = 出力1（NPN/PNP 切換のオープンコレクタ 30V 250mA。パラメータの output）、2 白 = 出力2（制御出力またはアナログ 4〜20mA を切換。パラメータの out2）。アナログ出力は PLC のアナログ入力ユニット（電流入力）へ。電源 DC10〜30V、消費電流 50mA 以下（出力を除く）。ピンと線色の対応は M12 センサの標準割り当てによる推定。';
 
 export function buildGpm(variant: 'cable' | 'm12'): DeviceDefinition {
   const common = {

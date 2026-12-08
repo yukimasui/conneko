@@ -21,12 +21,25 @@ export interface WireEndpoints {
   /** 端子から最初に曲がるまでの長さ（省略時は既定値） */
   sStub?: number;
   tStub?: number;
+  /** 両端の機器の外形（分かれば、折り返す電線を機器の外へ回すのに使う） */
+  sBox?: Box;
+  tBox?: Box;
+}
+
+/** 機器の外形（左上と大きさ） */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 const STUB = 30;
 /** 機器の外形から最初の曲がりまでの最小距離 */
 const CLEARANCE = 14;
 const LANE_GAP = 9;
+/** 回り込む電線の、スタブの先をレーンでずらせる量の上限（機器の外形に寄りすぎないように） */
+const LEG_SHIFT = CLEARANCE - 4;
 
 export const DIR: Record<TerminalSide, Point> = {
   top: { x: 0, y: -1 },
@@ -53,6 +66,27 @@ interface Skeleton {
   horizontalMid: boolean;
   /** 中間セグメントの自動位置（水平なら y、垂直なら x） */
   mid: number;
+  /**
+   * 回り込み: 向かい合っていない端子どうし（下に出る端子から、それより上にある上に出る端子へ、など）。
+   * 中間セグメントを端子の向きと同じ向き（上下の端子なら縦）に取り、両方の機器の外を回る
+   */
+  detour?: boolean;
+}
+
+/**
+ * 回り込む電線の中間セグメントを通す位置。lo/hi は 2 つの機器の、中間セグメントに直交する向きの範囲。
+ * 機器の間にすき間があればその中央、なければ両方の外側の近いほうを通す
+ */
+function detourMid(a: number, b: number, sBox: [number, number] | undefined, tBox: [number, number] | undefined): number {
+  if (sBox && tBox) {
+    const [first, second] = sBox[0] <= tBox[0] ? [sBox, tBox] : [tBox, sBox];
+    if (second[0] - first[1] >= CLEARANCE * 2) return (first[1] + second[0]) / 2;
+    const lo = Math.min(sBox[0], tBox[0]) - CLEARANCE - LANE_GAP;
+    const hi = Math.max(sBox[1], tBox[1]) + CLEARANCE + LANE_GAP;
+    const cost = (c: number) => Math.abs(a - c) + Math.abs(b - c);
+    return cost(hi) <= cost(lo) ? hi : lo;
+  }
+  return Math.abs(b - a) >= STUB * 2 ? (a + b) / 2 : Math.max(a, b) + STUB;
 }
 
 function skeleton(e: WireEndpoints): Skeleton {
@@ -71,7 +105,36 @@ function skeleton(e: WireEndpoints): Skeleton {
     else if (e.sSide === 'left') mid = Math.min(p1.x, p3.x);
     else mid = Math.max(p1.x, p3.x);
   }
+  // 反対向きの端子どうしで、相手の端子が自分の端子より手前にある（下に出る端子の相手が、それより上にある、など）と、
+  // そのままでは電線が折り返して両方の機器の本体を突き抜ける。機器の外を回り込む形にする。
+  // 端子どうしが向かい合っていれば、すき間がスタブより狭くても（接触器の真下のサーマルリレーなど）いままでどおりすき間で折れる
+  if (isVertical(e.sSide) === isVertical(e.tSide) && e.sSide !== e.tSide) {
+    const d = DIR[e.sSide];
+    const ahead = (p4.x - p0.x) * d.x + (p4.y - p0.y) * d.y;
+    if (ahead <= 0) {
+      const range = (b: Box | undefined): [number, number] | undefined => (b ? (horizontalMid ? [b.x, b.x + b.w] : [b.y, b.y + b.h]) : undefined);
+      const m = horizontalMid ? detourMid(p1.x, p3.x, range(e.sBox), range(e.tBox)) : detourMid(p1.y, p3.y, range(e.sBox), range(e.tBox));
+      return { p0, p1, p3, p4, horizontalMid: !horizontalMid, mid: m, detour: true };
+    }
+  }
   return { p0, p1, p3, p4, horizontalMid, mid };
+}
+
+/**
+ * 回り込む電線の折れ線。c はレーンのずらし量（外側を回る電線ほど大きい）。
+ * 端子から出て（スタブを c だけ伸ばし）、機器の外の中間セグメントまで横へ行き、相手のスタブの先の高さまで戻って、相手の端子へ入る。
+ * 平行な電線が重ならないよう、スタブの先・中間セグメントを同じ量だけずらす
+ */
+function detourRoute(e: WireEndpoints, s: Skeleton, c: number): { points: Point[]; inner: Point[]; midA: Point; midB: Point } {
+  const d = DIR[e.sSide];
+  const a = { x: s.p1.x + d.x * Math.max(c, -LEG_SHIFT), y: s.p1.y + d.y * Math.max(c, -LEG_SHIFT) };
+  const b = { x: s.p3.x + d.x * Math.min(c, LEG_SHIFT), y: s.p3.y + d.y * Math.min(c, LEG_SHIFT) };
+  // 中間セグメントは、始点から見て外へ向かう側にずらす
+  const side = Math.sign(s.mid - (s.horizontalMid ? s.p1.y : s.p1.x)) || 1;
+  const m = s.mid + side * c;
+  const midA = s.horizontalMid ? { x: a.x, y: m } : { x: m, y: a.y };
+  const midB = s.horizontalMid ? { x: b.x, y: m } : { x: m, y: b.y };
+  return { points: simplify([s.p0, a, midA, midB, b, s.p4]), inner: simplify([a, midA, midB, b]), midA, midB };
 }
 
 /** L 字の角を置くのに、端子から外へ最低限離す距離（スタブが既定の長さのとき。端子は機器の外形から STUB − CLEARANCE 以内） */
@@ -95,7 +158,9 @@ export function lCorner(e: WireEndpoints): Point | undefined {
  * ずらさない電線は、L 字でつなげるなら L 字にする（スタブと中間セグメントで回り込まない）
  */
 export function routeWire(e: WireEndpoints, offset: number): { points: Point[]; midA: Point; midB: Point; horizontalMid: boolean } {
-  const { p0, p1, p3, p4, horizontalMid, mid } = skeleton(e);
+  const sk = skeleton(e);
+  const { p0, p1, p3, p4, horizontalMid, mid } = sk;
+  if (sk.detour) return { ...detourRoute(e, sk, offset), horizontalMid };
   const corner = offset === 0 ? lCorner(e) : undefined;
   if (corner) return { points: simplify([p0, corner, p4]), midA: corner, midB: corner, horizontalMid };
   const m = mid + offset;
@@ -162,7 +227,12 @@ export function assignLanes(wires: LaneInput[]): Map<string, number> {
       const b = s.horizontalMid ? s.p3.x : s.p3.y;
       const across = s.horizontalMid ? s.p3.y - s.p1.y : s.p3.x - s.p1.x;
       const along = Math.sign(b - a) || 1;
-      return { id: w.id, h: s.horizontalMid, mid: s.mid, lo: Math.min(a, b), hi: Math.max(a, b), key: a * along, acrossSign: Math.sign(across) || 1 };
+      // 回り込む電線は、中間セグメントから遠い端子の電線ほど外側を回す（ずらし量を大きくする）
+      if (s.detour) {
+        const far = Math.abs((s.horizontalMid ? s.p1.y : s.p1.x) - s.mid);
+        return { id: w.id, h: s.horizontalMid, mid: s.mid, lo: Math.min(a, b), hi: Math.max(a, b), key: -far, acrossSign: 1, detour: true };
+      }
+      return { id: w.id, h: s.horizontalMid, mid: s.mid, lo: Math.min(a, b), hi: Math.max(a, b), key: a * along, acrossSign: Math.sign(across) || 1, detour: false };
     });
 
   const parent = items.map((_, i) => i);
@@ -171,7 +241,7 @@ export function assignLanes(wires: LaneInput[]): Map<string, number> {
     for (let j = i + 1; j < items.length; j++) {
       const p = items[i];
       const q = items[j];
-      if (p.h !== q.h || Math.abs(p.mid - q.mid) > LANE_GAP * 1.5) continue;
+      if (p.h !== q.h || p.detour !== q.detour || Math.abs(p.mid - q.mid) > LANE_GAP * 1.5) continue;
       const overlap = Math.min(p.hi, q.hi) - Math.max(p.lo, q.lo);
       if (overlap > -LANE_GAP) parent[find(i)] = find(j);
     }
@@ -263,7 +333,9 @@ export function manualRoute(e: WireEndpoints, route: Point[]): { points: Point[]
 
 /** 自動の経路の編集用の頂点列（スタブの先と中間セグメントの両端） */
 export function autoInner(e: WireEndpoints, offset: number): Point[] {
-  const { p1, p3 } = skeleton(e);
+  const sk = skeleton(e);
+  if (sk.detour) return detourRoute(e, sk, offset).inner;
+  const { p1, p3 } = sk;
   const r = routeWire(e, offset);
   return r.midA === r.midB ? [p1, r.midA, p3] : [p1, r.midA, r.midB, p3];
 }

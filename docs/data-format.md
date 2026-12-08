@@ -1,29 +1,169 @@
 # 図面データ（JSON）の形式
 
-Conneko の図面は次の形式の JSON で保存・読み込みする。生成AIに編集させることを想定し、単純で自己記述的な構造にしている。
-型定義は `src/model/diagram.ts`。
+図面 JSON は、図面の **保存の形式** です（型定義は `src/model/diagram.ts`）。
+
+- 図面は「1 つのモデル・1 つの検査経路・2 つの書き方」で扱います。
+- 配線言語（`.cnk`）は、人と生成 AI が読み書きする書き方です。配置（機器の位置・電線の曲がりなど）以外のすべてを書けます（[wiring-language.md](wiring-language.md)）。
+- 図面 JSON は、配線言語の内容に配置を足した保存用の形式です。
+- どちらで書いても同じ検査を通り、同じ誤りには同じ `code`・同じ文が返ります。
+- AI に書かせるなら、配線言語のほうが短くて誤りにくいです。JSON は保存と、配置まで含めたやりとりに使います。
+
+`npm run cnk -- print 図面.json` で JSON を配線言語にでき、`npm run cnk -- build 入力.cnk 出力.json` で配線言語を JSON にできます。
+
+## 最小の完全な例
+
+単相 AC100V の電源から、サーキットプロテクタを通して表示灯をつなぐ図面です（機器 3 台・電線 4 本）。
 
 ```json
 {
   "format": "conneko-diagram",
   "version": 1,
+  "settings": { "title": "表示灯の回路", "author": "山田", "revision": "A" },
+  "sheets": [{ "id": "S1", "name": "主回路" }],
   "devices": [
-    { "id": "PS1", "type": "generic.power-source.3p200v", "x": 100, "y": 0 },
-    { "id": "ELB1", "type": "mitsubishi.nv32-sv.3p", "x": 40, "y": 180, "params": { "ratedCurrent": 20 } }
+    { "id": "PS1", "type": "generic.power-source.1p100v", "x": 0, "y": 0, "sheet": "S1" },
+    { "id": "CP1", "type": "mitsubishi.cp30-ba.2p", "x": 0, "y": 200, "sheet": "S1", "params": { "ratedCurrent": 3 } },
+    { "id": "PL1", "type": "generic.pilot-lamp.ac", "x": 0, "y": 400, "sheet": "S1", "params": { "voltage": 100, "lensColor": "green" }, "note": "運転表示" }
   ],
   "wires": [
-    {
-      "id": "W1",
-      "from": { "device": "PS1", "terminal": "R" },
-      "to": { "device": "ELB1", "terminal": "1" },
-      "wireNo": "R",
-      "color": "black",
-      "sizeSq": 3.5,
-      "wireType": "KIV"
-    }
+    { "from": "PS1.L", "to": "CP1.1", "wireNo": "L", "color": "black", "sizeSq": 1.25, "wireType": "KIV", "fromTermination": "ferrule" },
+    { "from": "PS1.N", "to": "CP1.3", "wireNo": "N", "color": "white", "sizeSq": 1.25 },
+    { "from": "CP1.2", "to": "PL1.X1", "wireNo": "L1", "color": "red", "sizeSq": 0.75 },
+    { "from": "CP1.4", "to": "PL1.X2", "wireNo": "N1", "color": "white", "sizeSq": 0.75 }
   ]
 }
 ```
+
+`npm run cnk -- check` に通すと、指摘なしになります（確かめた例）。
+
+```
+図面.json: 指摘なし（機器 3 台、電線 4 本）。確認した項目: 未接続、短絡・混触、電圧・極性、保護機器、電線の太さ、接点・出力の定格、信号の種類、安全回路、PLC、エア、線番
+```
+
+- `sheets` と `settings` は省けます。省くと、シートは 1 枚（最初のシート）になり、設定は空になります。
+- `x`・`y`・`sheet`・`wireType`・`color`・`sizeSq` も省けます。省いた電線は KIV 2sq 黒になります。
+- 同じ図面を配線言語で書くと、次のようになります（`npm run cnk -- print 図面.json` の出力）。
+
+```
+title "表示灯の回路"
+author "山田"
+revision "A"
+
+sheet S1 "主回路" {
+  PS1 = generic.power-source.1p100v
+  CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+  PL1 = generic.pilot-lamp.ac(voltage=100, lensColor=green) "運転表示"
+
+  wire KIV 1.25sq black {
+    L: PS1.L -- CP1.1 from=ferrule
+  }
+
+  wire KIV 1.25sq white {
+    N: PS1.N -- CP1.3
+  }
+
+  wire KIV 0.75sq red {
+    L1: CP1.2 -- PL1.X1
+  }
+
+  wire KIV 0.75sq white {
+    N1: CP1.4 -- PL1.X2
+  }
+}
+```
+
+## JSON のキーと配線言語の書き方
+
+| JSON | 配線言語 |
+|---|---|
+| `devices[].id` | `名前 = …` の名前 |
+| `devices[].type` | `名前 = 機器種別` |
+| `devices[].params` | `種別(パラメータ=値, …)` |
+| `devices[].note` | 機器の行の最後の `"コメント"` |
+| `devices[].x`, `y` | `at x,y`（配線言語では省けます） |
+| `devices[].mount` | 親の `{ … }` の中に宣言する（書いた順が位置）。ブロックの外では `on 親 slot 位置` |
+| `devices[].sheet`、`sheets` | `sheet ID "名前" { … }` |
+| `devices[].comments`（`"CN1#1": "…"`） | `comment 端子 "…"` |
+| リンク（`type: "generic.link"`、`params.name`） | 電線の端に `<名前>` |
+| `wires[].from`, `to` | `端子 -- 端子` |
+| `wires[].wireNo` | 電線の前の `線番:`（または `no=…`） |
+| `wires[].color` | 色（`black`・`黒`） |
+| `wires[].sizeSq` | 太さ（`3.5sq`） |
+| `wires[].wireType` | 電線の種類（`KIV`）。JSON でも配線言語でも、端子の役割から決まるので省けます |
+| `wires[].fromTermination`, `toTermination` | 端末処理（`ferrule`・`ring`・`fork`・`bare`）。両端は属性として、片方は `from=ferrule` / `to=ferrule` |
+| `wires[].cable` | `cable=…`（変換ケーブルの種類） |
+| ケーブル（`wireType: "CABLE"`） | コネクタどうしの `--`（種類は書かない） |
+| チューブ（`tubeOD`、`color`） | エアのポートどうしの `--` と `6mm` |
+| `wires[].bend`, `route`, `fromSide`, `toSide` | 書きません（配置です。反映のとき元の図面から引き継ぎます） |
+| `settings.title`・`author`・`revision`・`requiredPL` | `title "…"`・`author "…"`・`revision "…"`・`requiredPL d` |
+| `settings.tubeRoll` | `tubeRoll 100` |
+| `settings.operation` | `operation "搬送" 10s off M2` |
+| `settings.expect` | `expect "運転と停止" { PB2 => MC1 on }` |
+| `schematic`（展開図の配置） | 書きません（JSON だけに残ります） |
+
+- 並び（`[R, S, T]: PS1.[R, S, T] -- ELB1.[1, 3, 5]`）、渡り配線（`A -- B -- C`）、`wire … { }` のまとめ書きは、配線言語だけの書き方です。JSON では電線を 1 本ずつ `wires` に書きます。
+- 色・太さ・電線の種類などの値の一覧は、手で写さず `npm run cnk -- values` で見てください（配線言語と JSON で同じ値です）。代表的な値は次のとおりです。
+
+| 項目 | 代表的な値 |
+|---|---|
+| 色 | `black` `red` `blue` `white` `gray` `yellow` `orange` `brown` `green` `green-yellow` |
+| 電線の種類 | `KIV` `IV` `HIV` `VCT` `CV`（種類ごとに選べる太さが違います） |
+| 太さ | KIV は 0.5 / 0.75 / 1.25 / 2 / 3.5 / 5.5 sq など |
+| 端末処理 | `ferrule` `ring` `fork` `bare` |
+| チューブ | 種類 `TU` `T`、外径 4 / 6 / 8 / 10 / 12 mm |
+
+## 端子の書き方
+
+`from` / `to` は `"機器名.端子"` の文字列でも、`{ "device": …, "terminal": … }` でもかまいません。端子は、配線言語と同じ書き方が JSON でも使えます。
+
+- 端子 ID（`"MC1.1/L1"`）。
+- 端子 ID の一部や印字（`"MC1.L1"` は `1/L1` になります）。2 つ以上に当たると `ambiguous-terminal` になります。
+- 片側だけの印字（`/` で区切った一方）。
+- PLC の入出力番号（`"IN1.R000"`、`"PLC1.R000"`）。ケーブルでつないだ変換端子台の、そのピンと導通するネジ端子になります（読み込むと正式な端子 ID になります）。
+
+使える端子 ID と入出力番号は `npm run cnk -- terminals 機器種別` で見られます。
+
+## 確かめ方と誤りの返り方
+
+```bash
+npm run cnk -- check 図面.json                 # 構造・名前の解決・配線チェック
+cat 図面.json | npm run cnk -- check -         # 標準入力から読む（AI の返答をパイプで渡せる）
+```
+
+誤りは「ファイル:行:桁」と `code` つきで返ります。JSON では、どの値かを `= 場所:` に示します。電線の端子を打ち間違え、キーも 1 つ打ち間違えた例です。
+
+```
+図面.json:14:30: error[unknown-terminal]: PL1（Φ22 LED AC100V / AC200V）に端子 X3 はありません（もしかして: X1、X2）。端子: X1、X2
+   14 |     { "from": "CP1.2", "to": "PL1.X3", "wireNo": "L1", "color": "red", "sizeSq": 0.75 },
+      |                              ^^^^^^^^
+      = 場所: wires[2].to
+
+図面.json:15:40: warning[unknown-key]: 知らないキー "wirNo" は読み飛ばします（もしかして: wireNo）
+   15 |     { "from": "CP1.4", "to": "PL1.X2", "wirNo": "N1", "color": "white", "sizeSq": 0.75 }
+      |                                        ^^^^^^^
+      = 場所: wires[3].wirNo
+
+図面.json: エラー 1 件、警告 1 件（機器 3 台、電線 4 本）。構文・名前のエラーがあるため、電気的なチェックはまだ行っていません
+```
+
+最後のカンマが余分なときは、そのカンマを指します。
+
+```
+図面.json:15:90: error[syntax]: JSON の構文の誤り: ここのカンマが余分です（最後の要素の後ろに , は書けません）
+   15 |     { "from": "CP1.4", "to": "PL1.X2", "wireNo": "N1", "color": "white", "sizeSq": 0.75 },
+      |                                                                                          ^
+```
+
+`wireNo` を数値で書くなど、型が違うときも行・桁つきです。
+
+```
+図面.json:50:17: error[syntax]: wires[0].wireNo は文字列で書きます（"wireNo": "…" のように、引用符で囲みます）
+```
+
+- 名前の解決は配線言語と同じです。同じ誤りには同じ `code`・同じ文が返ります（`unknown-device`・`unknown-terminal`・`invalid-param`・`pin-wire` など。一覧は [wiring-language.md](wiring-language.md) の「コンパイラが調べること」）。
+- JSON だけの指摘があります。構造の誤りは `syntax`、知らないキーは `unknown-key`（警告。読み飛ばします）です。
+- 構文・名前にエラーがあると、電気的なチェックは行いません。
+- 読み込むときの正規化（電線の種類を端子から決める、シートをまたぐ電線をリンクに置き換える、別名を正式な端子 ID にする）は、配線言語と同じです（`src/model/normalize.ts`）。
 
 ## devices（機器）
 
@@ -47,7 +187,7 @@ Conneko の図面は次の形式の JSON で保存・読み込みする。生成
 ```
 
 - 電線は同じシートの機器どうしだけをつなぐ。別のシートへは **リンク**（`type: "generic.link"`）を両方のシートに置き、
-  同じ名前（`params.name`）にしてそれぞれ電線でつなぐ。名前が同じリンクどうしは導通する（同じシートの中で使ってもよい）。
+  同じ名前（`params.name`）にしてそれぞれ電線でつなぐ。名前が同じリンクどうしは、いくつ置いてもすべて導通する（同じシートの中で使ってもよい）。
   `params.orientation` は向き（`"horizontal"`（既定。横）/ `"vertical"`（縦。上下で電線をつなぐ細いリンクで、PLC の I/O の
   ように上下に端子が並ぶ機器の下へ横に詰めて並べるのに使う））。
   `params.side` は電線をつなぐ側（`"auto"`（既定。つないだ相手の端子のある側。横なら左右、縦なら上下）/ `"left"` / `"right"` /
@@ -110,19 +250,22 @@ CPU の右に連結する増設ユニットや、ベースユニットに装着�
 |---|---|
 | `requiredPL` | 安全機能に要求するパフォーマンスレベル（ISO 13849-1。`"a"`〜`"e"`）。これを下回る安全機器を警告する |
 | `title`, `author`, `revision` | 図面名・作成者・版（印刷の図面枠に入る） |
-| `tubeRoll` | 部品表のチューブの巻の長さ（`20` か `100`[m]）。省略時は 20m 巻 |
-| `operation` | 運転の工程（同時に使う機器の組）の配列。`{ "name": "搬送", "seconds": 10, "off": ["M2"] }` のように、工程の名前・時間[秒]・その工程で止まっている機器 ID を書く（書いていない機器は動いているとみなす）。遮断器ごとに工程ごとの電流の合計を定格と比べる（`breaker-capacity`）。省略時はすべての機器を同時に使うとみなす |
+| `tubeRoll` | 部品表のチューブの巻の長さ（`20` か `100`[m]）。省略時は 20m 巻。配線言語では `tubeRoll 100` |
+| `operation` | 運転の工程（同時に使う機器の組）の配列。`{ "name": "搬送", "seconds": 10, "off": ["M2"] }` のように、工程の名前・時間[秒]・その工程で止まっている機器 ID を書く（書いていない機器は動いているとみなす）。遮断器ごとに工程ごとの電流の合計を定格と比べる（`breaker-capacity`）。省略時はすべての機器を同時に使うとみなす。配線言語では `operation "搬送" 10s off M2` |
+| `expect` | 動きの期待（設計の意図）の配列。`{ "name": "運転と停止", "steps": [{ "do": ["PB2"], "see": { "MC1": "on", "M1": "on" } }, { "do": ["PB1"], "see": { "MC1": "off" } }] }` のように、名前と、行（`steps`）を書く。`do` は操作（`"PB2"` 押して離す・タイマーは時間がたつ、`"+EMG1"` / `"-EMG1"` 動作させたまま / 戻す、`"COS1=2"` 切り換えスイッチの位置。空の配列なら操作なし）、`see` は、そのあとの状態（名前 → `"on"`・`"off"`、6 本出しの電動機は `"star"`・`"delta"`、三相の電動機は回る向き `"forward"`・`"reverse"` も）。期待ごとに何も操作していない状態から始め、`steps` は前の行の続きとして動かす。配線チェックが同じ操作をして確かめ、合わなければ `expect-failed`、名前が図面になければ `expect-invalid`、機器はあるがまだ電線をつないでいなければ `expect-unwired`（どれもエラー。場所は `settings.expect[0].steps[1]` のように示す）。配線言語では `expect "運転と停止" { PB2 => MC1 on, M1 on }`（[wiring-language.md](wiring-language.md) の「動きの期待」） |
+
+`requiredPL`・`tubeRoll`・`operation`・`expect` の値・形の誤りは `invalid-setting`、`off` の宣言していない機器は警告。`do` は空白で区切った 1 つの文字列（`"PB2 PB1"`）、状態は `true` / `false` でも読む。
 
 ## wires（電線）
 
 | キー | 必須 | 説明 |
 |---|---|---|
-| `from`, `to` | ○ | 接続する端子 `{ "device": 機器名, "terminal": 端子ID }`。`"ELB1.1"` のような文字列でもよい |
+| `from`, `to` | ○ | 接続する端子 `{ "device": 機器名, "terminal": 端子ID }`。`"ELB1.1"` のような文字列でもよい。端子 ID のほか、配線言語と同じ端子の別名（`"MC1.L1"`、入出力番号 `"IN1.R000"`・`"PLC1.R000"` など）でも書ける（読み込むと正式な端子 ID になる） |
 | `id` |  | 電線ID（例: `W1`）。省略・重複時は自動採番 |
 | `wireNo` |  | 線番 |
-| `color` |  | 電線色ID（`src/data/wires.ts` の `WIRE_COLORS`）。既定は `DEFAULT_WIRE` |
-| `sizeSq` |  | 太さ（公称断面積 mm²） |
-| `wireType` |  | 電線の種類ID（`src/data/wires.ts` の `WIRE_TYPES`） |
+| `color` |  | 電線色ID（`src/data/wires.ts` の `WIRE_COLORS`）。既定は黒（`black`） |
+| `sizeSq` |  | 太さ（公称断面積 mm²）。既定は 2 |
+| `wireType` |  | 電線の種類ID（`src/data/wires.ts` の `WIRE_TYPES`）。既定は KIV。**省いてよい**: 種類は両端の端子の役割から決まる（下の注） |
 | `bend` |  | 配線の曲がり位置の調整量[px]。ユーザーが手で調整した場合のみ |
 | `route` |  | 手で曲げた経路（両端の端子から少し出た点どうしの間の頂点 `[{ "x", "y" }, …]`）。ユーザーが手で曲げた場合のみ |
 | `fromTermination`, `toTermination` |  | 電線の端末処理（`"ferrule"` フェルール / `"ring"` 丸形圧着端子 / `"fork"` Y 形圧着端子 / `"bare"` むき線）。端子の受け入れる方式と合わなければ警告し、フェルール・圧着端子は部品表に数える |
@@ -131,10 +274,16 @@ CPU の右に連結する増設ユニットや、ベースユニットに装着�
 
 電線に向きはない（`from` と `to` を入れ替えても同じ）。1つの端子に複数の電線をつないでもよい（渡り配線）。
 
+電線の種類は、両端の端子の役割から決まる（配線言語と同じ）。コネクタどうしはケーブル（`"CABLE"`）、エアのポートどうしはチューブ、
+それ以外の電気の端子どうしは電線になる。`wireType` を省けばそのまま決まり、電気の端子どうしに `"CABLE"` やチューブの種類を書いた場合は既定の電線（KIV）に直す。
+
+入出力番号（PLC のコネクタのピンの表示名。`R000`・`COM0` など）で書いた端子は、そのコネクタにケーブルでつないだ変換端子台の、
+そのピンと導通するネジ端子になる（変換端子台がなければエラー）。ピンと番号の対応は `npm run cnk -- terminals keyence.kv-c32xc.input` などで見られる。
+
 ### ケーブル（コネクタ間の接続）
 
-MIL コネクタや LAN ポートなど、`role: 'connector'` の端子どうしはケーブルでつなぐ。ケーブルも `wires` の1要素として書き、
-`wireType` を `"CABLE"` にする（`color` / `sizeSq` は使わない。`wireNo` はケーブル名として表示される）。
+MIL コネクタや LAN ポートなど、`role: 'connector'` の端子どうしはケーブルでつなぐ。ケーブルも `wires` の1要素として書く
+（`wireType` は `"CABLE"`。省けば端子から決まる。`color` / `sizeSq` は使わない。`wireNo` はケーブル名として表示される）。
 
 ```json
 { "from": { "device": "IN1", "terminal": "CN1" }, "to": { "device": "TB2", "terminal": "CN" }, "wireType": "CABLE", "wireNo": "CBL1" }
@@ -222,5 +371,10 @@ SMC のエアシリンダ（`smc.cj2`・`smc.cm2`・`smc.mb`・`smc.cq2`・`smc.
 
 ## 生成AIとのやりとり
 
-1. アプリの「AI用にコピー」で、指示文・使用中の機器の端子一覧・現在のチェック結果・図面JSON をまとめてクリップボードにコピーする。
-2. ChatGPT や Claude に貼り付け、返ってきた JSON をアプリの「JSONを貼り付け」で読み込む（```json のコードブロックのままでよい）。
+AI に渡す文面は、既定では配線言語です（図面 JSON にもできます）。
+
+1. 上のバーの「AI」から「AI に頼む…」を開き、頼むことを選んで、書き方を「図面 JSON」にしてコピーします（コマンドでは `npm run cnk -- prompt 図面.json --json`）。
+2. ChatGPT や Claude に貼り付けます。
+3. 返ってきた JSON を「AI」の「AI の返答を貼り付け…」で読み込みます（` ```json ` のコードブロックのままでよい）。誤りは行・桁つきで出るので、「指摘をコピー」で AI に返して直してもらえます。
+
+JSON で返してもらう場合は、`schematic` はそのまま残すか、削除してもかまいません（削除すると展開図の配置がなくなります）。

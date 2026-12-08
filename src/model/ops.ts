@@ -101,7 +101,14 @@ function linkAt(
     .map((x) => ({ x, dist: Math.hypot(x.x + W / 2 - p.x, x.y + H / 2 - p.y) }))
     .filter((c) => c.dist <= REUSE_DISTANCE)
     .sort((a, b) => a.dist - b.dist)[0];
-  if (near) return { device: undefined, wire: wire(near.x.id) };
+  if (near) {
+    // 同じ端子とそのリンクの間にすでに電線があれば、重ねて引かない（同じ電線が何本もできる）
+    const touches = (r: TerminalRef, device: string, terminal: string) => r.device === device && r.terminal === terminal;
+    const joined = (sameTerminal ?? d.wires).some(
+      (w) => (touches(w.from, ref.device, ref.terminal) && touches(w.to, near.x.id, port)) || (touches(w.to, ref.device, ref.terminal) && touches(w.from, near.x.id, port)),
+    );
+    return { device: undefined, wire: joined ? undefined : wire(near.x.id), link: near.x.id };
+  }
 
   const gap = 50;
   let x = p.x + gap;
@@ -126,7 +133,7 @@ function linkAt(
   usedIds.push(id);
   // 向きは「自動」（相手の端子の側に向く）
   const device: DiagramDevice = { id, type: linkType, x: Math.round(x), y: Math.round(y), params: { name, side: 'auto' }, sheet };
-  return { device, wire: wire(id) };
+  return { device, wire: wire(id), link: id };
 }
 
 /**
@@ -160,7 +167,7 @@ export function connectTerminals(
   if (la.device) placed.push(la.device);
   const lb = linkAt(d, placed, b, name, sb, attrs, lookup, usedIds, usedWires, linkType);
   if (lb.device) placed.push(lb.device);
-  return { ...d, devices: [...d.devices, ...placed], wires: [...d.wires, la.wire, lb.wire] };
+  return { ...d, devices: [...d.devices, ...placed], wires: [...d.wires, ...[la.wire, lb.wire].filter((w): w is DiagramWire => !!w)] };
 }
 
 /**
@@ -229,8 +236,8 @@ export function splitCrossSheetWires(d: Diagram, lookup: DefLookup): Diagram {
     // 同じ端子から出る電線だけリンクを共用する（別の機器の端子へ長い電線を引かない）
     const r = linkAt(d, placed, e.ref, names[e.i], sheetOf(d, dev), attrs, lookup, usedIds, usedWires, typeOf(e.w), avoid, [...d.wires, ...newWires]);
     if (r.device) placed.push(r.device);
-    firstLink.set(e.i, r.wire.to.device);
-    newWires.push(r.wire);
+    firstLink.set(e.i, r.link);
+    if (r.wire) newWires.push(r.wire);
   }
   return { ...d, devices: [...d.devices, ...placed], wires: [...d.wires.filter((w) => !cross.includes(w)), ...newWires] };
 }
@@ -305,7 +312,7 @@ export function linkTerminal(d: Diagram, ref: TerminalRef, name: string, attrs: 
   const dev = d.devices.find((x) => x.id === ref.device);
   if (!dev || !lookup(LINK_TYPE)) return d;
   const r = linkAt(d, [], ref, name, sheetOf(d, dev), attrs, lookup, d.devices.map((x) => x.id), d.wires.map((w) => w.id));
-  return { ...d, devices: r.device ? [...d.devices, r.device] : d.devices, wires: [...d.wires, r.wire] };
+  return { ...d, devices: r.device ? [...d.devices, r.device] : d.devices, wires: r.wire ? [...d.wires, r.wire] : d.wires };
 }
 
 /**

@@ -152,9 +152,9 @@ export function buildPzvm(kind: PzvmKind, conn: Conn): DeviceDefinition {
   const description =
     `KEYENCE のアンプ内蔵型光電センサ PZ-V / PZ-M シリーズ ${kind === 'emitter' ? '透過型 投光器' : kind === 'receiver' ? '透過型 受光器' : '反射型'}（${connName}）。` +
     (kind === 'reflective'
-      ? `種類は params の model で選ぶ: ${list.map((m) => `PZ-${m.code}（${m.kind} ${m.range}）`).join('、')}（PZ-V はデジタル表示付き）。`
+      ? `種類はパラメータの model で選ぶ: ${list.map((m) => `PZ-${m.code}（${m.kind} ${m.range}）`).join('、')}（PZ-V はデジタル表示付き）。`
       : `PZ-M51（透過型 10m）の${kind === 'emitter' ? '投光器' : '受光器'}。投光器と受光器を向かい合わせに置き、どちらにも電源をつなぐ（相手は ${typeId.replace(kind, other)}）。`) +
-    (hasOut ? '出力形式は params の output で NPN / PNP（型式末尾 P）を選ぶ。' : '') +
+    (hasOut ? '出力形式はパラメータの output で NPN / PNP（型式末尾 P）を選ぶ。' : '') +
     (kind === 'emitter'
       ? `${conn === 'cable' ? '茶 = +24V、青 = 0V' : 'ピン 1（茶）= +24V、3（青）= 0V（2・4 は未使用）'}。`
       : `${conn === 'cable' ? '芯線は' : 'ピン 1〜4 は'} 茶（1）= +24V、青（3）= 0V、黒（4）= 制御出力、桃（2）= 出力動作の切換。` +

@@ -37,6 +37,7 @@
 | `omron.a22nn-bnm-g102` | A22NN-BNM-□A-G102（1a1b） | control | 同上 |
 | `omron.a22nl-bnm-g100-c` | A22NL-BNM-T□A-G100-□C（照光 1a、LED 24V AC/DC） | control | 同上 |
 | `omron.a22ns-2bm-g100` | A22NS-2BM-□A-G100-NN（2 ノッチ 1a） | control | 同上 |
+| `omron.a22ns-2bm-g102` | A22NS-2BM-□A-G102-NN（2 ノッチ 1a1b。手動・自動の切り換えなど、位置ごとに片方だけが閉じる） | control | 同上（接点構成の記号と接点ブロックの並びは、押しボタン A22NN-BNM-□A-G102 と同じとした推定） |
 | `omron.a22ns-3bm-g101` | A22NS-3BM-□A-G101-NN（3 ノッチ 2a） | control | 同上 |
 | `omron.m22n-bn-a-c` | M22N-BN-T□A-□C（表示灯 LED 24V AC/DC） | control | 同上 |
 | `idec.hw1z-2pq4b` | HW1Z-2PQ4B（ブザー 連続音 DC12〜24V） | control | IDEC HW シリーズ ブザー データシート（Farnell 3213148.pdf）、販売店の仕様表 |

@@ -48,6 +48,7 @@ export function buildSurgeKiller(kind: 'cr' | 'diode'): DeviceDefinition {
     name: cr ? 'サージキラー（CR）' : 'サージキラー（ダイオード）',
     model: cr ? 'サージキラー CR 0.5μF+120Ω AC/DC250V' : 'サージキラー ダイオード DC',
     category: 'control',
+    surgeAbsorber: true,
     description: cr
       ? 'CR 形のサージキラー（汎用品、0.5μF + 120Ω、AC/DC 250V）。電磁接触器・リレー・電磁弁のコイルの両端（A1-A2 など）に並列につなぎ、コイルを切ったときのサージ電圧を吸収して接点・PLC の出力を守る。極性はない。'
       : 'ダイオード形のサージキラー（汎用品、DC コイル専用）。DC のリレー・電磁弁・電磁接触器のコイルに並列につなぐ。+（カソード）をコイルの + 側、−（アノード）を − 側へ。逆につなぐとコイルの電源を短絡する。コイルの復帰が少し遅れる。',

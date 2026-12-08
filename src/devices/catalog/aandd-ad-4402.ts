@@ -3,7 +3,7 @@ import type { DeviceDefinition, InternalLink, ParamValues, TerminalDef } from '.
 /**
  * エー・アンド・デイ 多機能ウェイングインジケータ AD-4402（AC 電源）/ AD-4402D（DC24V 電源）。
  * ロードセルのブリッジ電源と信号の入力、計量値の表示、制御入出力（入力 11 点・出力 11 点）、オプションのアナログ出力を持つ指示計。
- * 電源は params の power（AC: AD-4402 / DC: AD-4402D）、アナログ出力（4〜20mA、オプション AD4402-07）は params の analog で選ぶ。
+ * 電源はパラメータの power（AC: AD-4402 / DC: AD-4402D）、アナログ出力（4〜20mA、オプション AD4402-07）はパラメータの analog で選ぶ。
  *
  * 出典: A&D AD-4402 製品ページ・販売店の仕様表（ミスミ・オレンジブック・京都玉崎）、AD-4402 取扱説明書 1WMPD4000242（目次・仕様の抜粋）
  * - ロードセル印加電圧 DC10V ±5%、230mA（350Ω のロードセル 8 台まで）、リモートセンシング付き
@@ -29,7 +29,7 @@ const PITCH = 9.6;
 const isDc = (p: ParamValues) => p.power !== 'AC';
 const hasAnalog = (p: ParamValues) => p.analog === 'current';
 
-/** 左の縁の端子（電源の 2 つは params で変わる） */
+/** 左の縁の端子（電源の 2 つはパラメータで変わる） */
 const LEFT_Y0 = 40;
 const ly = (i: number) => +(LEFT_Y0 + i * PITCH).toFixed(2);
 const LC = ['EXC+', 'SEN+', 'SEN-', 'EXC-', 'SIG+', 'SIG-', 'SHLD'];
@@ -221,7 +221,7 @@ const def: DeviceDefinition = {
     'エー・アンド・デイの多機能ウェイングインジケータ AD-4402（AC100〜240V）/ AD-4402D（DC24V）。ロードセルにブリッジ電源（DC10V ±5%、230mA、350Ω のロードセル 8 台まで）を与え、出力（mV）を計量値にして表示・比較する。' +
     'ロードセルは EXC+・EXC−（印加電圧）、SIG+・SIG−（信号）、SHLD（シールド）へつなぐ。4 線式のロードセルは EXC+ と SEN+、EXC− と SEN− を短絡する（6 線式は SEN± をロードセルのセンス線へ）。' +
     '制御入出力は入力 11 点（無電圧接点・オープンコレクタ）と出力 11 点（オープンコレクタ）で、入力・出力は独立したコモン。機能（ゼロ・風袋引き、上下限 HI・OK・LO・設定値到達など）は設定で選ぶ。' +
-    '出力は NPN として扱う（PLC の入力はプラスコモンにし、OUT COM を 0V へ）。オプションのアナログ出力 AD4402-07（4〜20mA）は params の analog で付ける。' +
+    '出力は NPN として扱う（PLC の入力はプラスコモンにし、OUT COM を 0V へ）。オプションのアナログ出力 AD4402-07（4〜20mA）はパラメータの analog で付ける。' +
     'ロードセルの印加電圧 DC10V はロードセルの最大印加電圧（LCB03 は DC15V）以下であることを確かめる。',
   labelPrefix: 'WI',
   width: W,

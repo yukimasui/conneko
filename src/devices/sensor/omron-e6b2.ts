@@ -1,6 +1,6 @@
 /**
  * オムロン ロータリエンコーダ E6B2-C（インクリメンタル形、外径 φ40、軸 φ6、A・B・Z 相、コード引出し 2m）の機器定義を組み立てる。
- * 出力の種類で型式と芯線の数が変わるので、出力ごとに別の機器にし、分解能は params で選ぶ。
+ * 出力の種類で型式と芯線の数が変わるので、出力ごとに別の機器にし、分解能はパラメータで選ぶ。
  *
  * 出典: オムロン E6B2-C 定格/性能 https://www.fa.omron.co.jp/products/family/487/specification/
  *       E6B2-C データシート（英文 CSM491、https://www.ia.omron.com/data_pdf/cat/e6b2-c_ds_e_6_3_csm491.pdf）の出力段回路・線色
@@ -185,7 +185,7 @@ export function buildE6b2(output: E6b2Output): DeviceDefinition {
     category: 'sensor',
     description:
       `オムロンのロータリエンコーダ ${series}（インクリメンタル形、外径 φ40・軸 φ6、A・B・Z 相、${ld ? 'ラインドライバ出力（RS-422A 準拠）' : sp.outName}、コード引出し 2m）。` +
-      '軸の回転を A 相・B 相（90° ずれたパルス）と 1 回転 1 パルスの Z 相（原点）で出す。分解能は params の resolution（P/R = 1 回転のパルス数）で選ぶ。' +
+      '軸の回転を A 相・B 相（90° ずれたパルス）と 1 回転 1 パルスの Z 相（原点）で出す。分解能はパラメータの resolution（P/R = 1 回転のパルス数）で選ぶ。' +
       sp.usage +
       '最高応答周波数 100kHz。電源投入時に約 9A の突入電流（約 0.3ms）が流れるので、電源の容量に注意する。' +
       `同じ E6B2-C の別の出力: ${others.join('、')}。`,

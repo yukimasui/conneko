@@ -27,7 +27,7 @@ export default buildNc16E({
   name: 'PLC 拡張入力ユニット',
   labelPrefix: 'IN',
   description:
-    'KEYENCE の 16点 DC 入力ユニット（ヨーロピアン端子台＝プッシュイン式、DC24V/DC5V モード、24V で 5.2mA）。KV-X シリーズの EtherCAT カプラ KV-EC01 に連結するリモート I/O、または KV Nano シリーズの増設として使う。各段が「入力 + COM」のペアになっていて、COM0 は全端子が内部で短絡（双方向入力のためプラス/マイナスどちらのコモンでもよい）。端子ID は入力が信号番号 0〜15、その隣の COM が C0〜C15。端子のラベルはリレー番号（装着位置から決まる先頭番号 + 信号番号）。入力モードは params の inputMode。内部消費電流 20mA。',
+    'KEYENCE の 16点 DC 入力ユニット（ヨーロピアン端子台＝プッシュイン式、DC24V/DC5V モード、24V で 5.2mA）。KV-X シリーズの EtherCAT カプラ KV-EC01 に連結するリモート I/O、または KV Nano シリーズの増設として使う。各段が「入力 + COM」のペアになっていて、COM0 は全端子が内部で短絡（双方向入力のためプラス/マイナスどちらのコモンでもよい）。端子ID は入力が信号番号 0〜15、その隣の COM が C0〜C15。端子のラベルはリレー番号（装着位置から決まる先頭番号 + 信号番号）。入力モードはパラメータの inputMode。内部消費電流 20mA。',
   head: ['IN', 'COM'],
   rows,
   links: rows.slice(1).map((r) => ({ from: 'C0', to: r.right.id })),

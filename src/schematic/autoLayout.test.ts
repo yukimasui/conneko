@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { getDeviceDefinition } from '../devices/registry';
+import { deviceDefinitions, getDeviceDefinition } from '../devices/registry';
+import { readSource } from '../io/source';
+import { circuitTemplates } from '../templates';
 import type { Diagram } from '../model/diagram';
 import { autoLayout } from './autoLayout';
 import { buildSchematic, ROW_PITCH, ROW_TOP } from './layout';
@@ -115,17 +117,17 @@ describe('展開図の自動配置', () => {
     expect(H).toBe(297);
   });
 
-  it('主回路: 分岐の先（CP2 の二次側につながる電源ユニット）も、分岐の右に二次側の高さをそろえて置く（サンプル図面）', () => {
+  it('主回路: 分岐の先（CP1 の二次側につながる電源ユニット）も、分岐の右に二次側の高さをそろえて置く（サンプル図面）', () => {
     const s: Schematic = { sheets: [{ id: 'M', name: '主回路', items: [] }] };
     const d = { ...sampleDiagram, schematic: s };
     const r = autoLayout(buildSchematic(d, getDeviceDefinition), s, 'M', paperOf(s));
     const items = new Map(r.schematic.sheets[0].items.map((i) => [i.element, i]));
     const psu = items.get('PSU1:main');
     expect(psu).toBeDefined();
-    expect(psu!.x).toBeGreaterThan(items.get('CP2:main')!.x + 10);
-    // 線: CP2 の二次側（2）から電源ユニットの L へ、まっすぐ横につながる
+    expect(psu!.x).toBeGreaterThan(items.get('CP1:main')!.x + 10);
+    // 線: CP1 の二次側（2）から電源ユニットの L へ、まっすぐ横につながる
     const out = buildSchematic({ ...d, schematic: r.schematic }, getDeviceDefinition).doc.sheets[0];
-    const line = out.polylines.find((l) => l.edge?.includes('CP2:main#2') && l.edge.includes('PSU1:main#'));
+    const line = out.polylines.find((l) => l.edge?.includes('CP1:main#2') && l.edge.includes('PSU1:main#'));
     expect(line).toBeDefined();
     expect(line!.points).toHaveLength(2);
   });
@@ -207,5 +209,64 @@ describe('まとめて追加（段・系統ごとに選んで置く）', () => {
     const r = autoLayout(build, sample.schematic, main.id, paperOf(sample.schematic, main));
     expect(r.groups.map((g) => g.key)).toEqual(['PS1:main']);
     expect(r.groups[0].elements.length).toBe(r.placed);
+  });
+});
+
+describe('スターデルタ始動のテンプレート（c 接点を通る段、6 本出しの電動機）', () => {
+  const options = { lookup: getDeviceDefinition, defs: deviceDefinitions };
+  const template = (id: string) => circuitTemplates.find((t) => t.id === id)!.source;
+  // 非常停止の回路なし: R3/S3/T3・R4/S4 のリンクを、受電の R1/S1/T1・R2/S2 へ
+  const source = `${template('incoming-3p200v')}\n${template('star-delta-starter')}`.replace(/<([RST])3>/g, '<$11>').replace(/<([RS])4>/g, '<$12>');
+  const diagram = readSource(source, options).diagram;
+  const layout = (s: Schematic) => {
+    const d = { ...diagram, schematic: s };
+    const r = autoLayout(buildSchematic(d, getDeviceDefinition), s, 'D1', paperOf(s));
+    return { r, items: new Map(r.schematic.sheets[0].items.map((i) => [i.element, i])), d: { ...d, schematic: r.schematic } };
+  };
+
+  it('制御回路: タイマーの c 接点を通る段（スター用・デルタ用のコイル）も並べる', () => {
+    const { r, items } = layout({ sheets: [{ id: 'D1', name: '制御回路', rails: { supply: 'PS1.R', common: 'PS1.S' }, items: [] }] });
+    const keys = [...items.keys()];
+    const timer = keys.find((k) => k.startsWith('TR1:') && k.includes('1') && k.includes('3') && k.includes('4'));
+    expect(timer, keys.join(' ')).toBeDefined();
+    // 3 台の接触器のコイルと、インタロックの b 接点がそろう
+    for (const id of ['MC6:A1-A2', 'MC7:A1-A2', 'MC8:A1-A2', 'MC7:21-22', 'MC8:21-22', 'MC8:43-44']) expect(items.get(id), id).toBeDefined();
+    // 共通（端子 1）が電源側なので、記号は回さない
+    expect(items.get(timer!)!.rotation).toBeUndefined();
+    expect(r.placed).toBe(13);
+  });
+
+  it('制御回路: c 接点を接点側から共通へたどる段では、記号を 180° 回して置く', () => {
+    // リレーの c 接点（9 が共通、5 が a 接点側）。電源側を 5 に、コイル側を 9 につなぐ
+    const d: Diagram = {
+      devices: [
+        { id: 'PS1', type: 'generic.psu.dc24v', x: 0, y: 0 },
+        { id: 'CR1', type: 'omron.my2n.dc24', x: 0, y: 0 },
+        { id: 'PL1', type: 'generic.pilot-lamp.dc24v', x: 0, y: 0 },
+      ],
+      wires: [W('W1', 'PS1.+V1', 'CR1.5', '1'), W('W2', 'CR1.9', 'PL1.X1', '2'), W('W3', 'PL1.X2', 'PS1.-V1', 'N')],
+    };
+    const s: Schematic = { sheets: [{ id: 'D1', name: '制御回路', rails: { supply: 'PS1.+V1', common: 'PS1.-V1' }, items: [] }] };
+    const r = autoLayout(buildSchematic({ ...d, schematic: s }, getDeviceDefinition), s, 'D1', paperOf(s));
+    const items = new Map(r.schematic.sheets[0].items.map((i) => [i.element, i]));
+    const contact = items.get('CR1:9-1-5');
+    expect(contact).toMatchObject({ rotation: 180, y: row(1) });
+    expect(items.get('PL1:X1-X2')).toMatchObject({ y: row(1) });
+    // 回した記号の左端が、段の始まり（x = 60）にくる
+    const out = buildSchematic({ ...d, schematic: r.schematic }, getDeviceDefinition).doc.sheets[0];
+    const ins = out.inserts.find((i) => i.element === 'CR1:9-1-5')!;
+    expect(ins.rotation).toBe(180);
+    expect(contact!.x).toBeGreaterThan(60);
+  });
+
+  it('主回路: 6 本出しの電動機は、巻線の始まりを上・終わりを下に出す記号で、スター用・デルタ用の接触器も並ぶ', () => {
+    const { r, items, d } = layout({ sheets: [{ id: 'D1', name: '主回路', items: [] }] });
+    const motor = [...items.keys()].find((k) => k.startsWith('M3:'));
+    expect(motor).toBe('M3:U1-V1-W1-U2-V2-W2');
+    for (const id of ['MCCB3:main', 'MC6:main', 'MC7:main', 'MC8:main', 'THR3:main']) expect(items.get(id), id).toBeDefined();
+    expect(items.get(motor!)!.y).toBeGreaterThan(items.get('THR3:main')!.y);
+    const out = buildSchematic(d, getDeviceDefinition).doc.sheets[0];
+    expect(out.inserts.find((i) => i.element === motor)?.symbol).toBe('motor-6p-v');
+    expect(r.placed).toBe(9);
   });
 });

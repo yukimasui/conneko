@@ -3,7 +3,7 @@ import { OUTPUT_PARAM, leadPins, outName, roundConnector, roundMale, sensorOutpu
 
 /**
  * SICK 小形光電センサ W12-3 の背景抑制形（BGS）WTB12-3P2431（PNP）/ WTB12-3N2431（NPN）、M12 4 ピンのコネクタ。
- * 出力形式は params の output で選ぶ。
+ * 出力形式はパラメータの output で選ぶ。
  *
  * 出典: SICK データシート WTB12-3P2431（1041411）・WL12-3P2431（1041436）・WTF12-3P2431（1041404）、SICK の製品ページ
  * - 検出距離 20〜350mm（背景抑制）、電源 DC10〜30V、消費電流 45mA、出力電流 100mA 以下、応答時間 330µs 以下、ライト / ダーク ON
@@ -63,7 +63,7 @@ const def: DeviceDefinition = {
   maker: 'SICK',
   category: 'sensor',
   description:
-    'SICK の小形光電センサ W12-3 の背景抑制形 WTB12-3P2431（PNP）/ WTB12-3N2431（NPN）。検出距離 20〜350mm で、背景の影響を受けにくい。出力形式は params の output で選ぶ。' +
+    'SICK の小形光電センサ W12-3 の背景抑制形 WTB12-3P2431（PNP）/ WTB12-3N2431（NPN）。検出距離 20〜350mm で、背景の影響を受けにくい。出力形式はパラメータの output で選ぶ。' +
     '電源 DC10〜30V、消費電流 45mA、出力電流 100mA 以下、応答時間 330µs 以下。M12 4 ピンのコネクタ（ピン 1 茶 +V、2 白 Q̄、3 青 0V、4 黒 Q）で、センサーケーブル（generic.m12-4p-cable など）でつなぐ。' +
     '出力は相補出力で、黒 Q が検出（入光）で ON、白 Q̄ がその反対（遮光で ON。割付けは推定）。ふつうは黒だけを PLC の入力へつなぐ。' +
     'PNP は PLC 入力の COM を 0V（マイナスコモン）、NPN は COM を +24V（プラスコモン）にする。',

@@ -62,7 +62,7 @@ const def: DeviceDefinition = {
   maker: 'KEYENCE',
   category: 'sensor',
   description:
-    'KEYENCE の CMOS レーザアプリセンサ IL シリーズのアンプ IL-1000（DIN レール取付・親機）。センサヘッド（IL-030 / IL-065 / IL-100 / IL-300 など）は別売。判定出力 HIGH（黒）・LOW（白）・GO（灰）とアラーム出力（緑）は NPN/PNP 切換式のオープンコレクタ（params の output）で PLC の入力へ、アナログ出力（±5V / 1〜5V / 0〜5V / 4〜20mA を選択。params の analog）は水色の同軸ケーブル（橙 = +、シールド = GND）から PLC のアナログ入力ユニットへつなぐ。外部入力は桃（ゼロシフト）・黄（リセット）・桃/紫（タイミング）・紫（未使用）で、NPN 設定では 0V と、PNP 設定では +V と短絡して入力する（無電圧入力）。電源 DC10〜30V、消費電力 2.3W 以下（30V 時 77mA）。',
+    'KEYENCE の CMOS レーザアプリセンサ IL シリーズのアンプ IL-1000（DIN レール取付・親機）。センサヘッド（IL-030 / IL-065 / IL-100 / IL-300 など）は別売。判定出力 HIGH（黒）・LOW（白）・GO（灰）とアラーム出力（緑）は NPN/PNP 切換式のオープンコレクタ（パラメータの output）で PLC の入力へ、アナログ出力（±5V / 1〜5V / 0〜5V / 4〜20mA を選択。パラメータの analog）は水色の同軸ケーブル（橙 = +、シールド = GND）から PLC のアナログ入力ユニットへつなぐ。外部入力は桃（ゼロシフト）・黄（リセット）・桃/紫（タイミング）・紫（未使用）で、NPN 設定では 0V と、PNP 設定では +V と短絡して入力する（無電圧入力）。電源 DC10〜30V、消費電力 2.3W 以下（30V 時 77mA）。',
   labelPrefix: 'DS',
   width: W,
   height: H,
