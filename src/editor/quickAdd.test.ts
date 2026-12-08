@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deviceFamilies } from '../devices/families';
 import { getDeviceDefinition } from '../devices/registry';
-import { DEVICES_BEFORE_EXTRAS, MORE_SECTION, POPULAR_FAMILIES, POPULAR_SECTION, RECENT_SECTION, RESULT_SECTION, contextDefaults, groupRows, placeDefault, quickAddRows, searchExtras, variantRows, type QuickExtra } from './quickAdd';
+import { DEVICES_BEFORE_EXTRAS, MORE_SECTION, POPULAR_FAMILIES, POPULAR_SECTION, RECENT_SECTION, RESULT_SECTION, contextDefaults, groupRows, placeDefault, quickAddRows, ratingOf, searchExtras, variantRows, type QuickExtra } from './quickAdd';
 import { rememberType, type PlaceMemory } from './placeMemory';
 
 const base = { families: deviceFamilies, last: {}, recent: [] as string[], hint: {} as Record<string, string> };
@@ -136,5 +136,51 @@ describe('置いたときの記憶', () => {
     expect(next.recent).toEqual([t, 'a', 'b']);
     expect(next.last.mc).toBe(t);
     expect(rememberType(next, 'a').recent).toEqual(['a', t, 'b']);
+  });
+});
+
+describe('電流を足して探す（「ブレーカー 50A」）', () => {
+  it('その電流を選べる機種を、その定格で置く（既定の機種が合わなければ、その電流にいちばん近い機種）', () => {
+    const r = first('ブレーカー 50A');
+    expect(r?.family.id).toBe('mccb');
+    expect(r?.def.type).toBe('mitsubishi.nf63-cv.3p');
+    expect(r?.params).toEqual({ ratedCurrent: 50 });
+    expect(r?.rating).toBe('50A');
+    // 既定の機種で選べる電流は、既定の機種のまま
+    const small = first('ブレーカー 20A');
+    expect(small?.def.type).toBe(deviceFamilies.find((f) => f.id === 'mccb')!.defaultType);
+    expect(small?.params).toEqual({ ratedCurrent: 20 });
+  });
+
+  it('電流を打たなければ、パラメータは付けない', () => {
+    const r = first('ブレーカー');
+    expect(r?.params).toBeUndefined();
+    expect(r?.rating).toBeUndefined();
+  });
+
+  it('電磁接触器は、主接点の定格がその電流以上の機種（パラメータは付けず、定格を表示する）', () => {
+    const r = first('電磁接触器 50A');
+    expect(r?.def.type).toBe('mitsubishi.s-t50.ac200v');
+    expect(r?.params).toBeUndefined();
+    expect(r?.rating).toBe('主接点 50A');
+  });
+
+  it('その電流を選べる機種のないファミリーは出さない。電流だけでも探せる', () => {
+    const rows = quickAddRows({ ...base, query: 'サーキットプロテクタ 300A' });
+    expect(rows.some((x) => x.kind === 'device' && x.family.id === 'cp')).toBe(false);
+    const only = quickAddRows({ ...base, query: '50A' });
+    expect(only.length).toBeGreaterThan(1);
+    expect(only.every((x) => x.kind !== 'device' || x.rating !== undefined)).toBe(true);
+    // よく使うもの（漏電ブレーカー・ノーヒューズブレーカー）から
+    expect(only[0].kind === 'device' && only[0].family.id).toBe('elb');
+  });
+
+  it('機種の一覧（→）も、その電流を選べる機種だけにする', () => {
+    const mccb = deviceFamilies.find((f) => f.id === 'mccb')!;
+    const list = variantRows(mccb, '100A');
+    expect(list.length).toBeGreaterThan(0);
+    expect(list.length).toBeLessThan(mccb.members.length);
+    expect(list.some((d) => d.type === 'mitsubishi.nf32-sv.3p')).toBe(false);
+    expect(ratingOf(list[0], '100A')).toMatchObject({ params: { ratedCurrent: 100 }, rating: '100A', ampWord: '100A' });
   });
 });

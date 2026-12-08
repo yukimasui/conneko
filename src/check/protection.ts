@@ -73,7 +73,8 @@ export function computeProtection(m: Model): Map<string, number> {
     if (by) sources.set(k, by);
     else sources.delete(k);
     for (const e of adj.get(k) ?? []) {
-      const lower = e.protects !== undefined && e.protects < prot;
+      // 定格が同じ保護機器が続くときは、負荷に近い方（あとで通る方）の名前で言う
+      const lower = e.protects !== undefined && e.protects <= prot;
       queue.push([e.to, lower ? e.protects! : prot, lower ? e.device : by]);
     }
   }

@@ -3,8 +3,9 @@
  * 機器の検索はパレットと同じ searchEntries（通称・略号の言い換えつき）を使う。
  */
 import type { DeviceFamily } from '../devices/families';
+import { ampLabel, ampParams, fitsAmp, pickForAmp, splitAmp } from '../devices/rating';
 import { resolveDevice } from '../devices/resolve';
-import type { DeviceDefinition } from '../devices/types';
+import type { DeviceDefinition, ParamValues } from '../devices/types';
 import { norm, score, searchEntries, type Entry } from './paletteSearch';
 
 /**
@@ -33,6 +34,10 @@ export type QuickRow =
       def: DeviceDefinition;
       /** 型式で検索に合った機種（行に「型式で一致」と分かるよう出す） */
       hit?: DeviceDefinition;
+      /** 「50A」のように電流を打ったとき、置く機器に付けるパラメータ（定格電流 = 50 など） */
+      params?: ParamValues;
+      /** 電流で選んだことが分かる表示（「50A」「主接点 50A」） */
+      rating?: string;
     }
   | { kind: 'extra'; key: string; section: string; extra: QuickExtra };
 
@@ -129,10 +134,12 @@ interface RowsOptions {
  * - 何も打っていないとき: 最近使った機器（その機種）と、よく使うファミリー（前に選んだ機種）
  * - 打ったとき: 合う機器（パレットの一覧に出さない装着用の部品は後ろ）と、合う追加の候補（見出しごと）。
  *   機器が多いときは、先頭の数件 → 追加の候補 → 残りの機器の順にする（先頭は機器のままなので、Enter で置くものは変わらない）
+ * - 「ブレーカー 50A」のように電流を足したとき: その電流を選べる機種だけにして、その電流（定格電流 = 50 など）で置く。
+ *   前に選んだ機種・既定が合わなければ、その電流にいちばん近い機種にする（コマンドの `devices ブレーカー 50A` と同じ絞り方）
  */
 export function quickAddRows({ query, families, last, hint = {}, recent, extras = [], limit = 30 }: RowsOptions): QuickRow[] {
-  const words = splitWords(query);
-  if (!words.length) {
+  const { amp, words } = splitAmp(splitWords(query));
+  if (!words.length && amp === undefined) {
     const rows: QuickRow[] = [];
     const seen = new Set<string>();
     for (const type of recent) {
@@ -150,8 +157,19 @@ export function quickAddRows({ query, families, last, hint = {}, recent, extras 
     }
     return rows;
   }
-  const entries: Entry[] = families.map((family) => ({ family, members: family.members, def: placeDefault(family, last, hint) }));
-  const found = searchEntries(entries, words);
+  const entries: Entry[] = families.flatMap((family) => {
+    const prefer = placeDefault(family, last, hint);
+    if (amp === undefined) return [{ family, members: family.members, def: prefer }];
+    const members = family.members.filter((d) => fitsAmp(d, amp));
+    const def = pickForAmp(members, amp, prefer);
+    return def ? [{ family, members, def }] : [];
+  });
+  // 電流だけを打ったとき（「50A」）は、その電流を選べる機器を、よく使うものから出す
+  const popular = (e: Entry) => {
+    const i = POPULAR_FAMILIES.indexOf(e.family.id);
+    return i < 0 ? POPULAR_FAMILIES.length : i;
+  };
+  const found = words.length ? searchEntries(entries, words) : [...entries].sort((a, b) => popular(a) - popular(b));
   // 装着用の部品（PLC の増設ユニットなど）は、単独で置くことが少ないので後ろに回す
   const ordered = [...found.filter((e) => !e.family.hidden), ...found.filter((e) => e.family.hidden)].slice(0, limit);
   const hits = searchExtras(extras, words);
@@ -164,6 +182,8 @@ export function quickAddRows({ query, families, last, hint = {}, recent, extras 
     family: e.family,
     def: e.def,
     ...(e.hit ? { hit: e.hit } : {}),
+    ...(ampParams(e.def, amp) ? { params: ampParams(e.def, amp) } : {}),
+    ...(ampLabel(e.def, amp) ? { rating: ampLabel(e.def, amp) } : {}),
   });
   const rows: QuickRow[] = ordered.slice(0, head).map((e) => deviceRow(e, RESULT_SECTION));
   // 見出しが続くよう、追加の候補は見出しの出てきた順にまとめる（見出しの中は合う順）
@@ -176,16 +196,24 @@ export function quickAddRows({ query, families, last, hint = {}, recent, extras 
 }
 
 /**
- * ファミリーの機種の一覧（→ で開く）。打った語で絞り込み、合う度合いの高い順（同じなら型式順）に並べる
+ * ファミリーの機種の一覧（→ で開く）。打った語で絞り込み、合う度合いの高い順（同じなら型式順）に並べる。
+ * 電流（「50A」）を打ったときは、その電流を選べる機種だけにする
  */
 export function variantRows(family: DeviceFamily, query: string): DeviceDefinition[] {
-  const words = splitWords(query);
-  if (!words.length) return family.members;
-  return family.members
+  const { amp, words } = splitAmp(splitWords(query));
+  const members = family.members.filter((d) => fitsAmp(d, amp));
+  if (!words.length) return members;
+  return members
     .map((d, i) => ({ d, s: score(d, family, words), i }))
     .filter((x) => x.s > 0)
     .sort((a, b) => b.s - a.s || a.i - b.i)
     .map((x) => x.d);
+}
+
+/** 打った語に電流（「50A」）があるとき、その機種を置くときに付けるパラメータと、その表示。なければどちらも undefined */
+export function ratingOf(def: DeviceDefinition, query: string): { params?: ParamValues; rating?: string; ampWord?: string } {
+  const { amp, ampWord } = splitAmp(splitWords(query));
+  return { params: ampParams(def, amp), rating: ampLabel(def, amp), ampWord };
 }
 
 /** 見出しごとにまとめる（行の順は保つ） */

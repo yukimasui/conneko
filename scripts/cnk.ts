@@ -23,8 +23,8 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadLogic, loadName, logicReport } from '../src/check/logic';
-import { SETTING_RANGE } from '../src/check/protection';
+import { loadLogic, loadName, logicReport, windingsOf } from '../src/check/logic';
+import { isAdjustableOverload, SETTING_RANGE } from '../src/check/protection';
 import { createSimulator, MODE_NAMES, operate, safetyHints, startSession, type SimAction, type SimControl, type SimSession } from '../src/check/simulate';
 import { coilSurgeSuppressed, hasInductiveCoil } from '../src/devices/surge';
 import { buildModel, key, UnionFind, type Model } from '../src/check/model';
@@ -33,6 +33,7 @@ import { TERMINATIONS } from '../src/data/terminations';
 import { TUBE_COLORS, TUBE_ODS, TUBE_TYPES } from '../src/data/tubes';
 import { WIRE_COLORS, WIRE_TYPES } from '../src/data/wires';
 import { buildFamilies } from '../src/devices/familyRules';
+import { ampParam, ampPick, fitsAmp, mainRating, splitAmp } from '../src/devices/rating';
 import { resolveDevice } from '../src/devices/resolve';
 import type { DeviceDefinition, ParamValues } from '../src/devices/types';
 import { CATEGORY_NAMES, score, searchEntries, type Entry } from '../src/editor/paletteSearch';
@@ -88,7 +89,7 @@ const USAGE = `使い方: npm run cnk -- <コマンド> …
   nets <ファイル> [機器名.端子] [--through] [--closed] [--pins]  同じ電位でつながる端子のまとまり（--closed は接点を閉じたとして、直列の先まで）
   logic <ファイル> [機器名]   動きの読み返し（コイル・表示灯・電磁弁・モーターごとに、どの接点・出力が閉じたときに電圧がかかるか）
   sim <ファイル> [操作 …]     動かして確かめる（操作を順に行い、そのたびに電圧がかかるものを出す。操作を書かなければ、操作できるものの一覧）
-                              操作: PB2（押して離す。押しボタン以外は入・切の切り替え）、+PB2（押したまま・ON）、-PB2（離す・OFF）、SS1=位置、TR1（タイマーの時間がたつ）
+                              操作: PB2（押して離す。押しボタン以外は入・切の切り替え）、+PB2（押したまま・ON）、-PB2（離す・OFF）、COS1=2（切り換えスイッチを位置 2 にする。機器名=位置）、TR1（タイマーの時間がたつ）
   templates / template <id>   回路テンプレート（よくある回路の見本）の一覧 / ソース。書き方の手本になる
 ファイル名の代わりに - と書くと標準入力から読む（check・build・print）。詳しくは scripts/cnk.ts の先頭と docs/wiring-language.md`;
 
@@ -328,7 +329,10 @@ const commands: Record<string, () => void> = {
       return;
     }
     const entries: Entry[] = buildFamilies(defs).map((family) => ({ family, members: family.members, def: family.members.find((m) => m.type === family.defaultType) ?? family.members[0] }));
-    const words = rest.map((w) => w.toLowerCase());
+    // 「50A」のような語は、定格で絞る（単位が A の数値のパラメータ＝定格電流・ヒーター呼びなどで、その値を選べる機種だけ。
+    // パラメータのない電磁接触器は、主接点の定格がその値以上の機種）。アプリの検索と同じ処理（src/devices/rating.ts）
+    const { amp, words: plain } = splitAmp(rest);
+    const words = plain.map((w) => w.toLowerCase());
     // 種別（keyence.pz-g41 や pz-g41）や型式に完全一致する機種は、検索の点数にかかわらず先頭に出す
     const query = words.join('');
     // 2: 種別（そのもの、またはメーカー名を除いたもの）、1: 型式（型式全体、または / などで区切った 1 つ）が完全に一致
@@ -339,7 +343,9 @@ const commands: Record<string, () => void> = {
       // 2 文字以下の語（CR・MC など）は略号。型式の中の 1 語（サージキラーの「CR」）に合っても、型式で引いたとはみなさない
       return is(d.model) || (query.length > 2 && d.model.split(/[\s/／,、]+/).some(is)) ? 1 : 0;
     };
-    const results = searchEntries(entries, words)
+    const results = (words.length ? searchEntries(entries, words) : entries.filter((e) => !e.family.hidden))
+      // 定格で絞るときは、その定格を選べる機種のあるファミリーだけ
+      .filter((e) => e.family.members.some((d) => fitsAmp(d, amp) && (amp === undefined || !words.length || score(d, e.family, words) > 0)))
       .map((e, i) => ({ e, i, exact: Math.max(...e.family.members.map(exactOf)) }))
       .sort((a, b) => b.exact - a.exact || a.i - b.i)
       .map((x) => x.e);
@@ -347,6 +353,13 @@ const commands: Record<string, () => void> = {
     const groundHint = () => {
       if (words.some((w) => /接地|アース|^pe$|ground|earth/.test(w))) console.log('  接地は、電源（受電）の PE 端子へ電線でつなぎます（例: PS1.PE -- M1.E  green 2sq）。接地用の機器を置かなくても書けます。接地線が多いときは、接地の端子台（phoenix.pt-2.5-pe）で中継します。');
     };
+    if (!results.length && amp !== undefined && (words.length ? searchEntries(entries, words) : entries).length) {
+      // 語には合うが、その定格を選べる機種がない: 選べる範囲を出す
+      const found = (words.length ? searchEntries(entries, words) : entries).flatMap((e) => e.family.members).flatMap((d) => (ampParam(d) ? [ampParam(d)!.values] : []));
+      const max = Math.max(0, ...found.flat());
+      console.log(`「${rest.join(' ')}」: ${amp}A を選べる機種はありません${found.length ? `（この語に合う機種で選べるのは ${Math.min(...found.flat())}〜${max}A）` : '（この語に合う機種には、電流で選ぶパラメータがありません）'}。`);
+      return;
+    }
     if (!results.length) {
       // 語は「すべてに合う」で絞り込む。合うものがなければ、1 語ずつの結果を出して手がかりにする
       console.log(words.length > 1 ? `「${rest.join(' ')}」のすべてに合う機器はありません（複数の語は絞り込みです）。1 語ずつ探すと:` : `「${rest[0]}」に合う機器はありません。機器の呼び名（下の一覧）・型式・メーカー名で探せます。`);
@@ -371,7 +384,9 @@ const commands: Record<string, () => void> = {
     }
     const shown = all ? results : results.slice(0, MAX_FAMILIES);
     const paramsText = (d: DeviceDefinition) => {
-      const ps = (d.params ?? []).map((p) => `${p.key}=${p.default}`);
+      // 定格で絞ったときは、その定格（以上でいちばん小さい選択肢）を書いた形で出す
+      const pick = ampPick(d, amp);
+      const ps = (d.params ?? []).map((p) => `${p.key}=${pick?.key === p.key ? pick.value : p.default}`);
       // そのまま宣言に書ける形（種別の後ろに括弧）で出す
       return ps.length ? `(${ps.slice(0, 6).join(', ')}${ps.length > 6 ? ', …' : ''})` : '';
     };
@@ -379,7 +394,10 @@ const commands: Record<string, () => void> = {
     const rangeText = (d: DeviceDefinition) => {
       const ranges = (d.params ?? []).flatMap((p) => {
         const nums = p.options.map((o) => o.value).filter((v): v is number => typeof v === 'number');
-        return p.input !== 'text' && nums.length >= 3 && nums.length === p.options.length ? [`${p.key} ${Math.min(...nums)}〜${Math.max(...nums)}${p.unit ?? ''}`] : [];
+        if (p.input === 'text' || nums.length < 3 || nums.length !== p.options.length) return [];
+        // ヒーター呼び: 呼びの値の幅だけ見ると、整定できる電流の上限（呼びのおおよそ 1.2 倍）を小さく読み違える
+        const upTo = p.key === 'heater' && isAdjustableOverload(d) ? `。整定できるのは ${Math.round(Math.max(...nums) * SETTING_RANGE.max * 10) / 10}A まで` : '';
+        return [`${p.key} ${Math.min(...nums)}〜${Math.max(...nums)}${p.unit ?? ''}${upTo}`];
       });
       return ranges.length ? `  [${ranges.slice(0, 2).join('、')}]` : '';
     };
@@ -403,6 +421,10 @@ const commands: Record<string, () => void> = {
       const fit = d.protectionCurrent === undefined ? fitsOf.get(`${d.maker}|${d.model.split(/\s/)[0]}`) : undefined;
       return fit?.length ? `  [合うサーマルリレー: ${fit.join('・')}]` : '';
     };
+    const mainText = (d: DeviceDefinition) => {
+      const a = mainRating(d);
+      return a === undefined ? '' : `  [主接点 ${a}A（AC-3）]`;
+    };
     const leadOf = (f: Entry['family'], d: DeviceDefinition) => {
       const i = f.lead.indexOf(d.type);
       return i < 0 ? f.lead.length : i;
@@ -411,13 +433,21 @@ const commands: Record<string, () => void> = {
       const f = e.family;
       // 合った機種（置く機種を先頭に。ほかは検索語に合う度合いの順）
       const hits = f.members
-        .map((d) => ({ d, s: score(d, f, words) }))
-        .filter((x) => x.s > 0)
+        .map((d) => ({ d, s: words.length ? score(d, f, words) : 1 }))
+        .filter((x) => x.s > 0 && fitsAmp(x.d, amp))
         // 並び: 型式がそのまま合った機種、語によく合う機種（「出力」と打ったときの出力ユニットなど）、置く機種、その次に出すと決めた機種（lead）
-        .sort((a, b) => exactOf(b.d) - exactOf(a.d) || b.s - a.s || Number(b.d.type === e.def.type) - Number(a.d.type === e.def.type) || leadOf(f, a.d) - leadOf(f, b.d));
+        .sort(
+          (a, b) =>
+            exactOf(b.d) - exactOf(a.d) ||
+            // 定格で絞ったときは、主接点の定格の小さい（その定格にいちばん近い）機種から
+            (amp === undefined ? 0 : (mainRating(a.d) ?? 0) - (mainRating(b.d) ?? 0)) ||
+            b.s - a.s ||
+            Number(b.d.type === e.def.type) - Number(a.d.type === e.def.type) ||
+            leadOf(f, a.d) - leadOf(f, b.d),
+        );
       const list = all ? hits : hits.slice(0, MAX_MEMBERS);
       console.log(`${f.name}（${CATEGORY_NAMES[f.category]}${f.hidden ? '。パレットには出ない' : ''}）`);
-      for (const { d } of list) console.log(`  ${d.type}${paramsText(d)}  ${d.name} ${d.model}${rangeText(d)}${contactText(d)}${pairText(d)}`);
+      for (const { d } of list) console.log(`  ${d.type}${paramsText(d)}  ${d.name} ${d.model}${rangeText(d)}${contactText(d)}${mainText(d)}${pairText(d)}`);
       if (hits.length > list.length) {
         // 絞り込みの観点（入力・出力など）があれば、その内訳を添える（語に足すと、その機種が先に出る）
         const facet = f.facets.find((x) => x.label !== 'メーカー');
@@ -429,7 +459,12 @@ const commands: Record<string, () => void> = {
           }
         }
         const breakdown = facet && counts.size > 1 && counts.size <= 6 ? `。${facet.label}で分けると: ${[...counts].map(([v, n]) => `${v} ${n}`).join('・')}（この語を足しても絞れます）` : '';
-        console.log(`  … ほか ${hits.length - list.length} 機種（--all で全部。型式を語に足すと絞れます${breakdown}）`);
+        // 省いた機種のほうが定格の大きいとき（NF125-SV など）は、そのことと、定格での絞り方を添える
+        const maxOf = (ds: DeviceDefinition[]) => Math.max(0, ...ds.flatMap((d) => ampParam(d)?.values ?? []));
+        const shownMax = maxOf(list.map((x) => x.d));
+        const hiddenMax = maxOf(hits.slice(list.length).map((x) => x.d));
+        const bigger = amp === undefined && shownMax > 0 && hiddenMax > shownMax ? `。${hiddenMax}A までの機種があります。定格で絞るには、語に電流を足します（例: devices ${rest.join(' ')} ${Math.min(hiddenMax, shownMax * 2)}A）` : '';
+        console.log(`  … ほか ${hits.length - list.length} 機種（--all で全部。型式を語に足すと絞れます${breakdown}${bigger}）`);
       }
     }
     console.log(`${results.length} 種類${results.length > shown.length ? `（上位 ${shown.length} 種類を表示。--all で全部）` : ''}`);
@@ -477,7 +512,18 @@ const commands: Record<string, () => void> = {
         : values.length
           ? `例: ${values[Math.floor(values.length / 2)]} なら、定格 ${range(values[Math.floor(values.length / 2)])} の電動機`
           : '';
-      console.log(`  ※ heater（ヒーター呼び）は、つなぐ電動機の定格電流が「呼びのおおよそ 0.8〜1.2 倍」に入るものを選びます（定格電流にいちばん近い呼び。${example}${example ? '。' : ''}合わないと警告 overload-setting）`);
+      console.log(`  ※ heater（ヒーター呼び）は、つなぐ電動機の定格電流が「呼びのおおよそ 0.8〜1.2 倍」に入るものを選びます（定格電流にいちばん近い呼び。${example}${example ? '。' : ''}合わないと警告 overload-setting。スターデルタ始動で、巻線 1 つ分の電流しか流れない位置（デルタ用の電磁接触器を分岐のブレーカーの二次側から取り、サーマルリレーを主の電磁接触器の二次側に入れる形）では、定格電流の 1/√3（0.58 倍）で選びます。デルタ用へ分かれる前の位置に入れるときは、定格電流そのままで選びます。例: 29A のモーターなら 16.7A が整定できる範囲に入る呼び）`);
+    }
+    // 6 本出しの電動機: スターデルタ始動で組む機器の電流（定格電流ごとの早見）
+    {
+      const rated = windingsOf(def).length ? ampParam(def) : undefined;
+      if (rated) {
+        const r1 = (v: number) => Math.round(v * 10) / 10;
+        console.log('  ※ スターデルタ始動での機器の選び方（デルタ用の電磁接触器の一次側を、分岐のブレーカーの二次側から取る形。回路テンプレート star-delta-starter と同じ形）:');
+        console.log('      定格電流 → 主・デルタ用の電磁接触器とサーマルリレーに流れる電流（1/√3） ／ スター用の電磁接触器（1/3） ／ 分岐のブレーカーの目安（1.5〜2 倍）');
+        for (const v of rated.values) console.log(`      ${String(v).padStart(5)}A → ${r1(v / Math.sqrt(3))}A ／ ${r1(v / 3)}A ／ ${Math.ceil(v * 1.5)}〜${Math.floor(v * 2)}A`);
+        console.log('      この電流に合う機器は、語に電流を足して探せます（例: devices 電磁接触器 25A、devices サーマル 24A、devices ブレーカー 63A）。サーマルリレーは、ヒーター呼びの 0.8〜1.2 倍に入れば合います');
+      }
     }
     // DC のコイルのサージ吸収素子（内蔵かどうか。内蔵でなければ、接点・出力で切るときに外付けのサージキラーが要る）
     {
@@ -527,10 +573,27 @@ const commands: Record<string, () => void> = {
       for (const l of contacts.slice(0, 40)) {
         const by = l.actor ? `${loads.find((x) => x.id === l.actor)?.label ?? l.actor}で動く（この機器のコイルでは動かない）` : l.safetyContact ? '機器の外のもので開く' : l.positions ? `位置 ${l.positions.join('・')} で閉じる` : '';
         // 切り換えスイッチの接点は、どの位置で閉じるかだけを言う（a 接点・b 接点の別は、端子の説明にある）
-        const kind = l.positions ? '切り換えの接点' : l.switch === 'NO' ? 'a 接点（動作で閉じる）' : 'b 接点（動作で開く）';
+        const kind = l.positions
+          ? '切り換えの接点'
+          : l.timed === 'on-delay'
+            ? l.switch === 'NO'
+              ? '限時 a 接点（電圧がかかってから、時間がたつと閉じる）'
+              : '限時 b 接点（電圧がかかってから、時間がたつと開く）'
+            : l.switch === 'NO'
+              ? 'a 接点（動作で閉じる）'
+              : 'b 接点（動作で開く）';
         console.log(`    ${`${l.from} – ${l.to}`.padEnd(14)} ${kind}${by ? `  ${by}` : ''}`);
       }
       if (contacts.length > 40) console.log(`    … ほか ${contacts.length - 40} 組`);
+      // タイマー: 配線チェック・sim での扱い（どのモードとして動かすか、時間がたったことにする書き方）
+      if (contacts.some((l) => l.timed === 'on-delay')) {
+        const start = r.terminals.find((t) => /スタート入力/.test(t.note ?? ''));
+        console.log(
+          `  ※ タイマーは、オンディレー（電源の端子に電圧がかかってから、設定の時間がたつと限時接点が切り換わる。電圧が切れると、すぐ戻る）として扱います` +
+            `${start ? `。スタート入力 ${start.id} はつながなくてかまいません（電源を入れたときから時間を数えるモードで使う）` : ''}。` +
+            `動かして確かめるとき（sim）は、機器名だけを書くと、時間がたったことにします（例: ${def.labelPrefix}1）`,
+        );
+      }
       // 切り換えスイッチ: 位置の並びと、はじめの位置（sim で選ぶときの書き方も）
       const all = def.schematic?.positions;
       if (all?.length && contacts.some((l) => l.positions)) {
@@ -822,6 +885,15 @@ const commands: Record<string, () => void> = {
                 ? `${c.label}（時間がたつ）`
                 : `+${c.kind === 'trip' ? c.device : c.label}（${c.onText.replace(/^[をが]\s?/, '')}）  -${c.kind === 'trip' ? c.device : c.label}（${c.offText.replace(/^[をが]\s?/, '')}）`;
         console.log(`  ${KIND[c.kind]}: ${how}${c.note ? `   … ${c.note}` : ''}`);
+        // 切り換えスイッチは、位置ごとに閉じる接点（端子の組）を添える（位置の名前だけでは、どの接点が閉じるか分からないため）
+        if (c.kind === 'selector') {
+          const links = m.devices.get(c.device)?.r.links.filter((l) => l.positions?.length) ?? [];
+          const closed = c.positions!.map((x) => {
+            const pairs = links.filter((l) => l.positions!.includes(x)).map((l) => `${l.from}–${l.to}`);
+            return `位置 ${x}: ${pairs.length ? `${pairs.join('・')} が閉じる` : 'どの接点も閉じない（切）'}`;
+          });
+          console.log(`      ${closed.join('、')}`);
+        }
       }
       console.log('はじめ（何も操作していない）:');
       now(session);

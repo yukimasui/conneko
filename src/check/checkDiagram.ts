@@ -33,9 +33,8 @@ import {
   type Model,
   type Push,
   type Severity,
-  type SwitchLink,
 } from './model';
-import { checkBreakerCapacity, computeProtection, protectionSourceOf } from './protection';
+import { checkBreakerCapacity, computeProtection, protectionRating, protectionSourceOf } from './protection';
 import { checkBehaviour } from './behaviour';
 import { checkLoadLogic, loadLogic, windingsOf } from './logic';
 import { checkMotorControl } from './motorControl';
@@ -43,6 +42,7 @@ import { checkSafety } from './safety';
 import { checkSignals } from './signals';
 import { checkInterlocks, checkSwitchStates } from './states';
 import { checkIoWireNo, checkUnwiredDevices, checkWireNoMismatch } from './wiring';
+import { SHARE_FACTOR, windingShares } from './windingShare';
 import { wireName } from './wireName';
 
 export type { CheckIssue, Severity } from './model';
@@ -90,8 +90,13 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
   const logic = loadLogic(m);
   checkMotorControl(m, push, safetyDriven, logic);
   // サーマルリレーの整定が合わないと言った電動機には、同じ原因の overload（上流の保護電流を超える）を重ねない
-  const mismatched = new Set(issues.filter((i) => i.rule === 'overload-setting').flatMap((i) => i.devices));
-  for (let i = issues.length - 1; i >= 0; i--) if (issues[i].rule === 'overload' && issues[i].devices.length === 1 && issues[i].key === `overload:${issues[i].devices[0]}` && mismatched.has(issues[i].devices[0])) issues.splice(i, 1);
+  // （6 本出しの電動機の overload は、超えている保護機器を名指しする。それが、整定が合わないと言ったサーマルリレーそのもののときも重ねない）
+  const settings = issues.filter((i) => i.rule === 'overload-setting');
+  const mismatched = new Set(settings.flatMap((i) => i.devices));
+  const sameCause = (i: CheckIssue) =>
+    (i.devices.length === 1 && i.key === `overload:${i.devices[0]}` && mismatched.has(i.devices[0])) ||
+    (i.devices.length === 2 && settings.some((x) => x.devices[0] === i.devices[1] && x.devices[1] === i.devices[0]));
+  for (let i = issues.length - 1; i >= 0; i--) if (issues[i].rule === 'overload' && sameCause(issues[i])) issues.splice(i, 1);
   checkLoadLogic(m, push, logic);
   // 同時に入ると短絡する組（interlock-missing）には、片側だけの b 接点の注意を重ねない
   const unlocked = issues.filter((i) => i.rule === 'interlock-missing');
@@ -610,16 +615,34 @@ function checkLoadProtection(m: Model, push: Push, protection: Map<string, numbe
     // 端子に loadCurrent を書いた別の回路（電磁ブレーキなど）は、その端子の保護と比べる
     const main = powered.filter((t) => t.loadCurrent === undefined);
     const full = loadCurrentOf(m, m.devices.get(device.id)!);
-    // 6 本出しの電動機（スターデルタ始動）: 端子 1 つに流れるのは巻線の電流（定格電流の 1/√3）。
-    // 短絡片で結線を決めたもの（同じ線に巻線の端が 2 つ以上）は、線電流のまま
-    const ends = windingsOf(def).flat().map((t) => m.fixed.find(key(device.id, t)));
-    const perWinding = ends.length > 0 && new Set(ends).size === ends.length;
-    const load = full !== undefined && perWinding ? Math.round((full / Math.sqrt(3)) * 100) / 100 : full;
     const mainWorst = Math.max(...main.map(prot));
-    if (main.length && load !== undefined && load > mainWorst) {
+    if (windingsOf(def).length && full !== undefined) {
+      // 6 本出しの電動機（スターデルタ始動）: 保護機器ごとに、そこを通る電流（2 つの巻線へ分かれる前は線電流、分かれたあとは巻線の電流＝定格の 1/√3）と比べる
+      const shares = windingShares(m);
+      const over: { id: string; rating: number; load: number; winding: boolean }[] = [];
+      for (const p of m.devices.values()) {
+        const rating = protectionRating(p.def, p.device.params);
+        if (rating === undefined) continue;
+        for (const l of p.r.links) {
+          if (!l.protects) continue;
+          const cut = { a: key(p.device.id, l.from), b: key(p.device.id, l.to) };
+          const share = l.directed ? shares.shareOf(cut, cut.b, device.id) : shares.shareOfEither(cut, device.id);
+          if (!share) continue;
+          const load = Math.round(full * SHARE_FACTOR[share] * 100) / 100;
+          if (load > rating && !over.some((x) => x.id === p.device.id)) over.push({ id: p.device.id, rating, load, winding: share === 'winding' });
+        }
+      }
+      // いちばん大きく超えているものを言う
+      const worst = over.sort((a, b) => b.load / b.rating - a.load / a.rating)[0];
+      if (worst) {
+        const what = worst.winding
+          ? `巻線の電流 ${worst.load}A（定格電流 ${full}A の 1/√3。${worst.id} は巻線の回路に入っています）`
+          : `定格電流 ${full}A（${worst.id} には、2 つの巻線へ分かれる前の線電流が流れます）`;
+        push({ severity: 'warning', rule: 'overload', message: `${device.id}: ${what} が ${worst.id} の保護電流 ${worst.rating}A を超えています（保護機器が動作します）`, devices: [device.id, worst.id], wires: [], key: `overload:${device.id}` });
+      }
+    } else if (main.length && full !== undefined && full > mainWorst) {
       const units = fedUnitLoad(m.bus, device.id, def) > 0 ? '（装着したユニットの消費を含む）' : '';
-      const what = perWinding ? `巻線の電流 ${load}A（定格電流 ${full}A の 1/√3）` : `定格電流${units} ${load}A`;
-      push({ severity: 'warning', rule: 'overload', message: `${device.id}: ${what} が上流の保護電流 ${mainWorst}A を超えています（保護機器が動作します）`, devices: [device.id], wires: [], key: `overload:${device.id}` });
+      push({ severity: 'warning', rule: 'overload', message: `${device.id}: 定格電流${units} ${full}A が上流の保護電流 ${mainWorst}A を超えています（保護機器が動作します）`, devices: [device.id], wires: [], key: `overload:${device.id}` });
     }
     for (const t of powered.filter((x) => x.loadCurrent !== undefined && x.loadCurrent > prot(x))) {
       push({
@@ -717,28 +740,23 @@ function checkContactCurrents(m: Model, push: Push) {
       if (candidates.length === 1) side = candidates[0];
     }
     if (!side) continue;
+    // 6 本出しの電動機（スターデルタ始動）: 接点を通る電流は、2 つの巻線へ分かれる前なら線電流、分かれたあと（巻線の回路）なら定格の 1/√3。
+    // 極どうしを短絡したスター用の電磁接触器は、選定の目安の 1/3（短絡した側ではなく、巻線の端につないだ側の負荷で数える）
+    const shares = windingShares(m);
+    const star = shares.isStar(s.device) && ['line', 'load'].includes(m.terminals.get(s.a)?.terminal.role ?? '');
+    if (star) {
+      const motorSide = [s.a, s.b].find((k) => netLoad(m, k).devices.some((id) => shares.motors.includes(id)));
+      if (motorSide) side = motorSide;
+    }
     const load = netLoad(m, side);
-    // 6 本出しの電動機（スターデルタ始動）の巻線の回路に入る接点: 流れるのは巻線の電流（線電流の 1/√3）。
-    // 反対側の極どうしを短絡したスター用の電磁接触器は、スター結線の線電流（1/3）。
-    // 同じ線にほかの電磁接触器の主接点もつないである（そこから先へ分かれる）ときは、線電流のままで見る
-    const members = m.fixedMembers.get(m.fixed.find(side)) ?? [];
-    const isMain = (x: SwitchLink) => x.link.switch === 'NO' && ['line', 'load'].includes(m.terminals.get(x.a)?.terminal.role ?? '');
-    /** 主接点の片側を、極どうしで短絡してある（スター結線の中性点を作る電磁接触器） */
-    const isStar = (device: string) => {
-      const links = m.switchLinks.filter((x) => x.device === device && isMain(x));
-      return links.length >= 2 && [(x: SwitchLink) => x.a, (x: SwitchLink) => x.b].some((end) => new Set(links.map((x) => m.fixed.find(end(x)))).size === 1);
-    };
-    const star = isStar(s.device);
-    // スター用の電磁接触器は、巻線の回路から分かれる先ではない（スターのあいだだけ、同じ巻線の電流が流れる）
-    const branches = m.switchLinks.some((x) => x.device !== s.device && isMain(x) && [x.a, x.b].some((k) => members.includes(k)) && !isStar(x.device));
     let winding = '';
     for (const id of load.devices) {
-      const info = m.devices.get(id)!;
-      const ends = windingsOf(info.def).flat().filter((t) => members.includes(key(id, t)));
-      if (ends.length !== 1 || (branches && !star)) continue;
-      const full = loadCurrentOf(m, info) ?? 0;
-      load.current = Math.round((load.current - full + full * (star ? 1 / 3 : 1 / Math.sqrt(3))) * 100) / 100;
-      winding = star ? `。${id} はスター結線の電流（定格の 1/3）で数えています` : `。${id} は巻線の電流（定格の 1/√3）で数えています`;
+      if (!shares.motors.includes(id)) continue;
+      const share = star ? 'star' : shares.shareOf({ a: s.a, b: s.b }, side, id);
+      if (!share || share === 'line') continue;
+      const full = loadCurrentOf(m, m.devices.get(id)!) ?? 0;
+      load.current = Math.round((load.current - full + full * SHARE_FACTOR[share]) * 100) / 100;
+      winding = star ? `。${id} は、スター用の電磁接触器の選定の目安（定格電流の 1/3）で数えています` : `。${id} は巻線の電流（定格の 1/√3）で数えています`;
     }
     if (load.current <= rated + 1e-9) continue;
     push({

@@ -10,16 +10,18 @@
  * - run-not-held: 電動機が、押しボタンを押している間だけ動く（自己保持の入れ忘れか、寸動）
  * - contact-race: 押しボタンの a 接点と b 接点の切り換わりの早さで、電動機・電磁弁が動くかどうかが変わる
  * - star-delta-direct: スターデルタ始動の回路なのに、起動すると、スター結線を通らずにデルタ結線で回り始める
- * - star-delta-stuck: スター結線で回り始めるが、どの操作・タイマーでもデルタ結線に切り換わらない
+ * - star-delta-stuck: スター結線で回り始めるが、どの操作・タイマーでもデルタ結線に切り換わらない（切り換えで止まるものも含む）
+ * - star-delta-open-phase: 6 本出しの電動機の、3 つの巻線の一部にしか電圧がかからない（スター用が 2 極しか短絡していない、など）
  * - estop-not-to-plc: PLC の出力で動かしているのに、非常停止の状態が PLC の入力に入っていない
  *
  * 操作するのは、押しボタン（押して離す）・切り換えスイッチの位置・タイマーの時間がたつこと。リミットスイッチ・センサーの検出は操作しない
  * （PLC の出力は、estop-not-to-plc のときだけ、すべて ON にする）。たどる状態の数には上限がある（大きな図面では、見つけられないことがある）。
  * 配線から決まる motorControl.ts の同じ名前のルールが先に言った機器には、重ねて言わない。
  */
-import { isDetector, loadName, type LoadLogic } from './logic';
+import { isDetector, literalOf, loadName, type LoadLogic, type LogicLiteral } from './logic';
 import type { CheckIssue, Model, Push, SwitchLink } from './model';
-import { createSimulator, selectorPath, type SimControl, type SimSnapshot } from './simulate';
+import { wireName } from './wireName';
+import { createSimulator, MODE_NAMES, selectorPath, type SimControl, type SimSnapshot, type WindingMode } from './simulate';
 
 /** たどる状態の数と、接点の状態を求め直す回数の上限 */
 const MAX_NODES = 32;
@@ -122,15 +124,25 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
   // --- スターデルタ始動の順序（6 本出しの電動機の結線が、止まっている → スター → デルタ の順に変わるか） ---
   const windingMotors = new Set(logic.filter((l) => l.windings && l.kind === 'when').map(loadName));
   const modeOf = (snap: SimSnapshot, name: string) => snap.loads.find((l) => l.name === name && l.on)?.mode;
-  /** 止まっている状態から、いきなりデルタ結線で回り始めた（電動機 → そこまでの操作） */
-  const directDelta = new Map<string, string[]>();
-  const sawMode = new Map<string, Set<'star' | 'delta'>>();
-  const noteMode = (before: SimSnapshot, snap: SimSnapshot, path: string[]) => {
+  /** 止まっている状態から、いきなりデルタ結線で回り始めた（電動機 → そこまでの操作・そのとき入ったコイル） */
+  const directDelta = new Map<string, { path: string[]; coils: string[] }>();
+  /** 3 つの巻線の一部にしか電圧がかからない状態になった（電動機 → そこまでの操作・その前の結線） */
+  const openPhase = new Map<string, { path: string[]; from?: WindingMode }>();
+  /** スター結線で回っていて、タイマーの時間がたつと止まった（電動機 → そこまでの操作） */
+  const starThenOff = new Map<string, string[]>();
+  const sawMode = new Map<string, Set<WindingMode>>();
+  const noteMode = (before: SimSnapshot, snap: SimSnapshot, path: string[], timer = false) => {
     for (const name of windingMotors) {
+      const was = modeOf(before, name);
       const now = modeOf(snap, name);
+      if (was === 'star' && !now && timer && snap.stable && !starThenOff.has(name)) starThenOff.set(name, path);
       if (!now) continue;
       sawMode.set(name, (sawMode.get(name) ?? new Set()).add(now));
-      if (now === 'delta' && !modeOf(before, name) && !directDelta.has(name)) directDelta.set(name, path);
+      if (now === 'delta' && !was && !directDelta.has(name)) {
+        const coils = [...snap.state.coils].filter((u) => !before.state.coils.has(u)).map((u) => u.split('[')[0]);
+        directDelta.set(name, { path, coils: [...new Set(coils)].sort() });
+      }
+      if (now === 'partial' && snap.stable && !openPhase.has(name)) openPhase.set(name, { path, ...(was ? { from: was } : {}) });
     }
   };
   const visit = (from: Node, snap: SimSnapshot, positions: Map<string, string>, what: string, switched: boolean) => {
@@ -183,7 +195,7 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
     for (const c of timers) {
       steps++;
       const snap = sim.elapse(c.id, { on: new Set(), positions: x.positions }, x.snap.state);
-      noteMode(x.snap, snap, [...x.path, `${c.label} の時間がたつ`]);
+      noteMode(x.snap, snap, [...x.path, `${c.label} の時間がたつ`], true);
       visit(x, snap, x.positions, `${c.label} の時間がたつ`, false);
     }
   }
@@ -199,28 +211,112 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
       for (const s of m.switchLinks) if (isMain(s)) byDevice.set(s.device, [...(byDevice.get(s.device) ?? []), s]);
       return [...byDevice].filter(([, links]) => links.length >= 2 && [(s: SwitchLink) => [s.a, s.b], (s: SwitchLink) => [s.b, s.a]].some((side) => new Set(links.map((s) => root(side(s)[0]))).size === 1 && links.every((s) => ends.has(root(side(s)[1]))))).map(([id]) => id);
     };
-    for (const [name, path] of directDelta) {
+    /**
+     * 限時接点の呼び名（端子つき）と、同じ極の反対の接点（限時 a なら限時 b）、つなぎ替える電線。
+     * 電線は、その接点だけの端子（共通の端子でない方）につないだもの。どの行を直すかが分かるように、文と指摘の位置に出す
+     */
+    const timedName = (lit: LogicLiteral) => {
+      const s = m.switchLinks.find((x) => literalOf(m, x).id === lit.id);
+      const idOf = (k: string) => m.terminals.get(k)?.terminal.id ?? k;
+      const pair = (x: SwitchLink) => `端子 ${idOf(x.a)}–${idOf(x.b)}`;
+      const other = s && m.switchLinks.find((x) => x.device === s.device && x !== s && x.link.switch !== s.link.switch && [x.a, x.b].some((k) => k === s.a || k === s.b) && literalOf(m, x).timed);
+      const own = (x: SwitchLink, y: SwitchLink) => [x.a, x.b].find((k) => k !== y.a && k !== y.b);
+      const from = s && other ? own(s, other) : undefined;
+      const to = s && other ? own(other, s) : undefined;
+      const wires = from ? (m.wiresAt.get(from) ?? []) : [];
+      return {
+        here: s ? `（${pair(s)}${wires.length ? `。電線 ${wires.map(wireName).join('・')}` : ''}）` : '',
+        other: other ? `（${pair(other)}）` : '',
+        // 「その電線の TR1 側を、端子 18 へ」
+        move: wires.length && to && s ? `（電線の ${s.device} 側を、端子 ${idOf(to)} へ）` : '',
+        wires: wires.map((w) => w.id),
+      };
+    };
+    /**
+     * デルタ用・スター用のコイルの回路に入っている限時接点が逆（デルタ用に限時 b、スター用に限時 a）なら、その接点を名指しする。
+     * デルタ用は、いま入ったコイルのうち、主接点がスター用と同じ巻線の端子につながる電磁接触器
+     */
+    /** いま入ったコイルのうち、デルタ用の電磁接触器（主接点が、スター用と同じ巻線の端子につながる） */
+    const deltaOf = (star: string[], coils: string[]) => {
+      const starSide = new Set(m.switchLinks.filter((s) => star.includes(s.device) && isMain(s)).flatMap((s) => [root(s.a), root(s.b)]));
+      return [...new Set(m.switchLinks.filter((s) => isMain(s) && !star.includes(s.device) && coils.includes(s.device) && [s.a, s.b].some((k) => starSide.has(root(k)))).map((s) => s.device))];
+    };
+    /** コイルの回路に入っている限時接点 */
+    const timedIn = (id: string) => (logic.find((l) => l.device === id && !l.part && l.load === 'coil')?.terms ?? []).flat().filter((x) => x.timed);
+    const timedSwap = (star: string[], coils: string[]): { text: string; wires: string[] } => {
+      const delta = deltaOf(star, coils);
+      const timedOf = (id: string, contact: 'a' | 'b') => {
+        const lits = timedIn(id);
+        // 反対の限時接点も入っているコイル（正しい接点と、誤った接点の並列など）は、名指ししない
+        return lits.some((x) => x.contact !== contact) ? [] : [...new Map(lits.map((x) => [x.id, x])).values()];
+      };
+      const out: string[] = [];
+      const wires: string[] = [];
+      for (const d of delta)
+        for (const lit of timedOf(d, 'b')) {
+          const t = timedName(lit);
+          wires.push(...t.wires);
+          out.push(`デルタ用 ${d} のコイルの回路に、${lit.device} の限時 b 接点${t.here}が入っています（時間がたつまで閉じている接点なので、起動と同時に ${d} が入ります）。限時 a 接点${t.other}につなぎ替えます${t.move}`);
+        }
+      for (const d of star)
+        for (const lit of timedOf(d, 'a')) {
+          const t = timedName(lit);
+          wires.push(...t.wires);
+          out.push(`スター用 ${d} のコイルの回路に、${lit.device} の限時 a 接点${t.here}が入っています（時間がたつまで開いている接点なので、起動のときに ${d} が入りません）。限時 b 接点${t.other}につなぎ替えます${t.move}`);
+        }
+      return { text: out.length ? `原因と思われる所: ${out.join('。')}` : '', wires: [...new Set(wires)] };
+    };
+    for (const [name, { path, coils }] of directDelta) {
       const star = starOf(name);
       // スター用の電磁接触器のない電動機（デルタ結線だけで使う）には言わない
       if (!star.length) continue;
+      // 起動の操作の前にタイマーの時間がたっている: タイマーのコイルに、起動の前から電圧がかかっている
+      // （そのタイマーの限時接点が、デルタ用のコイルの回路に入っているときだけ言う。別の用途のタイマーは名指ししない）
+      const first = path.length > 1 && path[0].endsWith(' の時間がたつ') ? path[0].replace(/ の時間がたつ$/, '') : undefined;
+      const early = first && deltaOf(star, coils).some((d) => timedIn(d).some((x) => x.device === first)) ? first : undefined;
+      const swapped = early ? undefined : timedSwap(star, coils);
+      const cause = early
+        ? `原因と思われる所: ${early} のコイルに、起動の前から電圧がかかっています（起動する前に時間がたってしまいます）。${early} のコイルは、起動してから電圧がかかる所（主の電磁接触器のコイルと同じ線など）につなぎます`
+        : swapped!.text;
+      const picked = coils.length ? `このとき入るのは ${coils.join('・')} です。` : '';
+      // 原因を名指しできないときは、確かめる所と、よくある原因を並べる
+      const general = `デルタ用の電磁接触器のコイルに、タイマーの限時 a 接点（時間がたつと閉じる）を通らずに電圧がかかる経路がないかを確かめます。よくある原因: タイマーの限時 a 接点と限時 b 接点（スター用 ${star.join('・')} のコイルの回路に入れる。時間がたつと開く）の取り違え、デルタ用の自己保持の接点をほかの電磁接触器から取っている、タイマーのコイルに起動の前から電圧がかかっている`;
       push({
         severity: 'warning',
         rule: 'star-delta-direct',
-        message: `${name}: 「${path.join(' → ')}」と操作すると、スター結線を通らずに、いきなりデルタ結線で回り始めます（スターデルタ始動になっていません。直入れ始動と同じ大きさの始動電流が流れます）。タイマーの限時 b 接点（時間がたつと開く）をスター用の電磁接触器 ${star.join('・')} のコイルの回路に、限時 a 接点（時間がたつと閉じる）をデルタ用の電磁接触器のコイルの回路に使っているか、スター用とデルタ用を取り違えていないかを確かめます（動きは「動かして確かめる」で見られます）`,
+        message: `${name}: 「${path.join(' → ')}」と操作すると、スター結線を通らずに、いきなりデルタ結線で回り始めます（スターデルタ始動になっていません。直入れ始動と同じ大きさの始動電流が流れます）。${picked}${cause || general}（コイルごとの条件は「動きの確認」、動きは「動かして確かめる」で見られます）`,
+        devices: [deviceOf.get(name) ?? name, ...star],
+        // つなぎ替える電線（指摘の位置が、その電線を書いた行になる）
+        wires: swapped?.wires ?? [],
+        key: `star-delta-direct:${name}`,
+      });
+    }
+    for (const [name, { path, from }] of openPhase) {
+      const star = starOf(name);
+      const what = from ? `${MODE_NAMES[from]}から、巻線の一部にしか電圧がかからない状態に変わります` : '3 つの巻線の一部にしか電圧がかかりません';
+      push({
+        severity: 'warning',
+        rule: 'star-delta-open-phase',
+        message: `${name}: 「${path.join(' → ')}」と操作すると、${what}（欠相。単相運転になり、起動できずにうなって過熱します）。${star.length ? `スター用の電磁接触器 ${star.join('・')} が巻線の終わり 3 本（U2・V2・W2）をすべて短絡しているか、` : 'スター用の電磁接触器が巻線の終わり 3 本（U2・V2・W2）をすべて短絡しているか、'}デルタ用の電磁接触器の 3 極が、巻線の終わりと次の相をつないでいるかを確かめます（使っていない極が残っていないか）`,
         devices: [deviceOf.get(name) ?? name, ...star],
         wires: [],
-        key: `star-delta-direct:${name}`,
+        key: `star-delta-open-phase:${name}`,
       });
     }
     if (nodes.length < MAX_NODES && steps < MAX_STEPS) {
       for (const name of windingMotors) {
         const modes = sawMode.get(name);
-        // 短絡片でスター結線にした電動機（スター用の電磁接触器がない）には言わない
-        if (!modes?.has('star') || modes.has('delta') || !starOf(name).length) continue;
+        // 短絡片でスター結線にした電動機（スター用の電磁接触器がない）には言わない。欠相を言ったものには、重ねて言わない
+        if (!modes?.has('star') || modes.has('delta') || modes.has('partial') || !starOf(name).length) continue;
+        // タイマーの時間がたつと、デルタ用が入らずに止まる回路と、スター結線のまま回り続ける回路とで、文を分ける
+        const off = starThenOff.get(name);
+        const what = off
+          ? `スター結線で回り始めますが、「${off.join(' → ')}」で、デルタ結線に切り換わらずに止まります（スター用の電磁接触器は切れますが、デルタ用の電磁接触器が入りません）`
+          : 'スター結線で回り始めますが、どの操作・タイマーの時間がたっても、デルタ結線に切り換わりません（スター結線のまま運転を続けると、負荷がかかったときに電流が増えて過熱します）';
         push({
           severity: 'warning',
           rule: 'star-delta-stuck',
-          message: `${name}: スター結線で回り始めますが、どの操作・タイマーの時間がたっても、デルタ結線に切り換わりません（スター結線のまま運転を続けると、負荷がかかったときに電流が増えて過熱します）。タイマーの限時 a 接点（時間がたつと閉じる）でデルタ用の電磁接触器が入るか、デルタ用の電磁接触器の主接点を巻線の終わり（U2・V2・W2）と次の相につないでいるかを確かめます（PLC の出力で切り換える回路は、プログラムしだいです）`,
+          message: `${name}: ${what}。タイマーの限時 a 接点（時間がたつと閉じる）でデルタ用の電磁接触器が入るか、デルタ用の電磁接触器の主接点を巻線の終わり（U2・V2・W2）と次の相につないでいるかを確かめます（PLC の出力で切り換える回路は、プログラムしだいです）`,
           devices: [deviceOf.get(name) ?? name, ...starOf(name)],
           wires: [],
           key: `star-delta-stuck:${name}`,

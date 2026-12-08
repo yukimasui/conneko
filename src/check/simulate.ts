@@ -78,12 +78,16 @@ export interface SimLoad {
   note: string;
   load: LoadKind;
   on: boolean;
-  /** 6 本出しの電動機の、いまの結線（電圧がかかっているとき）。star: スター結線、delta: デルタ結線 */
-  mode?: 'star' | 'delta';
+  /**
+   * 6 本出しの電動機の、いまの結線（電圧がかかっているとき）。star: スター結線、delta: デルタ結線、
+   * partial: 3 つの巻線の一部にしか電圧がかかっていない（欠相。スター用の電磁接触器が 2 極しか短絡していない、など）
+   */
+  mode?: WindingMode;
 }
 
 /** 結線の名前 */
-export const MODE_NAMES = { star: 'スター結線', delta: 'デルタ結線' } as const;
+export type WindingMode = 'star' | 'delta' | 'partial';
+export const MODE_NAMES: Record<WindingMode, string> = { star: 'スター結線', delta: 'デルタ結線', partial: '欠相: 巻線の一部にしか電圧がかかっていません' };
 
 export interface SimPoint {
   /** PLC の入力の名前（例: IN1.R000） */
@@ -101,6 +105,8 @@ export interface SimSnapshot {
   /** 落ち着いたか（false: 入り切りを繰り返す。flutter に、繰り返しているコイル） */
   stable: boolean;
   flutter: string[];
+  /** 落ち着くまでの間に、いったん切れて（入って）、元に戻ったコイル（タイマーが自分の接点で戻って、また数え始める回路など） */
+  bounced: string[];
   /** 電源が来ていない PLC（電源の端子のあるユニット）。電源が切れた PLC は、出力も切れる */
   plcOff: string[];
   /** この状態で短絡する電源の導体（例: 'S相 と T相'。同時に入ると短絡する電磁接触器が、両方入っているときなど）。なければ空 */
@@ -275,19 +281,23 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
 
   /**
    * 6 本出しの電動機の巻線に電圧がかかっている: 巻線の両端に別々の電位の電源が来ている（デルタ結線）か、
-   * 2 つの巻線の片側どうしがつながっていて、反対側に別々の電位の電源が来ている（スター結線）
+   * 2 つの巻線の片側どうしがつながっていて、反対側に別々の電位の電源が来ている（スター結線）。
+   * すべての巻線がそうなっていれば delta・star、一部の巻線だけなら partial（欠相）
    */
-  const windingsOn = (live: LiveState, pairs: [string, string][]): 'star' | 'delta' | undefined => {
+  const windingsOn = (live: LiveState, pairs: [string, string][]): WindingMode | undefined => {
     const apart = (a: string, b: string) => lit(live, a) && lit(live, b) && group(live, a) !== group(live, b);
-    if (pairs.some(([a, b]) => apart(a, b))) return 'delta';
+    const delta = pairs.filter(([a, b]) => apart(a, b)).length;
+    if (delta === pairs.length) return 'delta';
+    const inStar = new Set<number>();
     for (let i = 0; i < pairs.length; i++) {
       for (let j = i + 1; j < pairs.length; j++) {
         for (const [x, y] of [pairs[i], [pairs[i][1], pairs[i][0]]]) {
-          for (const [c, d] of [pairs[j], [pairs[j][1], pairs[j][0]]]) if (apart(x, d) && group(live, y) === group(live, c)) return 'star';
+          for (const [c, d] of [pairs[j], [pairs[j][1], pairs[j][0]]]) if (apart(x, d) && group(live, y) === group(live, c)) (inStar.add(i), inStar.add(j));
         }
       }
     }
-    return undefined;
+    if (!delta && inStar.size === pairs.length) return 'star';
+    return delta || inStar.size ? 'partial' : undefined;
   };
 
   const safetyOn = (live: LiveState, id: string, was: boolean) => {
@@ -321,6 +331,7 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
     const st = copy(prev);
     const limit = 3 * (coilUnits.size + safetyUnits.size) + 12;
     const recent: string[] = [];
+    const wasOn = new Set([...prev.coils, ...prev.safety]);
     let stable = false;
     let live = liveOf(input, st);
     for (let i = 0; i < limit; i++) {
@@ -351,6 +362,7 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
       inputs: points.map((k) => ({ name: terminalName(m, k).split(/[\s(（]/)[0], device: k.split(':')[0], on: lit(live, k) })),
       stable,
       flutter: stable ? [] : [...new Set(recent.slice(-8))],
+      bounced: stable ? [...new Set(recent)].filter((u) => wasOn.has(u) === (st.coils.has(u) || st.safety.has(u))) : [],
       plcOff: plcPowered.filter((id) => inputsOf(id).filter((k) => lit(live, k)).length < 2),
       shorts: shortsOf(live),
     };
@@ -428,7 +440,11 @@ export function operate(sim: Simulator, session: SimSession, c: SimControl, acti
   }
   if (c.kind === 'timer') {
     const snap = sim.elapse(c.id, input(), before.state);
-    return { session: { on, positions, snap }, text: `${c.label} の時間がたつ → ${changeText(before, snap)}` };
+    // タイマーが切り換わった結果、自分のコイルが切れて戻り、また数え始める（設定時間ごとに繰り返す。フリッカー回路、または誤り）
+    const again = snap.bounced.includes(c.device);
+    const others = snap.bounced.filter((u) => u !== c.device).map((u) => u.split('[')[0]);
+    const repeat = again ? `（${c.device} が切り換わると、${others.length ? `${[...new Set(others)].join('・')} がいったん切り換わって ` : ''}${c.device} のコイルが切れて戻り、また時間を数え始めます。時間がたつたびに、これを繰り返します）` : '';
+    return { session: { on, positions, snap }, text: `${c.label} の時間がたつ → ${changeText(before, snap)}${repeat}` };
   }
   if (c.kind === 'momentary' && action === 'tap') {
     on.add(c.id);

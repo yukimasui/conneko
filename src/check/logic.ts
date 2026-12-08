@@ -116,7 +116,7 @@ function actorName(m: Model, device: string, actor: string): string {
 }
 
 /** 接点・出力 1 つを、条件の 1 語にする */
-function literalOf(m: Model, s: SwitchLink): LogicLiteral {
+export function literalOf(m: Model, s: SwitchLink): LogicLiteral {
   const l = s.link;
   if (l.switch === 'output') return { id: `out:${s.a}`, text: `${terminalName(m, s.a).split(/[\s(（]/)[0]}(出力)`, device: s.device };
   if (l.positions?.length) return { id: `pos:${s.device}:${l.positions.join('/')}`, text: `${s.device}(位置 ${l.positions.join('・')})`, device: s.device };
@@ -599,6 +599,13 @@ export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLo
         const who = lacks(hold).filter((x) => idle.some((y) => y.id === x.id)).map((x) => x.device).join('・');
         issue('warning', `${who} の b 接点を通って、何も操作しなくてもコイルが励磁される経路があります（${text(idle)}）。${who} が運転ボタンなら、a 接点につなぎ替えます。停止ボタンなら、運転の a 接点・自己保持と並列にせず、その電源側に直列に入れます`, st);
         continue;
+      }
+      // 停止ボタンの b 接点と並列に、このコイル自身の a 接点が入っていて、ほかに自分の停止ボタンがある:
+      // その停止ボタンは、先に動かす機器のもの（この機器が入っている間は止めさせない: 逆順停止。先に動かす機器の側で注意を出している）
+      if (missing.length === 1 && hold.some((x) => stops.has(x.id))) {
+        const stop = m.switchLinks.find((s) => literalOf(m, s).id === missing[0].id);
+        const across = (s: SwitchLink) => stop && new Set([root(s.a), root(s.b)]).size === 2 && [root(s.a), root(s.b)].every((g) => g === root(stop.a) || g === root(stop.b));
+        if (m.switchLinks.some((s) => s.device === id && s.link.switch === 'NO' && !s.link.actor && across(s))) continue;
       }
       issue('warning', `自己保持の経路（${text(hold)}）が、${st.join('・')} の b 接点を通っていません。自己保持したあとは、${st.join('・')} を押しても切れません（${st.join('・')} の b 接点を、運転の a 接点と自己保持の並列より電源側に、直列に入れます）`, st);
       continue;

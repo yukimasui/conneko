@@ -26,7 +26,7 @@ import { DEFAULT_WIRE, WIRE_TYPES } from './data/wires';
 import { linkShape, withLinkParam } from './devices/link';
 import { deviceDefinitions, getDeviceDefinition } from './devices/registry';
 import { connectorsMate, isLanPort, resolveDevice } from './devices/resolve';
-import { deviceModel, deviceSize, fixUnavailableParams } from './devices/types';
+import { deviceModel, deviceSize, fixUnavailableParams, type ParamValues } from './devices/types';
 import { AboutDialog } from './editor/AboutDialog';
 import { PrintDialog } from './editor/PrintDialog';
 import { LangDialog } from './editor/LangDialog';
@@ -52,7 +52,7 @@ import { deviceFamilies, familyOf } from './devices/families';
 import { SchematicEditor } from './editor/SchematicEditor';
 import { useHistory } from './editor/useHistory';
 import { IssuePanel } from './editor/IssuePanel';
-import { DEVICE_DRAG_TYPE, Palette } from './editor/Palette';
+import { DEVICE_DRAG_PARAMS, DEVICE_DRAG_TYPE, Palette } from './editor/Palette';
 import { QuickAdd } from './editor/QuickAddPopup';
 import { contextDefaults, type QuickExtra } from './editor/quickAdd';
 import { hiddenGuide } from './editor/paletteSearch';
@@ -679,7 +679,7 @@ function Editor() {
    * 置く機器の名前（予定）を返す
    */
   const addDevice = useCallback(
-    (type: string, at?: { x: number; y: number }, options?: { avoid?: boolean }): string | undefined => {
+    (type: string, at?: { x: number; y: number }, options?: { avoid?: boolean; params?: ParamValues }): string | undefined => {
       const def = getDeviceDefinition(type);
       if (!def) return undefined;
       const center = !at;
@@ -711,7 +711,8 @@ function Editor() {
             id,
             type: 'device',
             position: { x: Math.round(place.x - def.width / 2), y: Math.round(place.y - def.height / 2) },
-            data: { deviceType: type, sheet },
+            // 検索で電流を打って選んだとき（「ブレーカー 50A」）は、その定格で置く
+            data: { deviceType: type, sheet, ...(options?.params ? { params: options.params } : {}) },
             selected: true,
           },
         ];
@@ -724,7 +725,7 @@ function Editor() {
   /** パレット・クイック追加から機器を置く（置いた機種を「最近使った機器」とファミリーの既定に覚える） */
   const { remember } = placeMemory;
   const placeType = useCallback(
-    (type: string, at?: { x: number; y: number }, options?: { avoid?: boolean }) => {
+    (type: string, at?: { x: number; y: number }, options?: { avoid?: boolean; params?: ParamValues }) => {
       remember(type);
       return addDevice(type, at, options);
     },
@@ -755,7 +756,15 @@ function Editor() {
       const type = e.dataTransfer.getData(DEVICE_DRAG_TYPE);
       if (!type) return;
       e.preventDefault();
-      addDevice(type, screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+      // パレットの検索で電流を打って選んだ機器（「ブレーカー 50A」）は、その定格で置く
+      let params: ParamValues | undefined;
+      try {
+        const raw = e.dataTransfer.getData(DEVICE_DRAG_PARAMS);
+        params = raw ? (JSON.parse(raw) as ParamValues) : undefined;
+      } catch {
+        params = undefined;
+      }
+      addDevice(type, screenToFlowPosition({ x: e.clientX, y: e.clientY }), { params });
     },
     [addDevice, screenToFlowPosition],
   );
@@ -2048,7 +2057,7 @@ function Editor() {
           memory={placeMemory.mem}
           hint={placeHint}
           onMemory={placeMemory.update}
-          onAdd={(type) => placeType(type)}
+          onAdd={(type, params) => placeType(type, undefined, { params })}
           onDragType={placeMemory.remember}
           onPick={(familyId, initial, onChosen) => setDevicePicker({ mode: 'add', familyId, initial, onChosen })}
         />
@@ -2389,9 +2398,9 @@ function Editor() {
           extras={quickExtras}
           heading={quickAdd.connectFrom ? `${quickAdd.connectFrom.device}.${quickAdd.connectFrom.terminal} につなぐ機器を置く` : undefined}
           onClose={closeQuickAdd}
-          onPlace={(type, at) => {
+          onPlace={(type, at, params) => {
             setQuickAdd(null);
-            const id = placeType(type, at, { avoid: true });
+            const id = placeType(type, at, { avoid: true, params });
             if (id && quickAdd.connectFrom) pendingConnect.current = { from: quickAdd.connectFrom, id };
             // 親の機器のエディタから足すほうがよい部品（PLC の増設ユニットなど）は、置いたうえで案内する
             const family = familyOf(type);

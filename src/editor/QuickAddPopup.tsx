@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { deviceFamilies, variantLabel, type DeviceFamily } from '../devices/families';
+import type { ParamValues } from '../devices/types';
 import { DeviceThumb } from './DeviceThumb';
 import { hiddenGuide } from './paletteSearch';
-import { groupRows, placeDefault, quickAddRows, variantRows, type QuickExtra, type QuickRow } from './quickAdd';
+import { groupRows, placeDefault, quickAddRows, ratingOf, variantRows, type QuickExtra, type QuickRow } from './quickAdd';
 
 interface Props {
   /** 窓を出す画面上の位置（px） */
@@ -19,7 +20,8 @@ interface Props {
   extras: QuickExtra[];
   /** 窓の上に出す見出し（電線を引いた先で開いたときの「〜につなぐ機器を置く」など） */
   heading?: string;
-  onPlace: (type: string, at: { x: number; y: number }) => void;
+  /** 機器を置く。params は、電流を打って選んだときの定格（定格電流 = 50 など） */
+  onPlace: (type: string, at: { x: number; y: number }, params?: ParamValues) => void;
   onPickExtra: (id: string, at: { x: number; y: number }) => void;
   onClose: () => void;
 }
@@ -75,10 +77,13 @@ export function QuickAdd({ x, y, at, last, hint, recent, extras, heading, onPlac
   }, [active, variant]);
 
   const openVariants = (family: DeviceFamily, index: number) => {
-    const list = family.members;
-    const cur = placeDefault(family, last, hint);
+    // 打った電流（「50A」）は、機種の一覧でも絞り込みに残す
+    const keep = ratingOf(family.members[0], query).ampWord ?? '';
+    const list = variantRows(family, keep);
+    const row = rows[index];
+    const cur = row?.kind === 'device' && row.family.id === family.id ? row.def : placeDefault(family, last, hint);
     setVariant({ family, prevQuery: query, prevActive: index });
-    setQuery('');
+    setQuery(keep);
     setActive(Math.max(0, list.findIndex((d) => d.type === cur.type)));
     inputRef.current?.focus();
   };
@@ -93,13 +98,13 @@ export function QuickAdd({ x, y, at, last, hint, recent, extras, heading, onPlac
 
   const pickRow = (row: QuickRow) => {
     if (row.kind === 'extra') onPickExtra(row.extra.id, at);
-    else onPlace(row.def.type, at);
+    else onPlace(row.def.type, at, row.params);
   };
 
   const pick = (index: number) => {
     if (variant) {
       const d = variants[index];
-      if (d) onPlace(d.type, at);
+      if (d) onPlace(d.type, at, ratingOf(d, query).params);
       return;
     }
     const row = rows[index];
@@ -157,7 +162,7 @@ export function QuickAdd({ x, y, at, last, hint, recent, extras, heading, onPlac
         value={query}
         onChange={(e) => onQuery(e.target.value)}
         onKeyDown={onKeyDown}
-        placeholder={variant ? '型式・定格などで絞り込み' : '機器を検索（例: MC、漏電、NV32、PB）'}
+        placeholder={variant ? '型式・定格などで絞り込み' : '機器を検索（例: MC、漏電 50A、NV32、PB）'}
         aria-label={variant ? '機種を絞り込み' : '機器を検索'}
         aria-autocomplete="list"
         spellCheck={false}
@@ -168,6 +173,7 @@ export function QuickAdd({ x, y, at, last, hint, recent, extras, heading, onPlac
           variants.length ? (
             variants.map((d, i) => {
               const mark = d.type === last[variant.family.id] ? '前回' : d.type === hint?.[variant.family.id] ? '図面に合う' : d.type === variant.family.defaultType ? '既定' : '';
+              const { params, rating } = ratingOf(d, query);
               return (
                 <div
                   key={d.type}
@@ -176,13 +182,14 @@ export function QuickAdd({ x, y, at, last, hint, recent, extras, heading, onPlac
                   aria-selected={i === active}
                   className={`quick-add__row${i === active ? ' is-active' : ''}`}
                   onMouseMove={() => i !== active && setActive(i)}
-                  onClick={() => onPlace(d.type, at)}
+                  onClick={() => onPlace(d.type, at, params)}
                   title={d.description}
                 >
                   <DeviceThumb def={d} className="quick-add__thumb" prefix="quick" />
                   <span className="quick-add__text">
                     <span className="quick-add__name">
                       {d.model}
+                      {rating && <span className="quick-add__hit">{rating}</span>}
                       {mark && <span className="quick-add__mark">{mark}</span>}
                     </span>
                     <span className="quick-add__sub">
@@ -256,7 +263,7 @@ function Row({ row, index, active, onHover, onPick, onVariants }: { row: QuickRo
       </div>
     );
   }
-  const { family, def, hit } = row;
+  const { family, def, hit, rating } = row;
   const many = family.members.length > 1;
   const guide = hiddenGuide(family);
   return (
@@ -278,6 +285,7 @@ function Row({ row, index, active, onHover, onPick, onVariants }: { row: QuickRo
         <span className="quick-add__sub">
           {def.maker && <span className="palette__maker">{def.maker}</span>}
           {def.model}
+          {rating && <span className="quick-add__hit">{rating}</span>}
           {hit && <span className="quick-add__hit">型式で一致</span>}
         </span>
       </span>

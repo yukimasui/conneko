@@ -83,17 +83,100 @@ describe('6 本出しの電動機とスターデルタ始動', () => {
     expect(rules(wrong)).toEqual(['star-delta-direct']);
     const i = issue(wrong, 'star-delta-direct')!;
     expect(i.message).toContain('M3: 「PB8 を押す」と操作すると、スター結線を通らずに、いきなりデルタ結線で回り始めます');
-    expect(i.message).toContain('スター用の電磁接触器 MC7');
+    // そのとき入るコイルを添える
+    expect(i.message).toContain('このとき入るのは MC6・MC8・TR1 です');
+    // 取り違えた接点を、端子つきで名指しする（デルタ用に限時 b、スター用に限時 a）
+    expect(i.message).toContain('原因と思われる所: デルタ用 MC8 のコイルの回路に、TR1 の限時 b 接点（端子 1–4。電線 306（TR1.4 – MC8.44））が入っています');
+    expect(i.message).toContain('限時 a 接点（端子 1–3）につなぎ替えます（電線の TR1 側を、端子 3 へ）');
+    expect(i.message).toContain('スター用 MC7 のコイルの回路に、TR1 の限時 a 接点（端子 1–3。電線 304（TR1.3 – MC8.21））が入っています');
+    // つなぎ替える電線 2 本を指摘に入れる（指摘の位置が、その電線を書いた行になる）
+    expect(i.wires).toHaveLength(2);
+    expect(i.message).not.toContain('よくある原因');
     expect(i.devices).toEqual(['M3', 'MC7']);
     expect(run(wrong, ['PB8']).on).toContain('M3:delta');
   });
 
-  it('デルタ用の電磁接触器が入らない回路は、スター結線のまま切り換わらないことを警告する', () => {
-    // タイマーの限時 a 接点（1-3）からデルタ用のコイルへの線を外す
-    const stuck = swap(base, '306: TR1.3 -- MC8.44 -- MC7.21', '306: MC8.44 -- MC7.21');
-    expect(rules(stuck)).toContain('star-delta-stuck');
-    expect(issue(stuck, 'star-delta-stuck')!.message).toContain('M3: スター結線で回り始めますが、どの操作・タイマーの時間がたっても、デルタ結線に切り換わりません');
-    expect(rules(stuck)).not.toContain('star-delta-direct');
+  it('タイマーのコイルに起動の前から電圧がかかる回路は、そのタイマーを名指しする', () => {
+    // タイマーのコイル（7）を、起動ボタンの手前（線 302）から取る: 止まっている間に時間がたち、そのあと起動するとデルタ結線で始動する
+    const wrong = swap(base, '303: PL3.X1 -- PB8.4 -- MC6.14 -- MC6.A1 -- TR1.7 -- TR1.1 -- MC8.43', '303: PL3.X1 -- PB8.4 -- MC6.14 -- MC6.A1 -- TR1.1 -- MC8.43\n  302: PB7.2 -- TR1.7');
+    const i = issue(wrong, 'star-delta-direct')!;
+    expect(i.message).toContain('M3: 「TR1 の時間がたつ → PB8 を押す」と操作すると、スター結線を通らずに、いきなりデルタ結線で回り始めます');
+    expect(i.message).toContain('原因と思われる所: TR1 のコイルに、起動の前から電圧がかかっています');
+    expect(i.message).not.toContain('よくある原因');
+  });
+
+  it('原因を名指しできないとき（デルタ用の自己保持を、主の電磁接触器の a 接点から取った）は、確かめる所とよくある原因を並べる', () => {
+    const wrong = swap(swap(base, '303: PL3.X1 -- PB8.4 -- MC6.14 -- MC6.A1 -- TR1.7 -- TR1.1 -- MC8.43', '303: PL3.X1 -- PB8.4 -- MC6.14 -- MC6.A1 -- TR1.7 -- TR1.1 -- MC6.43'), '306: TR1.3 -- MC8.44 -- MC7.21', '306: TR1.3 -- MC6.44 -- MC7.21');
+    const i = issue(wrong, 'star-delta-direct')!;
+    expect(i.message).not.toContain('原因と思われる所');
+    expect(i.message).toContain('よくある原因: タイマーの限時 a 接点と限時 b 接点（スター用 MC7 のコイルの回路に入れる。時間がたつと開く）の取り違え、デルタ用の自己保持の接点をほかの電磁接触器から取っている');
+  });
+
+  it('デルタ用の電磁接触器が入らない回路は、デルタ結線に切り換わらないことを警告する（切り換えで止まる・スター結線のまま、で文を分ける）', () => {
+    // タイマーの限時 a 接点（1-3）からデルタ用のコイルへの線を外す: タイマーの時間がたつと、スター用が切れて止まる
+    const stops = swap(base, '306: TR1.3 -- MC8.44 -- MC7.21', '306: MC8.44 -- MC7.21');
+    expect(rules(stops)).toContain('star-delta-stuck');
+    expect(issue(stops, 'star-delta-stuck')!.message).toContain('M3: スター結線で回り始めますが、「PB8 を押す → TR1 の時間がたつ」で、デルタ結線に切り換わらずに止まります');
+    expect(rules(stops)).not.toContain('star-delta-direct');
+    expect(run(stops, ['PB8', 'TR1']).on).not.toContain('M3:star');
+    // タイマーのコイルをつながない: スター結線のまま回り続ける
+    const stays = swap(base, '303: PL3.X1 -- PB8.4 -- MC6.14 -- MC6.A1 -- TR1.7 -- TR1.1 -- MC8.43', '303: PL3.X1 -- PB8.4 -- MC6.14 -- MC6.A1 -- TR1.1 -- MC8.43');
+    expect(issue(stays, 'star-delta-stuck')!.message).toContain('M3: スター結線で回り始めますが、どの操作・タイマーの時間がたっても、デルタ結線に切り換わりません（スター結線のまま運転を続けると');
+  });
+
+  it('スター用の電磁接触器が 2 極しか短絡していないと、欠相（巻線の一部にしか電圧がかからない）を警告する', () => {
+    // 中性点の渡りを 1 本外す（MC7 の 6/T3 が浮く）: スターの間、巻線 W に電圧がかからない
+    const open = swap(base, 'N5: MC7.2/T1 -- MC7.4/T2 -- MC7.6/T3', 'N5: MC7.2/T1 -- MC7.4/T2');
+    const i = issue(open, 'star-delta-open-phase')!;
+    expect(i.severity).toBe('warning');
+    expect(i.message).toContain('M3: 「PB8 を押す」と操作すると、3 つの巻線の一部にしか電圧がかかりません（欠相。');
+    // スター結線のまま切り換わらない、とは重ねて言わない
+    expect(rules(open)).not.toContain('star-delta-stuck');
+    const r = run(open, ['PB8', 'TR1']);
+    expect(r.texts[0]).toContain('M3（欠相: 巻線の一部にしか電圧がかかっていません）');
+    expect(r.on).toContain('M3:delta');
+    expect(issue(base, 'star-delta-open-phase')).toBeUndefined();
+  });
+
+  it('タイマーが自分の接点で戻って数え直す回路は、「動かして確かめる」で繰り返すことを言う', () => {
+    // タイマーのコイルを、スター用 MC7 の a 接点（13-14）の先から取る: 時間がたつと MC7 が切れ、タイマーも切れて戻る
+    let source = swap(base, '303: PL3.X1 -- PB8.4 -- MC6.14 -- MC6.A1 -- TR1.7 -- TR1.1 -- MC8.43', '303: PL3.X1 -- PB8.4 -- MC6.14 -- MC6.A1 -- TR1.1 -- MC8.43 -- MC7.13\n  308: MC7.14 -- TR1.7');
+    source = swap(source, '306: TR1.3 -- MC8.44 -- MC7.21', '306: MC8.44 -- MC7.21');
+    const r = run(source, ['PB8', 'TR1']);
+    expect(r.texts[1]).toBe('TR1 の時間がたつ → 変わらない（TR1 が切り換わると、MC7 がいったん切り換わって TR1 のコイルが切れて戻り、また時間を数え始めます。時間がたつたびに、これを繰り返します）');
+    expect(r.on).toContain('M3:star');
+    expect(rules(source)).toContain('star-delta-stuck');
+  });
+
+  it('短絡片でスター結線に固定した 6 本出しの電動機は、注意にとどめる（デルタ結線に固定したものには出さない）', () => {
+    const fixed = (jumpers: string) => `${template('incoming-3p200v')}
+MC1 = mitsubishi.s-t21.ac200v
+THR1 = mitsubishi.th-t25(heater=15)
+M1 = generic.motor.3p-6lead(ratedCurrent=15.4)
+PB1 = fuji.ar22f0r-11(color=R) "停止"
+PB2 = fuji.ar22f0r-11(color=G) "運転"
+wire KIV 3.5sq black {
+  <R1> -- MC1.1/L1
+  <S1> -- MC1.3/L2
+  <T1> -- MC1.5/L3
+  MC1.[2/T1, 4/T2, 6/T3] -- THR1.[1/L1, 3/L2, 5/L3]
+  THR1.[2/T1, 4/T2, 6/T3] -- M1.[U1, V1, W1]
+${jumpers}
+}
+<E> -- M1.E  green 3.5sq
+wire KIV 1.25sq red {
+  <R2> -- THR1.95
+  THR1.96 -- PB1.1
+  PB1.2 -- PB2.3 -- MC1.13
+  PB2.4 -- MC1.14 -- MC1.A1
+  <S2> -- MC1.A2
+}`;
+    const star = issue(fixed('  M1.U2 -- M1.V2 -- M1.W2'), 'star-fixed')!;
+    expect(star.severity).toBe('info');
+    expect(star.message).toContain('M1: 巻線の片側（U2・V2・W2）を短絡して、スター結線に固定してあります');
+    expect(issue(fixed('  M1.U1 -- M1.W2\n  M1.V1 -- M1.U2\n  M1.W1 -- M1.V2'), 'star-fixed')).toBeUndefined();
+    // スター用の電磁接触器で短絡する回路には出さない
+    expect(issue(base, 'star-fixed')).toBeUndefined();
   });
 
   it('スター用とデルタ用のインタロック（互いの b 接点）がないと警告する', () => {
@@ -146,7 +229,7 @@ describe('6 本出しの電動機とスターデルタ始動', () => {
     source = swap(source, 'S7: MCCB3.4 -- MC6.3/L2 -- MC8.3/L2', 'S7: MCCB3.4 -- MC6.3/L2\n  V5: M3.V1 -- MC8.3/L2');
     source = swap(source, 'T7: MCCB3.6 -- MC6.5/L3 -- MC8.5/L3', 'T7: MCCB3.6 -- MC6.5/L3\n  W5: M3.W1 -- MC8.5/L3');
     const i = issue(source, 'overload-setting')!;
-    expect(i.message).toContain('THR3: ヒーター呼び 9A は、M3 の定格電流 15.4A に合っていません');
+    expect(i.message).toContain('THR3: ヒーター呼び 9A は、M3 の定格電流 15.4A（THR3 には、2 つの巻線へ分かれる前の線電流が流れます。1/√3 では選びません） に合っていません');
     expect(motorRow(source).text).toBe('MC6(a) かつ（MC8(a) または MC7(a)）');
   });
 
@@ -159,6 +242,59 @@ describe('6 本出しの電動機とスターデルタ始動', () => {
     expect([...new Set(over.map((i) => i.devices[0]))].sort()).toEqual(['MC6', 'MC8']);
     expect(over).toHaveLength(6);
     expect(over[0].message).toContain('定格電流の合計 32.33A が接点の定格 25A を超えています。M3 は巻線の電流（定格の 1/√3）で数えています');
+  });
+
+  it('スター用の電磁接触器の定格は、二次側を短絡する形でも確かめる（短絡した側ではなく、巻線の端につないだ側の負荷で数える）', () => {
+    // 11kW 42A: スター用の選定の目安は 14A。S-T12 の主接点の定格は 13A
+    let source = swap(base, 'generic.motor.3p-6lead(ratedCurrent=15.4)', 'generic.motor.3p-6lead(ratedCurrent=42)');
+    source = swap(source, 'MC7  = mitsubishi.s-t21.ac200v', 'MC7  = mitsubishi.s-t12.ac200v');
+    const over = read(source).issues.filter((i) => i.rule === 'contact-overload' && i.devices[0] === 'MC7');
+    expect(over).toHaveLength(3);
+    expect(over[0].message).toContain('定格電流の合計 14A が接点の定格 13A を超えています。M3 は、スター用の電磁接触器の選定の目安（定格電流の 1/3）で数えています');
+  });
+
+  it('モーターの 6 本を端子台で受けても、サーマルリレーは巻線の電流で見る（線電流の呼びを勧めない）', () => {
+    let source = swap(base, 'U5: THR3.2/T1 -- M3.U1', 'U5: THR3.2/T1 -- TBM.1a\n  U6: TBM.1b -- M3.U1');
+    source = swap(source, 'V5: THR3.4/T2 -- M3.V1', 'V5: THR3.4/T2 -- TBM.2a\n  V6: TBM.2b -- M3.V1');
+    source = swap(source, 'W5: THR3.6/T3 -- M3.W1', 'W5: THR3.6/T3 -- TBM.3a\n  W6: TBM.3b -- M3.W1');
+    source = swap(source, 'Z5: MC8.2/T1 -- M3.W2 -- MC7.5/L3', 'Z5: MC8.2/T1 -- TBM.6a -- MC7.5/L3\n  Z6: TBM.6b -- M3.W2');
+    source = swap(source, 'X5: MC8.4/T2 -- M3.U2 -- MC7.1/L1', 'X5: MC8.4/T2 -- TBM.4a -- MC7.1/L1\n  X6: TBM.4b -- M3.U2');
+    source = swap(source, 'Y5: MC8.6/T3 -- M3.V2 -- MC7.3/L2', 'Y5: MC8.6/T3 -- TBM.5a -- MC7.3/L2\n  Y6: TBM.5b -- M3.V2');
+    source = `${source}\nTBM = generic.terminal-block.6p "モーター端子台"`;
+    expect(rules(source)).toEqual([]);
+    // 線電流で選んだ呼びは、端子台を挟んでも「巻線の電流に合っていません」と言う
+    const line = swap(source, 'mitsubishi.th-t25(heater=9)', 'mitsubishi.th-t25(heater=15)');
+    expect(issue(line, 'overload-setting')!.message).toContain('M3 の巻線の電流 8.89A');
+  });
+
+  it('分岐のブレーカーには線電流が流れる: 定格電流より小さいブレーカーを警告する（巻線の電流では比べない）', () => {
+    // 15.4A のモーターに 10A のブレーカー（巻線の電流 8.89A なら足りてしまう）
+    const small = swap(base, 'mitsubishi.nf32-sv.3p(ratedCurrent=20) at 90,0 "モーター分岐"', 'mitsubishi.nf32-sv.3p(ratedCurrent=10) at 90,0 "モーター分岐"');
+    const i = issue(small, 'overload')!;
+    expect(i.severity).toBe('warning');
+    expect(i.message).toContain('M3: 定格電流 15.4A（MCCB3 には、2 つの巻線へ分かれる前の線電流が流れます） が MCCB3 の保護電流 10A を超えています');
+    expect(issue(base, 'overload')).toBeUndefined();
+  });
+
+  it('サーマルリレーを分岐のブレーカーの直下（主・デルタ用の一次側）に入れると、線電流で見る', () => {
+    let source = base;
+    source = swap(source, 'R7: MCCB3.2 -- MC6.1/L1 -- MC8.1/L1', 'R7: MCCB3.2 -- THR3.1/L1\n  R8: THR3.2/T1 -- MC6.1/L1 -- MC8.1/L1');
+    source = swap(source, 'S7: MCCB3.4 -- MC6.3/L2 -- MC8.3/L2', 'S7: MCCB3.4 -- THR3.3/L2\n  S8: THR3.4/T2 -- MC6.3/L2 -- MC8.3/L2');
+    source = swap(source, 'T7: MCCB3.6 -- MC6.5/L3 -- MC8.5/L3', 'T7: MCCB3.6 -- THR3.5/L3\n  T8: THR3.6/T3 -- MC6.5/L3 -- MC8.5/L3');
+    source = swap(source, '  U4: MC6.2/T1 -- THR3.1/L1\n', '');
+    source = swap(source, '  V4: MC6.4/T2 -- THR3.3/L2\n', '');
+    source = swap(source, '  W4: MC6.6/T3 -- THR3.5/L3\n', '');
+    source = swap(source, 'U5: THR3.2/T1 -- M3.U1', 'U5: MC6.2/T1 -- M3.U1');
+    source = swap(source, 'V5: THR3.4/T2 -- M3.V1', 'V5: MC6.4/T2 -- M3.V1');
+    source = swap(source, 'W5: THR3.6/T3 -- M3.W1', 'W5: MC6.6/T3 -- M3.W1');
+    // 巻線の電流で選んだ呼び 9A（7.2〜10.8A）は、線電流 15.4A に合わない
+    const wrong = read(source).issues;
+    expect(wrong.find((i) => i.rule === 'overload-setting')!.message).toContain('THR3: ヒーター呼び 9A は、M3 の定格電流 15.4A（THR3 には、2 つの巻線へ分かれる前の線電流が流れます。1/√3 では選びません） に合っていません');
+    expect(wrong.find((i) => i.rule === 'overload-setting')!.message).toContain('15A が合います');
+    // 同じサーマルリレーの overload（保護電流を超える）は、重ねて出さない
+    expect(wrong.filter((i) => i.rule === 'overload')).toEqual([]);
+    // 線電流で選んだ呼び 15A（12〜18A）なら、指摘なし
+    expect(rules(swap(source, 'mitsubishi.th-t25(heater=9)', 'mitsubishi.th-t25(heater=15)'))).toEqual([]);
   });
 
   it('電線の太さは、スターデルタの主回路でも三相とも確かめる（接点をすべて閉じると相がつながる回路でも、検査を省かない）', () => {

@@ -263,6 +263,17 @@ textarea {
   background: #eef1f5;
   font-size: 10px;
 }
+/* 検索で電流を打って選んだ定格（「50A」） */
+.palette__rating {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: #e5edff;
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 600;
+}
 .palette__guide {
   margin-right: 4px;
   padding: 0 4px;

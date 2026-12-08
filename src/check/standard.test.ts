@@ -174,6 +174,63 @@ wire KIV 1.25sq red {
     expect(texts[4]).toContain('切れる: MC1・M1');
   });
 
+  it('3 台の逆順停止: 先に動かす機器の停止ボタンを、あとの機器の自己保持が通らなくても警告しない（あとの機器は自分の停止ボタンで止まる）', () => {
+    // 5 回目の設計の見直しで、正しい回路に「PB3 を押しても切れません」の警告が出たもの。
+    // M3 の回路は MC2 のコイルの手前から取る。PB3（M2 の停止）と並列に MC3 の a 接点（M3 が入っている間は M2 を止めさせない）
+    const main = (n: number) => `MCCB${n} = mitsubishi.nf32-sv.3p(ratedCurrent=10)
+MC${n}  = mitsubishi.s-t21.ac200v
+THR${n} = mitsubishi.th-t25(heater=3.6)
+M${n}   = generic.motor.3p(ratedCurrent=3.6)
+wire KIV 2sq black {
+  ELB1.[2, 4, 6] -- MCCB${n}.[1, 3, 5]
+  MCCB${n}.[2, 4, 6] -- MC${n}.[1/L1, 3/L2, 5/L3]
+  MC${n}.[2/T1, 4/T2, 6/T3] -- THR${n}.[1/L1, 3/L2, 5/L3]
+  THR${n}.[2/T1, 4/T2, 6/T3] -- M${n}.[U, V, W]
+}
+PS1.PE -- M${n}.E green 2sq
+`;
+    const source = `PS1  = generic.power-source.3p200v
+ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20)
+CP1  = mitsubishi.cp30-ba.2p(ratedCurrent=3)
+wire KIV 3.5sq black {
+  PS1.[R, S, T] -- ELB1.[1, 3, 5]
+  ELB1.[2, 4] -- CP1.[1, 3]
+}
+${main(1)}${main(2)}${main(3)}PB1 = fuji.ar22f0r-11(color=R) "M1 停止"
+PB2 = fuji.ar22f0r-11(color=G) "M1 運転"
+PB3 = fuji.ar22f0r-11(color=R) "M2 停止"
+PB4 = fuji.ar22f0r-11(color=G) "M2 運転"
+PB5 = fuji.ar22f0r-11(color=R) "M3 停止"
+PB6 = fuji.ar22f0r-11(color=G) "M3 運転"
+wire KIV 1.25sq red {
+  CP1.2 -- THR1.95
+  THR1.96 -- PB1.1 -- MC2.43
+  PB1.2 -- MC2.44
+  PB1.2 -- PB2.3 -- MC1.13
+  PB2.4 -- MC1.14 -- MC1.A1
+  CP1.2 -- THR2.95
+  THR2.96 -- MC1.43
+  MC1.44 -- PB3.1 -- MC3.43
+  PB3.2 -- MC3.44
+  PB3.2 -- PB4.3 -- MC2.13
+  PB4.4 -- MC2.14 -- MC2.A1
+  MC2.A1 -- THR3.95
+  THR3.96 -- PB5.1
+  PB5.2 -- PB6.3 -- MC3.13
+  PB6.4 -- MC3.14 -- MC3.A1
+  CP1.4 -- MC1.A2 -- MC2.A2 -- MC3.A2
+}
+`;
+    const issues = read(source).issues.filter((i) => i.rule === 'stop-bypassed');
+    // 先に動かす機器（MC1・MC2）の側の注意だけ。MC3 には出さない
+    expect(issues.map((i) => `${i.severity} ${i.devices[0]}`)).toEqual(['info MC1', 'info MC2']);
+    // 動かすと: 3 台とも入ったあと、PB3（M2 の停止）では何も切れない。PB5（M3 の停止）で M3 が止まり、そのあと PB3 で M2 が止まる
+    const { texts } = run(source, ['PB2', 'PB4', 'PB6', 'PB3', 'PB5', 'PB3']);
+    expect(texts[3]).toBe('PB3 を押して離す → 押している間 変わらない、離したあと そのまま');
+    expect(texts[4]).toContain('切れる: MC3・M3');
+    expect(texts[5]).toContain('切れる: MC2・M2');
+  });
+
   it('自己保持の経路が停止ボタンを通らない誤り（a 接点を停止ボタンの手前から取った）は、これまでどおり警告', () => {
     const source = `${BASE}PB1 = fuji.ar22f0r-11(color=R) "停止"
 PB2 = fuji.ar22f0r-11(color=G) "運転"

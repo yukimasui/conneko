@@ -20,6 +20,7 @@ import { resolveNum } from '../devices/types';
 import { key, loadCurrentOf, netIsWired, wiresOfNet, type DeviceInfo, type Model, type Push, type SwitchLink } from './model';
 import { liveStates, type LiveState } from './live';
 import { isDetector, windingsOf, type LoadLogic } from './logic';
+import { windingShares } from './windingShare';
 import { SETTING_RANGE } from './protection';
 
 type State = LiveState;
@@ -215,28 +216,17 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
 
     // ヒーター呼びと電動機の定格電流
     const heater = resolveNum(def.protectionCurrent, def, device.params);
-    const fedMotors = motorsOn(loadRoots);
+    const shareOfPole = (motor: string) => protects.map((l) => windingShares(m).shareOf({ a: key(id, l.from), b: key(id, l.to) }, key(id, l.to), motor)).find((x) => x !== undefined);
+    // 電磁接触器の一次側（分岐のブレーカーの直下）に入れたサーマルリレーは、二次側から主回路をたどって届く 6 本出しの電動機で見る
+    const direct = motorsOn(loadRoots);
+    const fedMotors = direct.length ? direct : motors.filter((x) => shareOfPole(x.info.device.id) !== undefined);
     if (heater && fedMotors.length === 1) {
       const motor = fedMotors[0].info;
       const rated = loadCurrentOf(m, motor);
-      // 6 本出しの電動機（スターデルタ始動）で、サーマルリレーが巻線の回路に入っている（サーマルリレーの二次側の電線が、巻線の端子 1 つだけへ行き、
-      // そこからデルタ用の電磁接触器などへ分かれていない）ときは、流れるのは巻線の電流（定格電流の 1/√3）
-      const ends = windingsOf(motor.def).flat().map((t) => key(motor.device.id, t));
-      const inWinding = (() => {
-        if (!ends.length) return false;
-        // 短絡片で結線を決めた電動機（同じ線に巻線の端が 2 つ以上）は、線電流のまま
-        if (new Set(ends.map(root)).size < ends.length) return false;
-        // サーマルリレーの二次側の端子から、電線だけでつながる端子
-        const seen = new Set(protects.map((l) => key(id, l.to)));
-        const queue = [...seen];
-        for (let i = 0; i < queue.length && queue.length < 200; i++) {
-          for (const w of m.wiresAt.get(queue[i]) ?? []) {
-            for (const k of [key(w.from.device, w.from.terminal), key(w.to.device, w.to.terminal)]) if (!seen.has(k)) (seen.add(k), queue.push(k));
-          }
-        }
-        if (!ends.some((k) => seen.has(k))) return false;
-        return !m.switchLinks.some((s) => isMainPole(s) && s.device !== id && (seen.has(s.a) || seen.has(s.b)));
-      })();
+      // 6 本出しの電動機（スターデルタ始動）で、サーマルリレーが巻線の回路に入っている（サーマルリレーの二次側から、
+      // 巻線の端 1 つだけに届く。端子台を通ってもよい）ときは、流れるのは巻線の電流（定格電流の 1/√3）。
+      // 二次側でデルタ用の電磁接触器へ分かれる・サーマルリレーが分岐のブレーカーの直下にあるときは、線電流
+      const inWinding = shareOfPole(motor.device.id) === 'winding';
       const current = rated && inWinding ? round(rated / Math.sqrt(3)) : rated;
       if (current && (current < heater * (SETTING_RANGE.min - SETTING_RANGE.margin) || current > heater * SETTING_RANGE.max + 1e-9)) {
         const param = typeof def.protectionCurrent === 'object' ? def.params?.find((p) => p.key === (def.protectionCurrent as { param: string }).param) : undefined;
@@ -245,12 +235,14 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
           .filter((v) => Number.isFinite(v) && current >= v * SETTING_RANGE.min && current <= v * SETTING_RANGE.max)
           .sort((a, b) => Math.abs(a - current) - Math.abs(b - current));
         const label = param?.label ?? '整定電流';
+        // 6 本出しの電動機で、線電流の流れる位置（デルタ用の電磁接触器へ分かれる前）に入っているときは、1/√3 で選ばない理由を添える
+        const lineNote = windingsOf(motor.def).length ? `（${id} には、2 つの巻線へ分かれる前の線電流が流れます。1/√3 では選びません）` : '';
         push({
           severity: 'warning',
           rule: 'overload-setting',
           message: inWinding
             ? `${id}: ${label} ${heater}A は、${motor.device.id} の巻線の電流 ${current}A（定格電流 ${rated}A の 1/√3。スターデルタ始動で、サーマルリレーを巻線の回路に入れたときに流れる電流）に合っていません（${heater}A で整定できるのは、おおよそ ${round(heater * SETTING_RANGE.min)}〜${round(heater * SETTING_RANGE.max)}A です。巻線の電流が入る値を選びます${fits.length ? `。${fits[0]}A が合います` : ''}）`
-            : `${id}: ${label} ${heater}A は、${motor.device.id} の定格電流 ${current}A に合っていません（${heater}A で整定できるのは、おおよそ ${round(heater * SETTING_RANGE.min)}〜${round(heater * SETTING_RANGE.max)}A です。電動機の定格電流が入る値を選びます${fits.length ? `。${fits[0]}A が合います` : ''}）`,
+            : `${id}: ${label} ${heater}A は、${motor.device.id} の定格電流 ${current}A${lineNote} に合っていません（${heater}A で整定できるのは、おおよそ ${round(heater * SETTING_RANGE.min)}〜${round(heater * SETTING_RANGE.max)}A です。電動機の定格電流が入る値を選びます${fits.length ? `。${fits[0]}A が合います` : ''}）`,
           devices: [id, motor.device.id],
           wires: [],
           key: `overload-setting:${id}`,
@@ -312,6 +304,30 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
       });
     }
   }
+
+  // --- 6 本出しの電動機を、短絡片でスター結線に固定している ---
+  for (const info of m.devices.values()) {
+    const windings = windingsOf(info.def);
+    if (windings.length !== 3) continue;
+    const id = info.device.id;
+    const groups = windings.map((w) => w.map((t) => root(key(id, t))));
+    // 3 つの巻線の片側が、電線（短絡片）だけで同じ線（中性点）につながっている。スター用の電磁接触器で短絡するものは当たらない
+    const neutral = groups[0].find((g) => groups.every((w) => w.includes(g)));
+    if (!neutral || (m.fixedMembers.get(neutral) ?? []).some((k) => m.supplies.has(k))) continue;
+    // 反対側に電源が来ている（運転する回路になっている）ものだけ
+    const others = groups.map((w) => w.find((g) => g !== neutral));
+    if (others.some((g) => !g) || new Set(others).size < 3 || !others.every((g) => netIsWired(m, g!))) continue;
+    const shorted = windings.map((w) => w.find((t) => root(key(id, t)) === neutral)!);
+    push({
+      severity: 'info',
+      rule: 'star-fixed',
+      message: `${id}: 巻線の片側（${shorted.join('・')}）を短絡して、スター結線に固定してあります。スターデルタ始動用の電動機（定格の電圧では、デルタ結線で運転する）をスター結線のまま運転すると、巻線にかかる電圧が 1/√3 になり、トルクが約 1/3 に下がります。直入れで使うなら、デルタ結線（U1–W2、V1–U2、W1–V2 をつなぐ）にします。スター結線で定格の電圧になる電動機（400V 級の電源で使う 400V/230V の電動機など）なら、このままでかまいません`,
+      devices: [id],
+      wires: [],
+      key: `star-fixed:${id}`,
+    });
+  }
+
 
   // --- 安全出力（非常停止など）で電動機が切れるか ---
   const safetyContactors = new Set([...safetyDriven.values()].flat().filter((id) => mains.has(id)));
