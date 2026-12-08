@@ -33,6 +33,8 @@ export function IssuePanel({ issues, diagram, topoKey, onEnergized, onSelect, on
   // 動きの期待: 件数と、合わない（書き方の誤りを含む）期待の件数
   const expects = diagram.settings?.expect?.length ?? 0;
   const expectsBad = new Set(issues.filter((i) => i.expect).map((i) => i.expect!.case)).size;
+  /** 合わないのではなく、配線がまだで確かめていないだけの期待 */
+  const expectsUnwired = new Set(issues.filter((i) => i.expect && i.rule === 'expect-unwired').map((i) => i.expect!.case)).size;
   const show = (t: Tab) => {
     if (open && tab === t) setOpen(false);
     else {
@@ -71,7 +73,7 @@ export function IssuePanel({ issues, diagram, topoKey, onEnergized, onSelect, on
           <span className="panel-title">動きの確認</span>
           {expects > 0 && (
             <span className={`badge ${expectsBad ? 'badge--error' : 'badge--ok'}`} title="図面に書いた動きの期待（この操作をしたら、こうなる）">
-              {expectsBad ? `期待 ${expectsBad} / ${expects} 件が合わない` : `期待 ${expects} 件 OK`}
+              {expectsBad ? (expectsUnwired === expectsBad ? `期待 ${expectsBad} / ${expects} 件は配線がまだ` : `期待 ${expectsBad} / ${expects} 件が合わない`) : `期待 ${expects} 件 OK`}
             </span>
           )}
         </button>

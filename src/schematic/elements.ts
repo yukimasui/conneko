@@ -19,6 +19,9 @@ import type { DeviceDefinition, ParamValues, PinDef, TerminalDef } from '../devi
 import type { SymbolDef } from './format';
 import { boxSymbol, contactSymbolId, librarySymbol, type BoxPin } from './symbols';
 
+/** 限時接点の記号の種類。計時中だけ動作する接点（スターデルタ用タイマーのスター用）は、遅れて戻る接点の記号で描く */
+const symbolTiming = (timed: 'on-delay' | 'off-delay' | 'interval' | undefined) => (timed === 'interval' ? 'off-delay' : timed);
+
 export type ElementKind =
   | 'coil'
   | 'contact'
@@ -205,7 +208,7 @@ export function deviceElements(def: DeviceDefinition, params?: ParamValues): Sch
         key: `${com}-${b}-${a}`,
         kind: 'contact',
         name: `c 接点 ${com}-${b}/${a}`,
-        symbol: contactSymbolId('C', nc.timed ?? no.timed ?? actuator, !!nc.directOpening),
+        symbol: contactSymbolId('C', symbolTiming(nc.timed ?? no.timed) ?? actuator, !!nc.directOpening),
         pinOf: { [com]: '1', [b]: '2', [a]: '3' },
         attributes: { T1: pinNumber(com), T2: pinNumber(b), T3: pinNumber(a) },
       });
@@ -214,8 +217,9 @@ export function deviceElements(def: DeviceDefinition, params?: ParamValues): Sch
   }
   for (const l of r.links) {
     if ((l.switch !== 'NO' && l.switch !== 'NC') || !free(l.from) || !free(l.to)) continue;
-    const name = `${l.timed === 'on-delay' ? '限時動作 ' : l.timed === 'off-delay' ? '限時復帰 ' : ''}${l.switch === 'NO' ? 'a 接点' : 'b 接点'}${l.positions ? `（位置 ${l.positions.join('・')} で閉）` : ''}`;
-    add(twoPin('contact', contactSymbolId(l.switch, l.timed ?? actuator, !!l.directOpening), name, l.from, l.to));
+    const name = `${l.timed === 'on-delay' ? '限時動作 ' : l.timed === 'off-delay' ? '限時復帰 ' : l.timed === 'interval' ? '計時中だけ動作する ' : ''}${l.switch === 'NO' ? 'a 接点' : 'b 接点'}${l.positions ? `（位置 ${l.positions.join('・')} で閉）` : ''}`;
+    // 計時中だけ動作する接点（スターデルタ用タイマーのスター用）は、遅れて戻る接点の記号で描く
+    add(twoPin('contact', contactSymbolId(l.switch, symbolTiming(l.timed) ?? actuator, !!l.directOpening), name, l.from, l.to));
   }
 
   // 5. PLC の出力点・入力点

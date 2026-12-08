@@ -56,6 +56,9 @@ PLC は [mitsubishi-plc-catalog.md](mitsubishi-plc-catalog.md)、安全コント
 | `mitsubishi.srd-t5.4a1b.dc24v` | SRD-T5 DC24V 4a1b | 直流操作形電磁継電器（コイル 2.2W） | 44×75 | SR-T5 4a1b と同じ、A1(+)・A2(−) | [K1] p.23・p.34・p.69 |
 | `mitsubishi.th-t18` | TH-T18 | サーマルリレー（S-T10/T12/T20 用、ヒーター 0.12〜15A） | 45×55 | 上部ピン 1/L1 3/L2 5/L3、下 2/T1 4/T2 6/T3、95-96(b)・97-98(a) | [K1] p.70 |
 | `mitsubishi.th-t25` | TH-T25 | サーマルリレー（S-T21/T25 用、ヒーター 0.24〜22A） | 63×53 | 上 1/L1 3/L2 5/L3、下 2/T1 4/T2 6/T3、96・95 / 98・97 | [K1] p.33・p.70 |
+| `mitsubishi.th-t50` | TH-T50 | サーマルリレー（S-T50 用、ヒーター 29・35・42A） | 75×60（推定） | TH-T25 と同じ並び | 機種一覧（呼びの範囲・組み合わせる電磁接触器）。ほかは推定 |
+| `mitsubishi.th-t65` | TH-T65 | サーマルリレー（S-T65/T80 用、ヒーター 15〜54A） | 88×66（推定） | 同上 | 同上 |
+| `mitsubishi.th-t100` | TH-T100 | サーマルリレー（S-T100 用、ヒーター 67・82A） | 100×72（推定） | 同上 | 同上 |
 
 ### インバーター
 
@@ -120,6 +123,7 @@ PLC は [mitsubishi-plc-catalog.md](mitsubishi-plc-catalog.md)、安全コント
 | `mitsubishi.nf30-fa.2p` / `mitsubishi.nv30-fa.2p` | 2 極品の端子記号（1/3・2/4）。3 極品の写真（[B3] p.3 の NF50-FAU、上 1・3・5、下 2・4・6）から推定 |
 | `mitsubishi.cp30-ba.3p` | 端子記号（1/3/5・2/4/6）。収録済みの 1P（1・2）・2P（1/3・2/4）の定義にそろえた |
 | `mitsubishi.th-t25` | 補助接点 98・97 の位置（96・95 の下側）。外形図の引出線から推定 |
+| `mitsubishi.th-t50` / `mitsubishi.th-t65` / `mitsubishi.th-t100` | 呼びごとの整定電流範囲（同じ呼びの TH-T25・TH-N シリーズと同じ値とした）、外形、主回路端子・補助接点の位置。絵は TH-T25 を枠の大きさに合わせて伸ばしたもの（定義は `src/devices/mitsubishi/th-t.ts` の `buildThT`）。メーカーの資料は、この版では確かめていない |
 | `mitsubishi.nf250-sv.3p` / `mitsubishi.nv250-sv.3p` | 極間ピッチ 35mm と主端子ネジの位置（上下の端から 9mm）。外形 W105×H165 は販売店の仕様表 |
 | `mitsubishi.s-t35.ac200v` | 補助接点の端子番号（13-14・21-22・31-32・43-44）と位置、主回路・コイル端子の位置。外形・2a2b・コイル保持 10VA は販売店の仕様表 |
 | `mitsubishi.s-t50.ac200v` | 外形（S-T35 と同じ 75×89 とした）、コイル保持 10VA、補助接点の端子番号と位置 |

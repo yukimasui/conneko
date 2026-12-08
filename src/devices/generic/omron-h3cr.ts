@@ -85,9 +85,9 @@ const selector = (cx: number, cy: number, label: string) => `
   <line x1="${cx}" y1="${cy}" x2="${cx + 3}" y2="${cy - 3}" stroke="#eee" stroke-width="1"/>
   ${text(cx, cy + 11, label, 3.6, '#333', 'normal')}`;
 
-export function buildH3crA8(supply: H3crSupply): DeviceDefinition {
-  const sp = SUPPLY[supply];
-  const svg = `
+/** 正面の図（ソケット P2CF-08 に挿した状態）。series は形名の表示、knobs は右上・左下・右下の切換つまみの名前、leds は表示灯の名前 */
+function drawing(label: string, series = 'H3CR', knobs: [string, string, string] = ['RANGE', 'UNIT', 'MODE'], leds: [string, string] = ['POWER', 'OUT']): string {
+  return `
   <defs>
     ${sideShade('sock', '#161718', '#2c2e30')}
     <linearGradient id="face-{{uid}}" x1="0" y1="0" x2="0" y2="1">
@@ -109,21 +109,39 @@ export function buildH3crA8(supply: H3crSupply): DeviceDefinition {
   <rect x="2" y="38" width="96" height="96" rx="3" fill="#3a3b3d" stroke="#111" stroke-width="0.7"/>
   <rect x="6" y="42" width="88" height="88" rx="2" fill="url(#face-{{uid}})" stroke="#8a8984" stroke-width="0.5"/>
   ${text(12, 51, 'OMRON', 4.6, '#1a3f80', 'bold', 'start')}
-  ${text(88, 51, 'H3CR', 5.4, '#222', 'bold', 'end')}
+  ${text(88, 51, series, 5.4, '#222', 'bold', 'end')}
   <circle cx="15" cy="58" r="2" fill="#3ad45a" stroke="#174" stroke-width="0.4"/>
-  ${text(19, 59.6, 'POWER', 3.2, '#333', 'normal', 'start')}
+  ${text(19, 59.6, leds[0], 3.2, '#333', 'normal', 'start')}
   <circle cx="15" cy="65" r="2" fill="#ff8a1e" stroke="#741" stroke-width="0.4"/>
-  ${text(19, 66.6, 'OUT', 3.2, '#333', 'normal', 'start')}
-  ${selector(80, 63, 'RANGE')}
+  ${text(19, 66.6, leds[1], 3.2, '#333', 'normal', 'start')}
+  ${selector(80, 63, knobs[0])}
   ${dial(50, 98, 15)}
-  ${selector(18, 116, 'UNIT')}
-  ${selector(82, 116, 'MODE')}
-  ${text(50, 127.5, sp.label, 3.6, '#333', 'normal')}
+  ${selector(18, 116, knobs[1])}
+  ${selector(82, 116, knobs[2])}
+  ${text(50, 127.5, label, 3.6, '#333', 'normal')}
   <!-- ネジ端子と端子番号（上の段 6・5・4・3、下の段 7・8・1・2） -->
   ${COLS.map((x) => screw(x, TOP_Y, 4.4, '#0b0b0c') + screw(x, BOT_Y, 4.4, '#0b0b0c')).join('')}
   ${['6', '5', '4', '3'].map((id, i) => text(COLS[i], TOP_Y + 13, id, 5, '#f2f2f2')).join('')}
   ${['7', '8', '1', '2'].map((id, i) => text(COLS[i], BOT_Y - 8.5, id, 5, '#f2f2f2')).join('')}
   ${text(74, H - 7, 'P2CF-08', 3.4, '#cfd3d6', 'normal')}`;
+}
+
+/** 接点の端子 */
+const contactTerminal = (id: string, note: string, hint: string, x: number, y: number): TerminalDef => ({
+  id,
+  label: id,
+  note,
+  hint,
+  x,
+  y,
+  side: y < 80 ? 'top' : 'bottom',
+  role: 'signal',
+  optional: true,
+});
+
+export function buildH3crA8(supply: H3crSupply): DeviceDefinition {
+  const sp = SUPPLY[supply];
+  const svg = drawing(sp.label);
 
   const c = (id: string, note: string, hint: string, x: number, y: number): TerminalDef => ({
     id,
@@ -166,5 +184,62 @@ export function buildH3crA8(supply: H3crSupply): DeviceDefinition {
     terminals,
     links,
     loadCurrent: sp.current,
+  };
+}
+
+export type H3crGSupply = 'ac100-120' | 'ac200-240';
+
+const G_SUPPLY: Record<H3crGSupply, { model: string; label: string; accepts: AcceptSpec[]; current: number; note: string }> = {
+  'ac100-120': { model: 'AC100-120', label: 'AC100-120V', accepts: [{ system: 'AC', minVoltage: 85, maxVoltage: 132 }], current: 0.06, note: 'AC100〜120V（50/60Hz）。許容 85〜110%' },
+  'ac200-240': { model: 'AC200-240', label: 'AC200-240V', accepts: [{ system: 'AC', minVoltage: 170, maxVoltage: 264 }], current: 0.03, note: 'AC200〜240V（50/60Hz）。許容 85〜110%' },
+};
+
+/**
+ * オムロン ソリッドステート・タイマ H3CR-G8L（スターデルタ用、8 ピン）を、表面接続ソケット P2CF-08 に挿した状態の機器定義を作る。
+ *
+ * 電源に通電するとスター用の接点が閉じ、スター始動時間（t1）がたつと開く。そのあと切り換え時間（t2。スター用とデルタ用の
+ * 電磁接触器が同時に入らない間）をおいて、デルタ用の接点が閉じる。電源を切ると、どちらも開く。
+ *
+ * 出典と推定:
+ *   機種の構成（限時接点: スター用 a 接点 1 つ・デルタ用 a 接点 1 つ。瞬時接点はない）は、オムロンの仕様の一覧から。
+ *   端子番号（電源 2・7、スター用 8–5、デルタ用 8–6）、時間の範囲、消費電力は、この環境からメーカーの資料を取得できなかったので、
+ *   H3CR-A8 の 8 ピンの並び（電源 2・7、接点 8・5・6）に合わせた推定。使う前に、機種の資料の接続図で確かめる。
+ *   正面の図は H3CR-A8 のものを流用している（つまみの名前だけを変えた）。
+ * 図面では、スター用の接点を「計時している間だけ閉じる接点」（timed: interval）、デルタ用の接点を限時動作の a 接点として表す
+ * （切り換え時間 t2 は、動きの確かめでは表さない。スター用が開いたあとにデルタ用が閉じる順だけを表す）。
+ */
+export function buildH3crG8l(supply: H3crGSupply): DeviceDefinition {
+  const sp = G_SUPPLY[supply];
+  const power = (id: string, x: number): TerminalDef => ({ id, label: id, note: `電源。${sp.note}`, hint: '電源', x, y: BOT_Y, side: 'bottom', role: 'input', accepts: sp.accepts });
+  const terminals: TerminalDef[] = [
+    contactTerminal('6', 'デルタ用の接点（a 接点 8-6。スター始動時間と切り換え時間がたつと閉じる）', 'デルタ用', COLS[0], TOP_Y),
+    contactTerminal('5', 'スター用の接点（a 接点 8-5。通電で閉じ、スター始動時間がたつと開く）', 'スター用', COLS[1], TOP_Y),
+    power('7', COLS[0]),
+    contactTerminal('8', 'スター用・デルタ用の接点の共通（8-5 がスター用、8-6 がデルタ用）', '接点COM', COLS[1], BOT_Y),
+    power('2', COLS[3]),
+  ];
+  const links: InternalLink[] = [
+    { from: '8', to: '5', switch: 'NO', timed: 'interval', ratedCurrent: 5 },
+    { from: '8', to: '6', switch: 'NO', timed: 'on-delay', ratedCurrent: 5 },
+  ];
+  return {
+    type: `omron.h3cr-g8l.${supply}`,
+    name: 'タイマー（スターデルタ用、ソケット付き）',
+    model: `H3CR-G8L ${sp.model} + P2CF-08`,
+    maker: 'オムロン',
+    category: 'contactor',
+    description:
+      `オムロンのスターデルタ用のソリッドステート・タイマ H3CR-G8L（DIN 48 × 48mm、8 ピン、電源 ${sp.note}）を表面接続ソケット P2CF-08 に挿した状態。` +
+      '電源 2・7 に通電するとスター用の接点 8-5 が閉じ、スター始動時間（つまみで設定。数秒〜120 秒）がたつと開く。そのあと切り換え時間（スター用とデルタ用の電磁接触器が同時に入らない間。0.05〜0.5 秒から選ぶ）をおいて、デルタ用の接点 8-6 が閉じる。' +
+      '8-5 をスター用の電磁接触器のコイルの回路に、8-6 をデルタ用の電磁接触器のコイルの回路に入れる（マルチモードのタイマーの限時 b 接点・限時 a 接点で代えるのと違い、切り換えの間の時間をタイマーが持つ）。' +
+      '電源を切ると、どちらの接点も開く。インタロック（スター用とデルタ用の互いの b 接点）は、タイマーとは別に入れる。端子番号・時間の範囲・消費電力は推定（資料で確かめていない）。',
+    labelPrefix: 'TR',
+    width: W,
+    height: H,
+    svg: drawing(sp.label, 'H3CR-G', ['t1', 'UNIT', 't2'], ['Y', '△']),
+    terminals,
+    links,
+    loadCurrent: sp.current,
+    estimated: '端子番号（電源 2・7、スター用 8-5、デルタ用 8-6）は H3CR-A8 の 8 ピンの並びに合わせた推定。スター始動時間・切り換え時間の範囲、消費電力、正面の図（H3CR-A8 の図を流用）も推定。使う前に、機種の資料の接続図で確かめる',
   };
 }

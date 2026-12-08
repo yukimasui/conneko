@@ -10,15 +10,17 @@
  *   合わなかった行より後は動かさない（前提が崩れているので、1 つの期待につき最初の 1 行だけを知らせる）。
  */
 import type { ExpectCase, ExpectState } from '../model/diagram';
-import { loadLogic, loadName, type LoadLogic } from './logic';
-import type { Model, Push } from './model';
-import { createSimulator, MODE_NAMES, operate, parseOperation, startSession, type SimAction, type SimControl, type SimSession, type SimSnapshot, type Simulator } from './simulate';
+import { internalLoadsOf, isMechanicalActor, loadLogic, loadName, windingsOf, type LoadLogic } from './logic';
+import { key, netIsWired, type DeviceInfo, type Model, type Push } from './model';
+import { createSimulator, findControl, MODE_NAMES, operate, parseOperation, splitOperation, startSession, type SimAction, type SimControl, type SimSession, type SimSnapshot, type Simulator } from './simulate';
 
 export interface ExpectStepResult {
   /** 行った操作の文（「PB2 を押して離す → 入る: MC1」）。操作のない行は空 */
   did: string[];
   /** 名前・書き方の誤り */
   invalid: string[];
+  /** 図面にあるが、まだ電線をつないでいないので、操作できない・状態を見られないもの（機器名） */
+  unwired: string[];
   /** 期待と合わなかった所 */
   failed: string[];
   /** 合わなかった所に関わる機器 */
@@ -33,6 +35,8 @@ export interface ExpectResult {
   name: string;
   /** すべての行が、書いたとおりになった */
   ok: boolean;
+  /** 名前は合っているが、配線がまだなので確かめていない（配線の途中の図面） */
+  unwired: boolean;
   steps: ExpectStepResult[];
 }
 
@@ -69,6 +73,26 @@ export function runExpect(m: Model, cases: ExpectCase[], logic: LoadLogic[] = lo
   };
   const watchable = () => [...new Set([...first.loads.map((l) => l.name), ...sim.safety, ...first.inputs.map((x) => x.name)])];
 
+  // --- 配線の途中の図面: 名前は図面にあるが、まだ電線をつないでいないもの ---
+  const deviceOf = (name: string) => {
+    const base = name.split(/[.（(\[]/)[0];
+    return [...m.devices.values()].find((info) => same(info.device.id, base));
+  };
+  /** 電線をつなげば、状態を見られる機器か（コイル・表示灯・ブザー・電動機・電磁弁、PLC の入力ユニット） */
+  const canBeWatched = (info: DeviceInfo) =>
+    windingsOf(info.def).length > 0 ||
+    internalLoadsOf(info).some((l) => !isMechanicalActor(info, l.terminals)) ||
+    !!info.def.schematic?.elements?.length ||
+    ['contactor', 'valve', 'motor', 'plc'].includes(info.def.category);
+  const hasOpenTerminal = (info: DeviceInfo) => info.r.terminals.some((t) => !netIsWired(m, key(info.device.id, t.id)));
+  /** 電線をつないだとしたら操作できるもの（名前の確かめにだけ使う） */
+  let whenWired: Simulator | undefined;
+  const unwiredOp = (name: string) => !findControl(sim, name) && !!deviceOf(name) && !!findControl((whenWired ??= createSimulator(m, logic, { assumeWired: true })), name);
+  const unwiredWatch = (name: string) => {
+    const info = deviceOf(name);
+    return !!info && canBeWatched(info) && hasOpenTerminal(info);
+  };
+
   /** 期待と合っていなければ、その文 */
   const mismatch = (name: string, w: Watch, want: ExpectState, snap: SimSnapshot): string | undefined => {
     if (w.kind === 'load') {
@@ -92,16 +116,20 @@ export function runExpect(m: Model, cases: ExpectCase[], logic: LoadLogic[] = lo
     // 先に、名前・書き方を確かめる（誤りがあれば、この期待は動かさない）
     const plans = c.steps.map((step) => {
       const invalid: string[] = [];
+      const unwired: string[] = [];
       const ops: { control: SimControl; action: SimAction }[] = [];
       for (const op of step.do) {
         const r = parseOperation(sim, op);
-        if ('error' in r) invalid.push(r.error);
-        else ops.push(r);
+        if (!('error' in r)) ops.push(r);
+        else if (unwiredOp(splitOperation(op).name)) unwired.push(deviceOf(splitOperation(op).name)!.device.id);
+        else invalid.push(r.error);
       }
       const sees: { name: string; watch: Watch; want: ExpectState }[] = [];
       for (const [name, want] of Object.entries(step.see)) {
         const watch = watchOf(name);
-        if (!watch) {
+        if (!watch && unwiredWatch(name)) {
+          unwired.push(deviceOf(name)!.device.id);
+        } else if (!watch) {
           const all = watchable();
           invalid.push(`"${name}" は、状態を見られるもの（電線をつないだコイル・表示灯・電磁弁・電動機と、PLC の入力）にありません。この図面で書けるもの: ${all.length ? `${all.slice(0, 30).join('・')}${all.length > 30 ? ' …' : ''}` : 'なし'}`);
         } else if ((want === 'star' || want === 'delta') && !(watch.kind === 'load' && watch.windings)) {
@@ -109,13 +137,13 @@ export function runExpect(m: Model, cases: ExpectCase[], logic: LoadLogic[] = lo
         } else sees.push({ name, watch, want });
       }
       if (!Object.keys(step.see).length) invalid.push('操作のあとの状態が書かれていません（PB2 => MC1 on のように、=> のあとに「名前 状態」を書きます）');
-      return { invalid, ops, sees };
+      return { invalid, unwired: [...new Set(unwired)], ops, sees };
     });
-    const valid = plans.every((p) => !p.invalid.length);
+    const valid = plans.every((p) => !p.invalid.length && !p.unwired.length);
     let session: SimSession = startSession(sim);
     let broken = !valid;
     const steps = plans.map((p): ExpectStepResult => {
-      if (broken) return { did: [], invalid: p.invalid, failed: [], devices: [], on: [], ran: false };
+      if (broken) return { did: [], invalid: p.invalid, unwired: p.unwired, failed: [], devices: [], on: [], ran: false };
       const did: string[] = [];
       const failed: string[] = [];
       const devices: string[] = [];
@@ -135,9 +163,9 @@ export function runExpect(m: Model, cases: ExpectCase[], logic: LoadLogic[] = lo
       if (!snap.stable) failed.push(`${snap.flutter.join('・')} が入り切りを繰り返して、落ち着きません`);
       if (snap.shorts.length) failed.push(`この状態では短絡します（${snap.shorts.join('、')} がつながっています）`);
       if (failed.length) broken = true;
-      return { did, invalid: [], failed, devices: [...new Set(devices)], on: onLoads(snap), ran: true };
+      return { did, invalid: [], unwired: [], failed, devices: [...new Set(devices)], on: onLoads(snap), ran: true };
     });
-    return { name: c.name, ok: steps.every((s) => s.ran && !s.failed.length), steps };
+    return { name: c.name, ok: steps.every((s) => s.ran && !s.failed.length), unwired: !valid && plans.every((p) => !p.invalid.length), steps };
   });
 }
 
@@ -153,6 +181,20 @@ export function checkExpect(m: Model, push: Push, cases: ExpectCase[] | undefine
   const results = runExpect(m, cases, logic);
   results.forEach((r, i) => {
     const c = cases[i];
+    if (r.unwired) {
+      // 配線の途中: 名前は合っているので、行ごとには言わず、期待 1 つにつき 1 つだけ知らせる（最初にそういう名前が出てくる行に付ける）
+      const names = [...new Set(r.steps.flatMap((s) => s.unwired))];
+      push({
+        severity: 'error',
+        rule: 'expect-unwired',
+        message: `動きの期待「${c.name}」は、まだ確かめられません: ${names.join('・')} に、まだ電線がつながっていません（押しボタン・スイッチは接点の両側、コイル・表示灯・電動機は両方の端子。配線すると、書いたとおりに動くかを確かめます。期待の行は、書き換えなくてかまいません）`,
+        devices: names,
+        wires: [],
+        key: `expect-unwired:${i}`,
+        expect: { case: i, step: r.steps.findIndex((s) => s.unwired.length) },
+      });
+      return;
+    }
     r.steps.forEach((s, j) => {
       if (s.invalid.length) {
         push({
@@ -215,6 +257,11 @@ export function expectSummary(results: ExpectResult[]): string | undefined {
   if (!results.length) return undefined;
   const ok = results.filter((r) => r.ok).length;
   if (ok === results.length) return `動きの期待 ${results.length} 件: すべて書いたとおりに動きます`;
-  const bad = results.filter((r) => !r.ok).map((r) => `「${r.name}」`);
-  return `動きの期待 ${results.length} 件のうち ${results.length - ok} 件が合いません（${bad.join('、')}）`;
+  const names = (list: ExpectResult[]) => list.map((r) => `「${r.name}」`).join('、');
+  const unwired = results.filter((r) => r.unwired);
+  const bad = results.filter((r) => !r.ok && !r.unwired);
+  return [
+    `動きの期待 ${results.length} 件のうち、`,
+    [bad.length ? `${bad.length} 件が合いません（${names(bad)}）` : '', unwired.length ? `${unwired.length} 件は、配線がまだなので確かめていません（${names(unwired)}）` : ''].filter(Boolean).join('。'),
+  ].join('');
 }

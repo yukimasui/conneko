@@ -380,3 +380,78 @@ describe('接点をすべて閉じると相がつながる主回路（正逆転�
     expect([...numbers].sort()).toEqual(['R6', 'S6', 'T6', 'U2', 'V2', 'W2']);
   });
 });
+
+describe('スターデルタ用のタイマー（スター用の接点・デルタ用の接点を持つ）と、大きいサーマルリレー', () => {
+  /** テンプレートのタイマーを、スターデルタ用（H3CR-G8L 相当）に替える。スター用は 8-5、デルタ用は 8-6（デルタ用の自己保持は不要） */
+  const timer = (source: string) =>
+    [
+      ['omron.h3cr-a8.ac100-240', 'omron.h3cr-g8l.ac200-240'],
+      ['MC6.A1 -- TR1.7 -- TR1.1 -- MC8.43', 'MC6.A1 -- TR1.7 -- TR1.8'],
+      ['304: TR1.4 -- MC8.21', '304: TR1.5 -- MC8.21'],
+      ['306: TR1.3 -- MC8.44 -- MC7.21', '306: TR1.6 -- MC7.21'],
+    ].reduce((s, [from, to]) => swap(s, from, to), source);
+  const g8l = timer(base);
+
+  it('スター用の接点は、計時中だけ閉じる（電圧がかかると閉じ、時間がたつと開く）。デルタ用は、時間がたつと閉じる', () => {
+    expect(rules(g8l)).toEqual([]);
+    const r = run(g8l, ['PB8', 'TR1', 'PB7']);
+    expect(r.texts[0]).toBe('PB8 を押して離す → 押している間 入る: MC6・MC7・M3（スター結線）・TR1・PL3、離したあと そのまま');
+    expect(r.texts[1]).toBe('TR1 の時間がたつ → 入る: MC8 / 切れる: MC7 / 切り換わる: M3（スター結線 → デルタ結線）');
+    expect(r.on).toEqual([]);
+    // 止めてから起動し直すと、もう一度スター結線から始まる（計時は、電圧が切れると戻る）
+    expect(run(g8l, ['PB8', 'TR1', 'PB7', 'PB8']).on).toContain('M3:star');
+  });
+
+  it('読み返し: スター用のコイルには「計時中」、デルタ用のコイルには「限時」の接点として出る', () => {
+    const rows = loadLogic(model(g8l));
+    expect(rows.find((l) => l.device === 'MC7' && l.load === 'coil')!.text).toContain('TR1(計時中 a)');
+    expect(rows.find((l) => l.device === 'MC8' && l.load === 'coil')!.text).toContain('TR1(限時 a)');
+  });
+
+  it('スター用とデルタ用の接点を取り違えると、デルタ結線で直接回り始めることを、接点の端子つきで知らせる', () => {
+    const swapped = swap(swap(g8l, '304: TR1.5 -- MC8.21', '304: TR1.6 -- MC8.21'), '306: TR1.6 -- MC7.21', '306: TR1.5 -- MC7.21');
+    expect(rules(swapped)).toEqual(['star-delta-direct']);
+    const text = issue(swapped, 'star-delta-direct')!.message;
+    expect(text).toContain('デルタ用 MC8 のコイルの回路に、TR1 のスター用の接点（端子 8–5）が入っています');
+    expect(text).toContain('デルタ用の接点（端子 8–6）につなぎ替えます');
+    expect(text).toContain('スター用 MC7 のコイルの回路に、TR1 のデルタ用の接点（端子 8–6）が入っています');
+    // 限時 a・b 接点の取り違え（ふつうのタイマー）の文は出さない
+    expect(text).not.toContain('限時 b 接点');
+  });
+
+  /** 15kW（定格 56A）のスターデルタ始動: 巻線の電流 32.3A。主・デルタ用は S-T50、スター用は S-T25、サーマルリレーは TH-T50 の 35A */
+  const large = [
+    ['ELB1 = mitsubishi.nv32-sv.3p(ratedCurrent=20)', 'ELB1 = mitsubishi.nv125-sv.3p(ratedCurrent=75)'],
+    ['MCCB3 = mitsubishi.nf32-sv.3p(ratedCurrent=20)', 'MCCB3 = mitsubishi.nf125-sv.3p(ratedCurrent=75)'],
+    ['MC6  = mitsubishi.s-t21.ac200v', 'MC6  = mitsubishi.s-t50.ac200v'],
+    ['MC8  = mitsubishi.s-t21.ac200v', 'MC8  = mitsubishi.s-t50.ac200v'],
+    ['MC7  = mitsubishi.s-t21.ac200v', 'MC7  = mitsubishi.s-t25.ac200v'],
+    ['THR3 = mitsubishi.th-t25(heater=9)', 'THR3 = mitsubishi.th-t50(heater=35)'],
+    ['generic.motor.3p-6lead(ratedCurrent=15.4)', 'generic.motor.3p-6lead(ratedCurrent=56)'],
+  ]
+    .reduce((s, [from, to]) => swap(s, from, to), g8l)
+    .replaceAll('wire KIV 3.5sq black {', 'wire KIV 22sq black {')
+    .replaceAll('wire KIV 3.5sq green {', 'wire KIV 14sq green {')
+    .replace('green 3.5sq', 'green 14sq');
+
+  it('15kW のスターデルタ始動（S-T50・TH-T50・スターデルタ用のタイマー）は、エラー・警告なしで、スター → デルタと動く', () => {
+    expect(rules(large)).toEqual([]);
+    expect(run(large, ['PB8', 'TR1']).on).toContain('M3:delta');
+  });
+
+  it('巻線の電流に合わないヒーター呼び（線電流で選んだ TH-T65 の 54A）は、巻線の電流で選ぶように警告する', () => {
+    const line = swap(large, 'THR3 = mitsubishi.th-t50(heater=35)', 'THR3 = mitsubishi.th-t65(heater=54)');
+    const text = issue(line, 'overload-setting')!.message;
+    expect(text).toContain('M3 の巻線の電流 32.33A（定格電流 56A の 1/√3');
+    // 入る呼びを挙げる
+    expect(text).toContain('35');
+  });
+
+  it('大きいサーマルリレーの呼びは、小さい枠と同じ呼びなら同じ整定範囲（機種ごとに、呼びの選択肢が決まっている）', () => {
+    const heaters = (type: string) => (getDeviceDefinition(type)!.params!.find((p) => p.key === 'heater')!.options ?? []).map((o) => Number(typeof o === 'object' ? o.value : o));
+    expect(heaters('mitsubishi.th-t50')).toEqual([29, 35, 42]);
+    expect(heaters('mitsubishi.th-t65')).toEqual([15, 22, 29, 35, 42, 54]);
+    expect(heaters('mitsubishi.th-t100')).toEqual([67, 82]);
+    for (const type of ['mitsubishi.th-t50', 'mitsubishi.th-t65', 'mitsubishi.th-t100']) expect(getDeviceDefinition(type)!.estimated, type).toBeTruthy();
+  });
+});

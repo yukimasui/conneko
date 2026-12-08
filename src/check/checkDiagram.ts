@@ -120,6 +120,8 @@ export function checkDiagram(diagram: Diagram, lookup: DefLookup): CheckIssue[] 
     return !!info && hasEstimates(info.def);
   };
   for (const i of issues) {
+    // 動きの期待（expect-…）は、機器の仕様ではなく動きの話なので、印を付けない
+    if (i.rule.startsWith('expect-')) continue;
     const ids = [...i.devices, ...i.wires.flatMap((w) => wireEnds.get(w) ?? [])];
     if (ids.some(estimated)) i.estimated = true;
   }

@@ -89,7 +89,7 @@ export function LogicList({
   const replay = (index: number) => {
     const c = cases?.[index];
     if (!c) return;
-    const bad = results[index]?.steps.findIndex((s) => s.failed.length || s.invalid.length) ?? -1;
+    const bad = results[index]?.steps.findIndex((s) => s.failed.length || s.invalid.length || s.unwired.length) ?? -1;
     let s = startSession(sim);
     let text = '';
     const done: { op: string; snap: SimSnapshot }[] = [];
@@ -240,18 +240,24 @@ export function LogicList({
           </div>
           {cases!.map((c, i) => {
             const r = results[i];
-            const bad = r?.steps.findIndex((s) => s.failed.length || s.invalid.length) ?? -1;
+            const bad = r?.steps.findIndex((s) => s.failed.length || s.invalid.length || s.unwired.length) ?? -1;
+            const mark = r?.ok ? '✓' : r?.unwired ? '…' : '✗';
+            const markTitle = r?.ok ? '書いたとおりに動きます' : r?.unwired ? '配線がまだなので、確かめていません' : '合いません';
             return (
               <div key={`${i}:${c.name}`} className={`expects__case${r?.ok ? ' is-ok' : ' is-bad'}`}>
-                <span className="expects__mark" title={r?.ok ? '書いたとおりに動きます' : '合いません'}>
-                  {r?.ok ? '✓' : '✗'}
+                <span className="expects__mark" title={markTitle}>
+                  {mark}
                 </span>
                 <div className="expects__body">
                   <div className="expects__name">{c.name}</div>
                   {c.steps.map((s, j) => (
                     <div key={j} className={`expects__step${j === bad ? ' is-bad' : bad >= 0 && j > bad ? ' is-skipped' : ''}`}>
                       <code>{stepText(s)}</code>
-                      {j === bad && <div className="expects__why">{[...r.steps[j].invalid, ...r.steps[j].failed].join('。')}</div>}
+                      {j === bad && (
+                        <div className="expects__why">
+                          {r.unwired ? `まだ確かめられません: ${[...new Set(r.steps.flatMap((x) => x.unwired))].join('・')} に、まだ電線がつながっていません` : [...r.steps[j].invalid, ...r.steps[j].failed].join('。')}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

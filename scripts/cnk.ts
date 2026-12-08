@@ -25,7 +25,8 @@ import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadLogic, loadName, logicReport, windingsOf } from '../src/check/logic';
 import { isAdjustableOverload, SETTING_RANGE } from '../src/check/protection';
-import { controlName, createSimulator, MODE_NAMES, operate, parseOperation, safetyHints, startSession, type SimControl, type SimSession } from '../src/check/simulate';
+import { controlName, createSimulator, MODE_NAMES, operate, parseOperation, safetyHints, startSession, type SimControl, type SimSession, type Simulator } from '../src/check/simulate';
+import { hasEstimates } from '../src/devices/estimates';
 import { expectSummary, runExpect } from '../src/check/expect';
 import { coilSurgeSuppressed, hasInductiveCoil } from '../src/devices/surge';
 import { buildModel, key, UnionFind, type Model } from '../src/check/model';
@@ -76,7 +77,7 @@ const flags = new Set(args.filter((a) => a.startsWith('--')));
 const [command, ...rest] = args.filter((a) => !a.startsWith('--'));
 
 const USAGE = `使い方: npm run cnk -- <コマンド> …
-  check <ファイル|->          構文・名前・配線を検査して指摘を出す（--strict で警告も失敗扱い）
+  check <ファイル|->          構文・名前・配線を検査して指摘を出す（--strict で警告も失敗扱い）。図面に書いた動きの期待（expect "名前" { PB2 => MC1 on }）も、そのとおりに動くか確かめる
   fix <ファイル|-> [出力]     色・太さの指摘を自動で直す（電線を書いた行の色・太さだけを書き換え、直したあとの検査の結果も出す）
   build <入力|-> [出力.json]  図面 JSON に書き出す（入力の次が出力。例: build in.cnk out.json）
   print <図面.json|->         図面 JSON を配線言語にする（--positions で位置も。配線言語を渡すと整えて出し直す）
@@ -134,6 +135,12 @@ const shown = (file: string) => (file === STDIN ? '標準入力' : file);
 const nameOf = (file: string) => (file === STDIN ? '標準入力' : basename(file));
 
 /** 指摘をすべて表示する */
+/** sim の「はじめ」の行（切り換えスイッチがあれば、はじめの位置も言う） */
+function startLine(sim: Simulator): string {
+  const selectors = sim.controls.filter((c) => c.kind === 'selector').map((c) => `${c.label}=${c.home}`);
+  return `はじめ（何も操作していない${selectors.length ? `。切り換えスイッチの位置は ${selectors.join('・')}` : ''}）:`;
+}
+
 function printDiagnostics(file: string, result: SourceResult, out: (text: string) => void = console.log) {
   for (const d of result.diagnostics) out(`${formatDiagnostic(d, result.source, shown(file))}\n`);
 }
@@ -234,6 +241,11 @@ const commands: Record<string, () => void> = {
     const result = load(file);
     printDiagnostics(file, result);
     console.log(summaryLine(file, result));
+    // 「（機器の仕様に推定の値を含む）」の印の意味と、どの機器種別のことかを 1 度だけ言う
+    if (result.diagnostics.some((d) => d.estimated)) {
+      const types = [...new Set(result.diagram.devices.filter((d) => { const def = lookup(d.type); return !!def && hasEstimates(def); }).map((d) => d.type))];
+      console.log(`指摘の「（機器の仕様に推定の値を含む）」は、関わる機器のデータに、資料で確かめきれていない値があるという印です（この図面では ${types.slice(0, 4).join('、')}${types.length > 4 ? ' など' : ''}。どの値かは npm run cnk -- terminals <機器種別>）。指摘の内容は変わりません。実物を選ぶときに、その機器の資料で確かめます`);
+    }
     const fixable = result.issues.filter((i) => i.fix).length;
     if (fixable && result.format === 'cnk' && file !== STDIN) console.log(`色・太さの指摘 ${fixable} 件は、npm run cnk -- fix ${file} で自動で直せます（電線を書いた行の色・太さだけを書き換えます）`);
     // 動きの期待（expect）を書いた図面: 確かめた結果のまとめ（合わない所は、上の指摘に出ている）
@@ -497,6 +509,9 @@ const commands: Record<string, () => void> = {
     }
     const r = resolveDevice(def, params);
     console.log(`${def.type}  ${def.name}（${def.model}）  機器名の接頭辞 ${def.labelPrefix}`);
+    // 推定の値を含む機器（check の指摘に「機器の仕様に推定の値を含む」と付く）: どの値が推定かを出す
+    if (typeof def.estimated === 'string') console.log(`  ※ 推定の値（資料で確かめきれていない値。実機の資料で確かめてから使います）: ${def.estimated}`);
+    else if (hasEstimates(def)) console.log('  ※ この機器のデータには、推定の値を含みます（資料で確かめきれていない値。下の説明・端子の注記に「推定」と書いた所。実機の資料で確かめてから使います）');
     if (hasIo(def, params)) {
       console.log('  ※ 下の入出力番号（R000 など）は 1 台目に装着したときのもの。装着位置で変わります（出力ユニットは R200〜 など）。実際の番号は `io <ファイル>` で確かめられます。');
     }
@@ -588,7 +603,9 @@ const commands: Record<string, () => void> = {
             ? l.switch === 'NO'
               ? '限時 a 接点（電圧がかかってから、時間がたつと閉じる）'
               : '限時 b 接点（電圧がかかってから、時間がたつと開く）'
-            : l.switch === 'NO'
+            : l.timed === 'interval'
+              ? '計時中だけ閉じる a 接点（電圧がかかると閉じ、時間がたつと開く。スター用）'
+              : l.switch === 'NO'
               ? 'a 接点（動作で閉じる）'
               : 'b 接点（動作で開く）';
         console.log(`    ${`${l.from} – ${l.to}`.padEnd(14)} ${kind}${by ? `  ${by}` : ''}`);
@@ -598,7 +615,9 @@ const commands: Record<string, () => void> = {
       if (contacts.some((l) => l.timed === 'on-delay')) {
         const start = r.terminals.find((t) => /スタート入力/.test(t.note ?? ''));
         console.log(
-          `  ※ タイマーは、オンディレー（電源の端子に電圧がかかってから、設定の時間がたつと限時接点が切り換わる。電圧が切れると、すぐ戻る）として扱います` +
+          (contacts.some((l) => l.timed === 'interval')
+            ? `  ※ スターデルタ用のタイマー: 電源の端子に電圧がかかるとスター用の接点が閉じ、設定の時間がたつとスター用が開いてデルタ用が閉じます（電圧が切れると、どちらも開く）`
+            : `  ※ タイマーは、オンディレー（電源の端子に電圧がかかってから、設定の時間がたつと限時接点が切り換わる。電圧が切れると、すぐ戻る）として扱います`) +
             `${start ? `。スタート入力 ${start.id} はつながなくてかまいません（電源を入れたときから時間を数えるモードで使う）` : ''}。` +
             `動かして確かめるとき（sim）は、機器名だけを書くと、時間がたったことにします（例: ${def.labelPrefix}1）`,
         );
@@ -892,7 +911,7 @@ const commands: Record<string, () => void> = {
           console.log(`      ${closed.join('、')}`);
         }
       }
-      console.log('はじめ（何も操作していない）:');
+      console.log(startLine(sim));
       now(session);
       const first = sim.controls.find((c) => c.kind === 'momentary' && /運転|起動|始動|正転|スタート|START|RUN|ON/i.test(c.note)) ?? sim.controls.find((c) => c.kind === 'momentary') ?? sim.controls.find((c) => c.kind === 'output') ?? sim.controls[0];
       // 例: リセットが要るならリセット → 運転 → 非常停止（なければサーマル）を動作させて戻す
@@ -903,7 +922,7 @@ const commands: Record<string, () => void> = {
       console.log(`例: npm run cnk -- sim ${shown(file)} ${example.join(' ')}${example.length > 1 ? '   （左から順に操作します）' : ''}`);
       return;
     }
-    console.log('はじめ（何も操作していない）:');
+    console.log(startLine(sim));
     now(session);
     ops.forEach((op, i) => {
       const n = `${i + 1}.`;

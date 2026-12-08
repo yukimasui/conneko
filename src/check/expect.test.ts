@@ -93,6 +93,40 @@ expect "名前の誤り" {
     expect(d.map((x) => x.span?.start.line)).toEqual([lineOf(src, 'PB9 =>'), lineOf(src, 'PB2 => MC7'), lineOf(src, 'PB2=1')]);
   });
 
+  it('配線の途中（機器はあるが、電線がまだ）は expect-unwired を、期待 1 つにつき 1 つだけ出す', () => {
+    // 操作回路をまだ配線していない図面に、期待だけ書いてある（機器を置いて、AI に配線させるときの形）
+    const source = [
+      'PS1 = generic.power-source.3p200v',
+      'CP1 = mitsubishi.cp30-ba.2p(ratedCurrent=5)',
+      'MC1 = mitsubishi.s-t12.ac200v',
+      'PB1 = omron.a22nn-bnm-g002(color=NR)',
+      'PB2 = omron.a22nn-bnm-g100(color=NG)',
+      'PL1 = generic.pilot-lamp.ac(voltage=200, lensColor=green)',
+      'PS1.[R, S] -- CP1.[1, 3]',
+      'expect "運転と停止" {',
+      '  PB2 => MC1 on, PL1 on',
+      '  PB1 => MC1 off',
+      '}',
+    ].join('\n');
+    const r = readSource(source, options);
+    const issues = r.issues.filter((i) => i.rule.startsWith('expect-'));
+    expect(issues.map((i) => i.rule)).toEqual(['expect-unwired']);
+    expect(issues[0].severity).toBe('error');
+    expect(issues[0].message).toContain('動きの期待「運転と停止」は、まだ確かめられません: PB2・MC1・PL1・PB1 に、まだ電線がつながっていません');
+    expect(issues[0].expect).toEqual({ case: 0, step: 0 });
+    const d = r.diagnostics.find((x) => x.code === 'expect-unwired')!;
+    expect(d.span?.start.line).toBe(lineOf(source, 'PB2 => MC1 on'));
+    // 配線すると、ふつうに確かめる（書いたとおりに動けば、指摘なし）
+    const wired = source.replace('expect "運転と停止"', 'CP1.2 -- PB1.1\nPB1.2 -- PB2.3\nPB1.2 -- MC1.13\nPB2.4 -- MC1.14\nPB2.4 -- MC1.A1\nMC1.A1 -- PL1.X1\nCP1.4 -- MC1.A2\nCP1.4 -- PL1.X2\nexpect "運転と停止"');
+    expect(readSource(wired, options).issues.filter((i) => i.rule.startsWith('expect-'))).toEqual([]);
+    // 図面にない名前・操作できない機器（電磁接触器）は、配線の途中でも expect-invalid
+    const wrong = source.replace('PB2 => MC1 on, PL1 on', 'MC1 => PL9 on');
+    const bad = readSource(wrong, options).issues.filter((i) => i.rule.startsWith('expect-'));
+    expect(bad.map((i) => i.rule)).toEqual(['expect-invalid']);
+    expect(bad[0].message).toContain('操作できるもの "MC1" が見つかりません');
+    expect(bad[0].message).toContain('"PL9" は、状態を見られるもの');
+  });
+
   it('書き方の誤りは、コンパイルのエラー（その行だけを読み飛ばす）', () => {
     const src = `${starter}
 expect "書き方" {

@@ -38,6 +38,8 @@ export interface SimControl {
   positions?: string[];
   /** selector の、はじめの位置 */
   home?: string;
+  /** selector の、位置ごとに閉じる接点（電線をつないだものだけ。「1–2」のように端子で書く） */
+  closes?: Record<string, string[]>;
   /** a 接点と b 接点の両方に電線をつないである（切り換わりの順で、結果が変わることがある） */
   changeover?: boolean;
   /** 動作させる・戻すときの言い方（機器名に続ける。例: 「を押す」「がトリップする」） */
@@ -145,10 +147,11 @@ const emptyState = (): SimState => ({ coils: new Set(), safety: new Set(), elaps
 const copy = (s: SimState): SimState => ({ coils: new Set(s.coils), safety: new Set(s.safety), elapsed: new Set(s.elapsed), held: new Set(s.held) });
 const natural = (a: string, b: string) => a.localeCompare(b, 'ja', { numeric: true });
 
-export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Simulator {
+export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m), options: { assumeWired?: boolean } = {}): Simulator {
   const { inputsOf, stateOf } = liveStates(m);
   const root = (k: string) => m.fixed.find(k);
-  const wired = (s: SwitchLink) => netIsWired(m, s.a) || netIsWired(m, s.b);
+  // assumeWired: 電線をつないでいない接点も数える（「配線すれば操作できるもの」の一覧を作るときだけ。動かすのには使わない）
+  const wired = (s: SwitchLink) => !!options.assumeWired || netIsWired(m, s.a) || netIsWired(m, s.b);
   const note = (id: string) => {
     const info = m.devices.get(id);
     return info?.device.note || info?.def.name || '';
@@ -186,14 +189,21 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
       if (controls.has(s.device)) continue;
       // つまみの位置は、機器の定義（接点が閉じない位置も含む）から。なければ、接点（電線をつないでいないものも含む）に出てくる位置
       const all = info.def.schematic?.positions ?? [...new Set(info.r.links.flatMap((x) => x.positions ?? []))];
-      controls.set(s.device, { id: s.device, label: s.device, device: s.device, note: note(s.device), kind: 'selector' as const, positions: all, home: info.def.schematic?.home ?? all[0], ...WORDS.none });
+      // 位置ごとに閉じる接点（「位置 1 は、どの端子の間が閉じるのか」を、操作の文で言えるように）
+      const closes: Record<string, string[]> = {};
+      const terminalId = (k: string) => m.terminals.get(k)?.terminal.id ?? k;
+      for (const x of m.switchLinks) {
+        if (x.device !== s.device || !x.link.positions?.length || !wired(x) || x.link.safetyContact) continue;
+        for (const pos of x.link.positions) (closes[pos] ??= []).push(`${terminalId(x.a)}–${terminalId(x.b)}`);
+      }
+      controls.set(s.device, { id: s.device, label: s.device, device: s.device, note: note(s.device), kind: 'selector' as const, positions: all, home: info.def.schematic?.home ?? all[0], closes, ...WORDS.none });
       continue;
     }
     const unit = unitOf(s);
     if (l.timed) {
       const t = timers.get(s.device) ?? { on: false, off: false };
-      if (l.timed === 'on-delay') t.on = true;
-      else t.off = true;
+      if (l.timed === 'off-delay') t.off = true;
+      else t.on = true;
       timers.set(s.device, t);
     }
     if (coilUnits.has(unit) || safetyUnits.has(unit) || controls.has(unit)) continue;
@@ -261,6 +271,8 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
     else if (coilUnits.has(unit)) {
       active = st.coils.has(unit);
       if (l.timed === 'on-delay') active = active && st.elapsed.has(s.device);
+      // 計時している間だけ動作する接点（スターデルタ用タイマーのスター用）: 時間がたつと戻る
+      if (l.timed === 'interval') active = active && !st.elapsed.has(s.device);
       if (l.timed === 'off-delay') active = active || st.held.has(s.device);
     } else {
       // 切り換わりの途中は、a 接点も b 接点も開いている
@@ -494,7 +506,10 @@ export function operate(sim: Simulator, session: SimSession, c: SimControl, acti
       snap = sim.step(input(), snap.state);
     }
     const through = via.slice(0, -1);
-    return { session: { on, positions, snap }, text: `${c.label} を ${pos} にする${through.length ? `（${through.join('・')} を通る）` : ''} → ${via.length ? changeText(before, snap) : 'いまの位置です'}` };
+    // その位置で閉じる接点（端子）を添える: 「位置 1 を選ぶと、どの接点が閉じるのか」が、配線を直すときの手がかりになる
+    const closed = c.closes?.[pos]?.length ? `接点 ${c.closes[pos].join('・')} が閉じる` : '';
+    const notes = [closed, through.length ? `${through.join('・')} を通る` : ''].filter(Boolean).join('。');
+    return { session: { on, positions, snap }, text: `${c.label} を ${pos} にする${notes ? `（${notes}）` : ''} → ${via.length ? changeText(before, snap) : 'いまもこの位置です（変わらない）'}` };
   }
   if (c.kind === 'timer') {
     const snap = sim.elapse(c.id, input(), before.state);
@@ -512,9 +527,15 @@ export function operate(sim: Simulator, session: SimSession, c: SimControl, acti
     const snap = sim.step(input(), pressed.state);
     const race2 = race1 ? '' : raceNote(sim, c, input(), pressed, snap);
     const after = changeText(pressed, snap);
+    // 押している間に入ったもののうち、離しても入ったままのもの（一部だけが切れるときに、残るものを言う。「切れる: RY1」だけでは、自己保持がないように読める）
+    const was = new Set(before.loads.filter((l) => l.on).map((l) => l.name));
+    const still = new Set(snap.loads.filter((l) => l.on).map((l) => l.name));
+    const kept = pressed.loads.filter((l) => l.on && !was.has(l.name) && still.has(l.name)).map((l) => l.name);
+    const dropped = pressed.loads.some((l) => l.on && !still.has(l.name));
+    const keep = dropped && kept.length ? `（${kept.join('・')} は入ったまま）` : '';
     return {
       session: { on, positions, snap },
-      text: `${c.label} を押して離す → 押している間 ${changeText(before, pressed)}${pressed.stable ? '' : `（${pressed.flutter.join('・')} が入り切りを繰り返す）`}、離したあと ${after === '変わらない' ? 'そのまま' : after}${race1 || race2}`,
+      text: `${c.label} を押して離す → 押している間 ${changeText(before, pressed)}${pressed.stable ? '' : `（${pressed.flutter.join('・')} が入り切りを繰り返す）`}、離したあと ${after === '変わらない' ? 'そのまま' : after}${keep}${race1 || race2}`,
     };
   }
   const to = action === 'on' ? true : action === 'off' ? false : !on.has(c.id);

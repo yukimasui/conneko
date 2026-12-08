@@ -8,6 +8,8 @@ import type { CircuitTemplate } from './types';
  * 操作回路（AC200V、R4/S4）: サーマルの b 接点 → 停止（b 接点）→ 起動（a 接点）と MC6 の補助 a 接点で自己保持 → MC6 のコイル・タイマー TR1。
  * スター用 MC7 は、タイマーの限時 b 接点と MC8 の b 接点を通して入り、時間がたつと切れる。デルタ用 MC8 は、タイマーの限時 a 接点（MC8 の a 接点で保持）と
  * MC7 の b 接点を通して入る（MC7 と MC8 は、互いの b 接点でインタロック）。
+ * スターデルタ用のタイマー（omron.h3cr-g8l.*）に替えるときは、スター用のコイルを接点 8-5、デルタ用のコイルを接点 8-6 へつなぐ
+ * （デルタ用の自己保持 MC8 の 43-44 は要らない。見本は src/check/starDelta.test.ts）。
  * サーマルリレーは巻線の回路に入っているので、ヒーター呼びは定格電流の 1/√3（3.7kW 15.4A なら 8.9A → 呼び 9A）で選ぶ。
  */
 export const starDeltaStarter: CircuitTemplate = {

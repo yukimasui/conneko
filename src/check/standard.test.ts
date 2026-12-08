@@ -326,7 +326,7 @@ wire KIV 1.25sq red {
     expect(r.texts[0]).toContain('離したあと 切れる: MC1・M1');
     expect(r.texts[2]).toContain('離したあと そのまま');
     expect(r.texts[3]).toBe('COS1 を 1 にする（0 を通る） → 切れる: MC1・M1');
-    expect(r.texts[4]).toBe('COS1 を 1 にする → いまの位置です');
+    expect(r.texts[4]).toBe('COS1 を 1 にする → いまもこの位置です（変わらない）');
   });
 
   it('2 ノッチ 1a1b の切り換えスイッチ: 位置 1 で 1-2、位置 2 で 3-4 が閉じる（手動／自動）', () => {
@@ -348,8 +348,33 @@ wire KIV 1.25sq red {
     // 位置 1（手動）: 押している間だけ動く。位置 2（自動）: 手動のボタンは効かず、フロートスイッチで動く
     const r = run(source, ['+PB2', '-PB2', 'COS1=2', '+PB2', '+LS1']);
     expect(r.texts[0]).toContain('入る: MC1・M1');
+    // 位置を選ぶ文に、その位置で閉じる接点（端子）を添える（どの端子がどの位置かを、配線を直すときに読める）
+    expect(r.texts[2]).toBe('COS1 を 2 にする（接点 3–4 が閉じる） → 変わらない');
     expect(r.texts[3]).toContain('変わらない');
     expect(r.texts[4]).toContain('入る: MC1・M1');
+    expect(run(source, ['COS1=1']).texts[0]).toBe('COS1 を 1 にする（接点 1–2 が閉じる） → いまもこの位置です（変わらない）');
+  });
+
+  it('押して離したとき、一部だけが切れるなら、入ったままのものも言う（自己保持がないように読ませない）', () => {
+    // 運転指令リレー RY1 は押している間だけ。電磁接触器 MC1 は自分の a 接点で保持する
+    const source = `${BASE}PB1 = fuji.ar22f0r-11(color=R) "停止"
+PB2 = fuji.ar22f0r-11(color=G) "運転"
+RY1 = mitsubishi.sr-t5.5a.ac200v "運転指令"
+wire KIV 1.25sq red {
+  R2: CP1.2 -- PB1.1
+  1:  PB1.2 -- PB2.3 -- RY1.13
+  1:  PB1.2 -- MC1.13
+  5:  PB2.4 -- RY1.A1
+  2:  RY1.14 -- MC1.14
+  2:  MC1.14 -- THR1.95
+  3:  THR1.96 -- MC1.A1
+  S2: CP1.4 -- MC1.A2 -- RY1.A2
+}
+`;
+    const r = run(source, ['PB2', 'PB1']);
+    expect(r.texts[0]).toBe('PB2 を押して離す → 押している間 入る: MC1・M1・RY1、離したあと 切れる: RY1（MC1・M1 は入ったまま）');
+    // 全部が切れる・全部が残るときは、添えない
+    expect(r.texts[1]).toBe('PB1 を押して離す → 押している間 切れる: MC1・M1、離したあと そのまま');
   });
 
   it('寸動ボタン（1a1b）の b 接点で自己保持を切る回路は、接点の切り換わりの早さで結果が変わることを言う', () => {

@@ -125,7 +125,7 @@ export function literalOf(m: Model, s: SwitchLink): LogicLiteral {
   const info = m.devices.get(s.device);
   const part = l.actor ? internalLoadsOf(info).find((x) => x.id === l.actor) : undefined;
   const mechanical = !!info && !!part && isMechanicalActor(info, part.terminals);
-  const timed = l.timed ? '限時 ' : '';
+  const timed = l.timed === 'interval' ? '計時中 ' : l.timed ? '限時 ' : '';
   const kind = l.switch === 'NC' ? 'b' : 'a';
   const base = `${unit}:${l.timed ?? ''}`;
   return { id: `${base}:${kind}`, text: `${unit}(${timed}${kind})`, device: s.device, opposite: `${base}:${kind === 'a' ? 'b' : 'a'}`, contact: kind, ...(l.actor ? { actor: l.actor } : {}), ...(l.timed ? { timed: true } : {}), ...(mechanical ? { mechanical: true } : {}) };
