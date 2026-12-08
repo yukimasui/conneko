@@ -25,7 +25,7 @@ import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadLogic, loadName, logicReport } from '../src/check/logic';
 import { SETTING_RANGE } from '../src/check/protection';
-import { createSimulator, operate, safetyHints, startSession, type SimAction, type SimControl, type SimSession } from '../src/check/simulate';
+import { createSimulator, MODE_NAMES, operate, safetyHints, startSession, type SimAction, type SimControl, type SimSession } from '../src/check/simulate';
 import { coilSurgeSuppressed, hasInductiveCoil } from '../src/devices/surge';
 import { buildModel, key, UnionFind, type Model } from '../src/check/model';
 import { CABLE_SPECS } from '../src/data/cables';
@@ -797,7 +797,7 @@ const commands: Record<string, () => void> = {
     const now = (session: SimSession) => {
       const snap = session.snap;
       const on = snap.loads.filter((l) => l.on);
-      console.log(`   いま電圧がかかっているもの: ${on.length ? on.map((l) => `${l.name}${l.note ? `（${l.note}）` : ''}`).join('、') : 'なし'}`);
+      console.log(`   いま電圧がかかっているもの: ${on.length ? on.map((l) => `${l.name}${l.note || l.mode ? `（${[l.note, l.mode && MODE_NAMES[l.mode]].filter(Boolean).join('・')}）` : ''}`).join('、') : 'なし'}`);
       // PLC の入力は、変わったときだけ出す
       const ins = snap.inputs.filter((x) => x.on).map((x) => x.name).join('、');
       if (snap.inputs.length && ins !== shownInputs) console.log(`   PLC の入力で ON のもの: ${ins || 'なし'}`);

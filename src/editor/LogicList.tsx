@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { loadName, logicReport, type LoadLogic } from '../check/logic';
 import { buildModel } from '../check/model';
-import { createSimulator, operate, safetyHints, startSession, type SimAction, type SimControl, type SimSession } from '../check/simulate';
+import { createSimulator, MODE_NAMES, operate, safetyHints, startSession, type SimAction, type SimControl, type SimSession } from '../check/simulate';
 import { getDeviceDefinition } from '../devices/registry';
 import type { Diagram } from '../model/diagram';
 
@@ -50,6 +50,8 @@ export function LogicList({
     setLast('');
   }, [sim]);
   const lit = useMemo(() => new Map(session.snap.loads.map((l) => [l.name, l.on])), [session]);
+  // 6 本出しの電動機の、いまの結線（スター・デルタ）
+  const modes = useMemo(() => new Map(session.snap.loads.filter((l) => l.on && l.mode).map((l) => [l.name, MODE_NAMES[l.mode!]])), [session]);
   useEffect(() => {
     onEnergized?.(new Set(session.snap.loads.filter((l) => l.on).map((l) => l.device)));
   }, [session, onEnergized]);
@@ -167,7 +169,10 @@ export function LogicList({
           {rows.map(({ l, name, what }) => (
             <tr key={`${l.device}:${l.part ?? ''}:${l.terminals.join(',')}`} onClick={() => onJump(l.device)} className={l.kind === 'always' || l.kind === 'never' ? 'is-fixed' : undefined}>
               <td className={`sim__lamp${lit.get(name) ? ' is-on' : ''}`}>{l.actuator ? (lit.get(name) ? '●' : '○') : ''}</td>
-              <td className="conn-table__no">{name}</td>
+              <td className="conn-table__no">
+                {name}
+                {modes.has(name) && <span className="sim__mode">{modes.get(name)}</span>}
+              </td>
               <td className="muted">{what}</td>
               <td className="logic-list__when">
                 {l.text}

@@ -19,7 +19,7 @@
 import { resolveNum } from '../devices/types';
 import { key, loadCurrentOf, netIsWired, wiresOfNet, type DeviceInfo, type Model, type Push, type SwitchLink } from './model';
 import { liveStates, type LiveState } from './live';
-import { isDetector, type LoadLogic } from './logic';
+import { isDetector, windingsOf, type LoadLogic } from './logic';
 import { SETTING_RANGE } from './protection';
 
 type State = LiveState;
@@ -66,15 +66,17 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
   const mainsWired = (id: string) => (mains.get(id) ?? []).some((s) => netIsWired(m, s.a) || netIsWired(m, s.b));
 
   // 三相の電動機（インバーター・サーボアンプなどの出力から受電するものは除く）
-  const motors: { info: DeviceInfo; terminals: string[] }[] = [];
+  // 6 本出しの電動機（端子 6 つ）は、巻線の始まり（U1・V1・W1）に電源が来ているかで見る。どの線につながっているかは、巻線の両端で見る
+  const motors: { info: DeviceInfo; terminals: string[]; ends: string[] }[] = [];
   for (const info of m.devices.values()) {
-    const el = info.def.schematic?.elements?.find((e) => e.kind === 'motor' && e.terminals.length === 3);
+    const el = info.def.schematic?.elements?.find((e) => e.kind === 'motor' && (e.terminals.length === 3 || e.terminals.length === 6));
     if (!el) continue;
-    const terminals = el.terminals.map((t) => key(info.device.id, t));
+    const ends = el.terminals.map((t) => key(info.device.id, t));
+    const terminals = ends.slice(0, 3);
     if (terminals.some((k) => (m.fixedMembers.get(root(k)) ?? []).some((x) => m.supplies.has(x)))) continue;
-    motors.push({ info, terminals });
+    motors.push({ info, terminals, ends });
   }
-  const motorsOn = (roots: Set<string>) => motors.filter((x) => x.terminals.some((k) => roots.has(root(k))));
+  const motorsOn = (roots: Set<string>) => motors.filter((x) => x.ends.some((k) => roots.has(root(k))));
 
   const normal = stateOf((s) => s.link.switch === 'NC');
   const allClosed = stateOf(() => true);
@@ -216,7 +218,26 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
     const fedMotors = motorsOn(loadRoots);
     if (heater && fedMotors.length === 1) {
       const motor = fedMotors[0].info;
-      const current = loadCurrentOf(m, motor);
+      const rated = loadCurrentOf(m, motor);
+      // 6 本出しの電動機（スターデルタ始動）で、サーマルリレーが巻線の回路に入っている（サーマルリレーの二次側の電線が、巻線の端子 1 つだけへ行き、
+      // そこからデルタ用の電磁接触器などへ分かれていない）ときは、流れるのは巻線の電流（定格電流の 1/√3）
+      const ends = windingsOf(motor.def).flat().map((t) => key(motor.device.id, t));
+      const inWinding = (() => {
+        if (!ends.length) return false;
+        // 短絡片で結線を決めた電動機（同じ線に巻線の端が 2 つ以上）は、線電流のまま
+        if (new Set(ends.map(root)).size < ends.length) return false;
+        // サーマルリレーの二次側の端子から、電線だけでつながる端子
+        const seen = new Set(protects.map((l) => key(id, l.to)));
+        const queue = [...seen];
+        for (let i = 0; i < queue.length && queue.length < 200; i++) {
+          for (const w of m.wiresAt.get(queue[i]) ?? []) {
+            for (const k of [key(w.from.device, w.from.terminal), key(w.to.device, w.to.terminal)]) if (!seen.has(k)) (seen.add(k), queue.push(k));
+          }
+        }
+        if (!ends.some((k) => seen.has(k))) return false;
+        return !m.switchLinks.some((s) => isMainPole(s) && s.device !== id && (seen.has(s.a) || seen.has(s.b)));
+      })();
+      const current = rated && inWinding ? round(rated / Math.sqrt(3)) : rated;
       if (current && (current < heater * (SETTING_RANGE.min - SETTING_RANGE.margin) || current > heater * SETTING_RANGE.max + 1e-9)) {
         const param = typeof def.protectionCurrent === 'object' ? def.params?.find((p) => p.key === (def.protectionCurrent as { param: string }).param) : undefined;
         const fits = (param?.options ?? [])
@@ -227,7 +248,9 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
         push({
           severity: 'warning',
           rule: 'overload-setting',
-          message: `${id}: ${label} ${heater}A は、${motor.device.id} の定格電流 ${current}A に合っていません（${heater}A で整定できるのは、おおよそ ${round(heater * SETTING_RANGE.min)}〜${round(heater * SETTING_RANGE.max)}A です。電動機の定格電流が入る値を選びます${fits.length ? `。${fits[0]}A が合います` : ''}）`,
+          message: inWinding
+            ? `${id}: ${label} ${heater}A は、${motor.device.id} の巻線の電流 ${current}A（定格電流 ${rated}A の 1/√3。スターデルタ始動で、サーマルリレーを巻線の回路に入れたときに流れる電流）に合っていません（${heater}A で整定できるのは、おおよそ ${round(heater * SETTING_RANGE.min)}〜${round(heater * SETTING_RANGE.max)}A です。巻線の電流が入る値を選びます${fits.length ? `。${fits[0]}A が合います` : ''}）`
+            : `${id}: ${label} ${heater}A は、${motor.device.id} の定格電流 ${current}A に合っていません（${heater}A で整定できるのは、おおよそ ${round(heater * SETTING_RANGE.min)}〜${round(heater * SETTING_RANGE.max)}A です。電動機の定格電流が入る値を選びます${fits.length ? `。${fits[0]}A が合います` : ''}）`,
           devices: [id, motor.device.id],
           wires: [],
           key: `overload-setting:${id}`,

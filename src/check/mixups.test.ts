@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { deviceDefinitions, getDeviceDefinition } from '../devices/registry';
 import { readSource } from '../io/source';
 import { circuitTemplates } from '../templates';
+import { buildModel } from './model';
+import { createSimulator, operate, startSession } from './simulate';
 
 const options = { lookup: getDeviceDefinition, defs: deviceDefinitions };
 const read = (source: string) => {
@@ -11,7 +13,7 @@ const read = (source: string) => {
 };
 const issuesOf = (source: string, rule: string) => read(source).issues.filter((i) => i.rule === rule);
 const template = (id: string) => circuitTemplates.find((t) => t.id === id)!.source;
-const MIXUPS = ['hold-other-device', 'one-sided-nc', 'lamp-contact-mismatch', 'estop-not-to-plc'];
+const MIXUPS = ['hold-other-device', 'one-sided-nc', 'sequence-hold-bypass', 'lamp-contact-mismatch', 'estop-not-to-plc'];
 const mixups = (source: string) => read(source).issues.filter((i) => MIXUPS.includes(i.rule)).map((i) => `${i.severity} ${i.rule} ${i.devices[0]}`);
 
 /** モーター 2 台の主回路（MC1・MC2 は補助 2a2b）。操作回路は control に書く */
@@ -107,6 +109,43 @@ ${circuit2('MC1.21 MC1.22')}`;
     const source = ['incoming-3p200v', 'dc24v-supply', 'estop-safety-relay', 'reversing-starter'].map(template).join('\n');
     expect(mixups(source)).toEqual([]);
     expect(issuesOf(source, 'interlock-missing')).toEqual([]);
+  });
+});
+
+describe('順序起動の条件が、自己保持の経路に入っていない（sequence-hold-bypass）', () => {
+  /** M2 の回路で、MC1 の a 接点を運転ボタン PB4 の側にだけ入れる（自己保持 MC2 43-44 は、MC1 の a 接点を通らない） */
+  const bypassed = `  PB3.2 -- PB4.3 -- MC2.43
+  PB4.4 -- MC1.43
+  MC1.44 -- MC2.44 -- THR2.95
+  THR2.96 -- MC2.A1`;
+
+  it('MC1 の a 接点を、運転ボタンと自己保持の並列の外に直列に入れた順序起動には出ない', () => {
+    expect(issuesOf(twoMotors(`${circuit1()}\n${circuit2('MC1.43 MC1.44')}`), 'sequence-hold-bypass')).toEqual([]);
+  });
+
+  it('運転ボタンの側にだけ入れると、MC1 が切れても MC2 が入ったままになることを注意する', () => {
+    const issues = issuesOf(twoMotors(`${circuit1()}\n${bypassed}`), 'sequence-hold-bypass');
+    expect(issues.map((i) => `${i.severity} ${i.devices.join(' ')}`)).toEqual(['info MC2 MC1 PB4']);
+    expect(issues[0].message).toContain('MC2: MC1 の a 接点が、運転ボタン PB4 の側にだけ入っていて、自己保持の経路（');
+    expect(issues[0].message).toContain('MC1 が切れても（停止・過負荷）入ったままです');
+    expect(issues[0].message).toContain('運転ボタンと自己保持の並列の外に、直列に入れます');
+  });
+
+  it('動かして確かめると、指摘のとおり MC1 を止めても MC2 が入ったままになる（直列に入れた回路では一緒に止まる）', () => {
+    const after = (control: string) => {
+      const sim = createSimulator(buildModel(read(twoMotors(control)).diagram, getDeviceDefinition, () => {}));
+      let session = startSession(sim);
+      for (const name of ['PB2', 'PB4', 'PB1']) session = operate(sim, session, sim.controls.find((c) => c.device === name)!, 'tap').session;
+      return session.snap.loads.filter((l) => l.on && /^M\d/.test(l.name)).map((l) => l.name);
+    };
+    expect(after(`${circuit1()}\n${bypassed}`)).toEqual(['M2']);
+    expect(after(`${circuit1()}\n${circuit2('MC1.43 MC1.44')}`)).toEqual([]);
+  });
+
+  it('それぞれ単独で動く 2 台・正逆転のテンプレートには出ない', () => {
+    expect(issuesOf(twoMotors(`${circuit1()}\n${circuit2()}`), 'sequence-hold-bypass')).toEqual([]);
+    const source = ['incoming-3p200v', 'dc24v-supply', 'estop-safety-relay', 'reversing-starter'].map(template).join('\n');
+    expect(issuesOf(source, 'sequence-hold-bypass')).toEqual([]);
   });
 });
 

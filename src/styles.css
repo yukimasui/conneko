@@ -3747,3 +3747,14 @@ kbd {
 .conn-table td.sim__lamp.is-on {
   color: #f59e0b;
 }
+/* 6 本出しの電動機の、いまの結線（スター結線・デルタ結線） */
+.sim__mode {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}

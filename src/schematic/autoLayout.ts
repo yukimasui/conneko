@@ -127,7 +127,20 @@ export function autoLayout(build: SchematicBuild, schematic: Schematic, sheetId:
       continue;
     }
     const t2 = terminalOf('2');
-    if (!t2 || !canFlip(entry.symbol)) continue;
+    if (!t2) continue;
+    if (!canFlip(entry.symbol)) {
+      // c 接点: 共通（端子 1）から b 接点側（端子 2）・a 接点側（端子 3）へたどる。
+      // 逆向き（接点側から共通へ）にたどる段では、記号を 180° 回して置く
+      const t3 = terminalOf('3');
+      if (!t3 || !entry.element.symbol.startsWith('contact-c')) continue;
+      for (const t of [t2, t3]) {
+        const n = build.netOf(entry.device, t);
+        if (n === n1) continue;
+        addEdge({ entry, a: n1, b: n, reversed: false });
+        addEdge({ entry, a: n, b: n1, reversed: true });
+      }
+      continue;
+    }
     const n2 = build.netOf(entry.device, t2);
     if (n1 === n2) continue;
     addEdge({ entry, a: n1, b: n2, reversed: false });
@@ -172,7 +185,14 @@ export function autoLayout(build: SchematicBuild, schematic: Schematic, sheetId:
   let group = '';
   const groupItems = new Map<string, string[]>();
   const put = (e: { entry: ElementEntry; reversed?: boolean }, x: number, y: number) => {
-    const item: SchematicItem = { element: e.entry.id, x: snap(x), y: snap(y), ...(e.reversed ? { flip: true } : {}) };
+    // 端子を入れ替えられない記号（c 接点）を逆向きに置くときは、180° 回して右端を基準にする
+    const turn = !!e.reversed && !canFlip(e.entry.symbol);
+    const item: SchematicItem = {
+      element: e.entry.id,
+      x: snap(turn ? x + widthOf(e.entry.symbol) : x),
+      y: snap(y),
+      ...(turn ? { rotation: 180 as const } : e.reversed ? { flip: true } : {}),
+    };
     items.push(item);
     where.set(item.element, item);
     placed++;
@@ -206,8 +226,10 @@ export function autoLayout(build: SchematicBuild, schematic: Schematic, sheetId:
     for (const e of middle) {
       const at = where.get(e.entry.id);
       if (at) {
-        cursor = Math.max(cursor, at.x + widthOf(e.entry.symbol) + GAP);
-        xOf.set(e.entry.id, at.x);
+        // 180° 回して置いた記号は、置いた点が右端
+        const leftX = at.rotation === 180 ? at.x - widthOf(e.entry.symbol) : at.x;
+        cursor = Math.max(cursor, leftX + widthOf(e.entry.symbol) + GAP);
+        xOf.set(e.entry.id, leftX);
         continue;
       }
       if (elsewhere.has(e.entry.id)) continue;
@@ -349,7 +371,11 @@ export function autoLayoutMain(build: SchematicBuild, schematic: Schematic, shee
     let ins: string[] = [];
     let outs: string[] = [];
     if (e.element.kind === 'source') outs = pins;
-    else if (e.element.kind === 'motor') ins = pins;
+    else if (e.element.kind === 'motor') {
+      // 6 本出しの電動機は、巻線の始まり（端子 1〜3）を一次側、終わり（端子 4〜6。スター用・デルタ用の電磁接触器へ行く）を二次側にする
+      ins = n === 6 ? pins.slice(0, 3) : pins;
+      outs = n === 6 ? pins.slice(3) : [];
+    }
     else {
       ins = pins.filter((p) => Number(p) % 2 === 1);
       outs = pins.filter((p) => Number(p) % 2 === 0);
@@ -465,7 +491,7 @@ export function autoLayoutMain(build: SchematicBuild, schematic: Schematic, shee
       done.add(node.entry.id);
       first = false;
       // 二次側の端子の高さ（なければ記号の下端）
-      const outPin = node.entry.element.kind === 'source' ? '1' : node.entry.element.kind === 'motor' ? undefined : '2';
+      const outPin = node.entry.element.kind === 'source' ? '1' : node.entry.element.kind === 'motor' ? (node.outs.length ? '4' : undefined) : '2';
       y = outPin ? yOf(outPin) : y + 20;
       // 分かれる機器（本線でない子）は横向きで右に、分かれる位置の下に並べる
       const sorted: MainNode[] = [...node.children].sort((a, b) => b.depth - a.depth);

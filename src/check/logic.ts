@@ -59,6 +59,20 @@ export interface LoadLogic {
   load: LoadKind;
   /** つながる電源の種類（届く経路がないときは undefined） */
   system?: 'AC' | 'DC';
+  /**
+   * 6 本出しの電動機の巻線（両端の端子キー）。電圧がかかるのは、巻線の両端が別々の極につながるとき（デルタ結線）か、
+   * 2 つの巻線の片側どうしがつながって、反対側が別々の極につながるとき（スター結線）
+   */
+  windings?: [string, string][];
+}
+
+/**
+ * 6 本出しの電動機の巻線（端子 ID の組）。記号の要素 motor の端子が 6 つのもの: 巻線 i は terminals[i]–terminals[i + 3]
+ * （U1–U2、V1–V2、W1–W2）。巻線のない機器は空
+ */
+export function windingsOf(def: { schematic?: { elements?: { kind: string; terminals: string[] }[] } }): [string, string][] {
+  const e = def.schematic?.elements?.find((x) => x.kind === 'motor' && x.terminals.length === 6);
+  return e ? [0, 1, 2].map((i) => [e.terminals[i], e.terminals[i + 3]] as [string, string]) : [];
 }
 
 export type LoadKind = 'coil' | 'lamp' | 'motor' | 'buzzer' | 'other';
@@ -256,10 +270,72 @@ export function loadLogic(m: Model): LoadLogic[] {
     result.push({ ...base, kind: 'when', terms, text: logicText(terms) });
   };
 
+  // 電源のまとまりを通らない辺（巻線の端どうしが、接点だけを通ってつながる経路を探すのに使う）
+  let innerEdges: Map<string, Edge[]> | undefined;
+  const inner = () => (innerEdges ??= new Map([...edges].filter(([n]) => !poles.has(n)).map(([n, es]) => [n, es.filter((e) => !poles.has(e.to))])));
+  /** 巻線の端 a から端 b まで、接点だけを通る経路（同じ電線の上なら、接点なしの経路 1 つ） */
+  const between = (a: string, b: string): Path[] | undefined => {
+    const [ra, rb] = [root(a), root(b)];
+    if (ra === rb) return [{ pole: '', lits: [] }];
+    if (poles.has(ra) || poles.has(rb)) return [];
+    return searchPaths(inner(), ra, (node) => (node === rb ? { pole: '' } : undefined), false);
+  };
+  /**
+   * 6 本出しの電動機。巻線に電圧がかかる条件:
+   * - 巻線の両端が、別々の極につながる（デルタ結線。電動機を 1 本の巻線だけで見ても同じ）
+   * - 2 つの巻線の片側どうしがつながり（スター結線の中性点）、反対側が別々の極につながる
+   */
+  const addWindings = (info: DeviceInfo, pairs: [string, string][]) => {
+    const all = pairs.flat();
+    const wired = all.filter((k) => netIsWired(m, k));
+    if (wired.length < 2) return;
+    const base: Pick<LoadLogic, 'device' | 'part' | 'terminals' | 'actuator' | 'load' | 'system' | 'windings'> = { device: info.device.id, part: undefined, terminals: wired, actuator: true, load: 'motor', windings: pairs };
+    const complex = () => void result.push({ ...base, kind: 'complex', terms: [], text: '経路が多く、まとめられません' });
+    const toPole = new Map<string, Path[]>();
+    for (const k of all) {
+      const p = netIsWired(m, k) ? pathsFrom(root(k)) : [];
+      if (!p) return complex();
+      toPole.set(k, p);
+    }
+    const pole = [...toPole.values()].flat()[0]?.pole;
+    if (pole) base.system = pole.startsWith('DC') ? 'DC' : 'AC';
+    const terms: LogicLiteral[][] = [];
+    // デルタ: 巻線の両端が別々の極
+    for (const [a, b] of pairs) for (const x of toPole.get(a)!) for (const y of toPole.get(b)!) if (x.pole !== y.pole) terms.push([...x.lits, ...[...y.lits].reverse()]);
+    // スター: 巻線 i の端 y と巻線 j の端 c がつながり、反対側の端 x・d が別々の極
+    for (let i = 0; i < pairs.length; i++) {
+      for (let j = i + 1; j < pairs.length; j++) {
+        for (const [x, y] of [pairs[i], [pairs[i][1], pairs[i][0]]]) {
+          for (const [c, d] of [pairs[j], [pairs[j][1], pairs[j][0]]]) {
+            const outer = toPole.get(x)!.flatMap((px) => toPole.get(d)!.filter((pd) => pd.pole !== px.pole).map((pd) => [px, pd] as const));
+            if (!outer.length) continue;
+            const joins = between(y, c);
+            if (!joins) return complex();
+            for (const [px, pd] of outer) for (const link of joins) terms.push([...px.lits, ...[...link.lits].reverse(), ...[...pd.lits].reverse()]);
+            if (terms.length > MAX_TERMS * 8) return complex();
+          }
+        }
+      }
+    }
+    const simple = simplify(terms);
+    if (!simple.length) {
+      const reached = [...toPole.values()].some((p) => p.length);
+      return void result.push({ ...base, kind: 'never', terms: [], text: reached ? 'どの接点を閉じても、巻線に電圧がかかりません（巻線の反対側の端子が、別の相にも、ほかの巻線の端子にもつながりません。スター結線・デルタ結線のどちらにもなりません）' : 'どの接点を閉じても、電源に届きません' });
+    }
+    if (simple.length > MAX_TERMS) return complex();
+    if (simple.some((t) => !t.length)) return void result.push({ ...base, kind: 'always', terms: [], text: '常時（接点を通らずに、電源につながっています）' });
+    result.push({ ...base, kind: 'when', terms: simple, text: logicText(simple) });
+  };
+
   for (const info of m.devices.values()) {
     const { device, def, r } = info;
     const id = device.id;
     const has = (t: string) => m.terminals.has(key(id, t));
+    const windings = windingsOf(def);
+    if (windings.length) {
+      addWindings(info, windings.map(([a, b]) => [key(id, a), key(id, b)]));
+      continue;
+    }
     // 記号の要素のない受電端子: 電磁接触器・リレー・電磁弁ならコイル、ほかは電源の入力（電源装置・PLC・センサーなど）
     const fallback: LoadKind = def.category === 'contactor' || def.category === 'valve' ? 'coil' : 'other';
     // サージキラーは負荷として読み返さない（コイルと同じ条件になるだけ）
@@ -631,6 +707,28 @@ export function checkLoadLogic(m: Model, push: Push, logic: LoadLogic[] = loadLo
         devices: [id, q.device],
         wires: [],
         key: `one-sided-nc:${id}:${q.device}`,
+      });
+    }
+    // 順序起動の条件（別の電磁接触器の a 接点）が、運転ボタンの側にだけ入っていて、自己保持の経路に入っていない:
+    // 相手が入っていないと起動できないが、いったん入ると、相手が切れても入ったままになる。
+    // 主回路をつないだ電磁接触器どうしだけを見る。相手がタイマーで切れる回路（スターデルタのスター用の接触器を起動の条件にする、など）は、起動のときだけの条件なので見ない
+    if (!switching.has(id)) continue;
+    const holdTerms = l.terms.filter((t) => t.some((x) => x.device === id && x.contact === 'a' && plain(x)));
+    const startTerms = l.terms.filter((t) => !holdTerms.includes(t) && t.some((x) => x.contact === 'a' && manual(x.device)));
+    if (!holdTerms.length || !startTerms.length) continue;
+    for (const q of startTerms[0]) {
+      if (q.contact !== 'a' || !plain(q) || q.device === id || !switching.has(q.device)) continue;
+      if (!startTerms.every((t) => t.some((y) => y.id === q.id))) continue;
+      const hold = holdTerms.find((t) => !t.some((y) => y.id === q.id));
+      if (!hold || coilRows.get(q.device)!.terms.flat().some((y) => y.timed)) continue;
+      const pb = startTerms[0].find((x) => x.contact === 'a' && manual(x.device))!.device;
+      push({
+        severity: 'info',
+        rule: 'sequence-hold-bypass',
+        message: `${id}: ${q.device} の a 接点が、運転ボタン ${pb} の側にだけ入っていて、自己保持の経路（${hold.map((x) => x.text).join(' かつ ')}）には入っていません。${id} は、${q.device} が入っていないと起動できませんが、いったん入ると、${q.device} が切れても（停止・過負荷）入ったままです。${q.device} が止まったら ${id} も止める回路（順序起動）なら、${q.device} の a 接点を、運転ボタンと自己保持の並列の外に、直列に入れます。起動のときだけの条件なら、このままでかまいません`,
+        devices: [id, q.device, pb],
+        wires: [],
+        key: `sequence-hold-bypass:${id}:${q.device}`,
       });
     }
   }

@@ -562,6 +562,43 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
   }
   const name = (k: string) => terminalName(model, k);
   const potentials = new Map<string, Potential>();
+  /**
+   * 接点・出力をすべて閉じると電源どうしがつながる範囲（正逆転・スターデルタの主回路など。同時には閉じない接点で、相が入れ替わる）の電位。
+   * 常時導通のまとまりから、閉じる接点の数がいちばん少なく届く電源で決める（電磁接触器の一次側は、接点を通らずに届く相。
+   * 二次側は、接点 1 つで届く相）。同じ近さで別々の電源に届くところ（相を入れ替えた先など）は、決められないので conflict のまま
+   */
+  const nearest = new Map<string, Potential>();
+  let switchNext: Map<string, string[]> | undefined;
+  const nearestPotential = (k: string): Potential => {
+    const start = fixed.find(k);
+    const hit = nearest.get(start);
+    if (hit) return hit;
+    if (!switchNext) {
+      switchNext = new Map();
+      for (const s of switchLinks) {
+        const [a, b] = [fixed.find(s.a), fixed.find(s.b)];
+        if (a === b) continue;
+        switchNext.set(a, [...(switchNext.get(a) ?? []), b]);
+        switchNext.set(b, [...(switchNext.get(b) ?? []), a]);
+      }
+    }
+    let p: Potential = { kind: 'conflict' };
+    const seen = new Set([start]);
+    let level = [start];
+    while (level.length) {
+      const found = level.flatMap((n) => (fixedMembers.get(n) ?? []).flatMap((x) => supplies.get(x) ?? []));
+      if (found.length) {
+        const c = classifySupplies(found, name);
+        if (c.kind === 'ok') p = { kind: 'ok', supply: c.supply, ...(c.bonded ? { bonded: c.bonded } : {}) };
+        break;
+      }
+      const next: string[] = [];
+      for (const n of level) for (const x of switchNext.get(n) ?? []) if (!seen.has(x)) (seen.add(x), next.push(x));
+      level = next;
+    }
+    nearest.set(start, p);
+    return p;
+  };
   const model: Model = {
     diagram,
     devices,
@@ -588,7 +625,7 @@ export function buildModel(diagram: Diagram, lookup: DefLookup, push: Push): Mod
         p = c.kind === 'ok' ? { kind: 'ok', supply: c.supply, ...(c.bonded ? { bonded: c.bonded } : {}) } : c;
         potentials.set(g, p.kind === 'conflict' ? { kind: 'conflict' } : p);
       }
-      return p.kind === 'conflict' ? { kind: 'conflict' } : p;
+      return p.kind === 'conflict' ? nearestPotential(k) : p;
     },
     bus,
   };

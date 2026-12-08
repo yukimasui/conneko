@@ -875,7 +875,10 @@ export interface SchematicHint {
   earthLeakage?: boolean;
   /** 保護の経路（protects）をヒューズの記号で描く（ヒューズホルダ。分類は breaker のまま） */
   fuse?: boolean;
-  /** 明示する要素（コイル・表示灯・電動機・ブザー）。ここに書いた端子は自動の切り出しに使わない */
+  /**
+   * 明示する要素（コイル・表示灯・電動機・ブザー）。ここに書いた端子は自動の切り出しに使わない。
+   * 電動機（motor）の端子は 2 つ（単相）・3 つ（三相）・6 つ（三相の 6 本出し。巻線 i は terminals[i]–terminals[i + 3]。U1・V1・W1・U2・V2・W2 の順に書く）
+   */
   elements?: { kind: 'coil' | 'lamp' | 'motor' | 'buzzer'; terminals: string[] }[];
   /**
    * 切り換えスイッチのつまみの位置の名前（左から順。接点が 1 つも閉じない位置（3 ノッチの中央など）も含める）。

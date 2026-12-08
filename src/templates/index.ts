@@ -15,7 +15,7 @@
  * | `R200`… | PLC の出力（KV-C32TC の出力ユニット。リレー・電磁弁などへ） |
  * | `SUP` | 供給エア（エアのリンク） |
  *
- * 電動機の回路（dol-starter・reversing-starter）のソースは R3/S3/T3・R4/S4 で書いてある。図面に入れるとき、これらのリンクが 1 つもなければ
+ * 電動機の回路（dol-starter・reversing-starter・star-delta-starter）のソースは R3/S3/T3・R4/S4 で書いてある。図面に入れるとき、これらのリンクが 1 つもなければ
  * R1/S1/T1・R2/S2 へ付け替える（テンプレートの `fallback`。受電 + 直入れ始動だけで動く回路になる）。
  *
  * ## 機器名の決まり
@@ -32,6 +32,7 @@ import { relayOutput } from './relay-output';
 import { reversingStarter } from './reversing-starter';
 import { sensorNpnInput } from './sensor-npn-input';
 import { solenoidCylinder } from './solenoid-cylinder';
+import { starDeltaStarter } from './star-delta-starter';
 import type { CircuitTemplate } from './types';
 
 export type { CircuitTemplate, CircuitTemplateCategory } from './types';
@@ -41,6 +42,7 @@ export const circuitTemplates: CircuitTemplate[] = [
   dc24vSupply,
   dolStarter,
   reversingStarter,
+  starDeltaStarter,
   plcKv8000Io,
   sensorNpnInput,
   relayOutput,

@@ -67,12 +67,13 @@ function aloneOf(others: { code: string; severity: string; message: string }[]) 
 }
 
 describe('回路テンプレートの定義', () => {
-  it('9 つあり、ID が重複せず、必須の項目がそろっている', () => {
+  it('10 個あり、ID が重複せず、必須の項目がそろっている', () => {
     expect(circuitTemplates.map((t) => t.id)).toEqual([
       'incoming-3p200v',
       'dc24v-supply',
       'dol-starter',
       'reversing-starter',
+      'star-delta-starter',
       'plc-kv8000-io',
       'sensor-npn-input',
       'relay-output',
@@ -203,12 +204,15 @@ describe('組み合わせて配線チェックにかける', () => {
     expect(errors.map((d) => `${d.code}: ${d.message}`)).toEqual([]);
     // 非常停止と PLC の両方を入れると、非常停止の状態を PLC の入力へつなぐよう警告が出る（どの入力に入れるかは、使う人が決める。テンプレートの説明にも書いてある）。
     // PLC の出力で動かす電磁弁の電源（P24）は非常停止で切れないので、PLC が出力を入れたままにすると、止めている間も電圧がかかる
-    expect(others.filter((d) => !ALLOWED_CODES.has(d.code)).map((d) => d.code)).toEqual(['estop-not-to-plc']);
+    // 電動機 3 台（直入れ 0.75kW・正逆転 0.75kW・スターデルタ 3.7kW）をすべて同時に使うと、主幹 20A を超えることを注意する（主幹を上げるか、工程を設定する）
+    expect(others.filter((d) => !ALLOWED_CODES.has(d.code)).map((d) => d.code)).toEqual(['estop-not-to-plc', 'breaker-capacity']);
+    expect(others.find((d) => d.code === 'breaker-capacity')!.severity).toBe('info');
+    expect(others.find((d) => d.code === 'breaker-capacity')!.message).toContain('ELB1: 下流の負荷をすべて同時に使うと、電流の合計');
     const warnings = others.filter((d) => d.severity === 'warning');
     expect(warnings.map((d) => d.code)).toEqual(['estop-not-to-plc']);
     expect(warnings[0].message).toContain('非常停止 EMG1 を動作させている間も、PLC の出力が ON のままなら SOL1 に電圧がかかったままです');
     // 相手のないリンク: PLC の入出力のうち、センサー・リレー・電磁弁などをつないでいない点。予備なので警告にはならず、注意 1 件にまとまる
-    expect(others).toHaveLength(2);
+    expect(others).toHaveLength(3);
     expect(others.find((d) => d.code === 'link-alone')!.message).toBe(
       '相手のないリンク 11 個: R003〜R007、R202〜R207（電源の取り出し口や、予備の入出力なら、このままでかまいません。つなぐときは、相手の端子にも同じ名前のリンクを付けます）',
     );

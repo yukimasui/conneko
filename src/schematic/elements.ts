@@ -152,7 +152,7 @@ export function deviceElements(def: DeviceDefinition, params?: ParamValues): Sch
     if (e.kind === 'motor') {
       const pinOf = Object.fromEntries(ts.map((t, i) => [t, String(i + 1)]));
       const attributes = Object.fromEntries(ts.map((t, i) => [`T${i + 1}`, pinNumber(t)]));
-      add({ key: ts.join('-'), kind: 'motor', name: `電動機 ${ts.join('-')}`, symbol: ts.length === 3 ? 'motor-3p' : 'motor-1p', pinOf, attributes });
+      add({ key: ts.join('-'), kind: 'motor', name: `電動機 ${ts.join('-')}`, symbol: ts.length === 6 ? 'motor-6p' : ts.length === 3 ? 'motor-3p' : 'motor-1p', pinOf, attributes });
     } else {
       add(twoPin(e.kind, e.kind, e.kind === 'coil' ? 'コイル' : e.kind === 'buzzer' ? 'ブザー' : '表示灯', ts[0], ts[1]));
     }

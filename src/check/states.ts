@@ -182,4 +182,57 @@ export function checkInterlocks(m: Model, push: Push, conflictRoots: Set<string>
       });
     }
   }
+
+  // 3 台が同時に入ったときにだけ短絡する組（スターデルタ始動の、主・スター用・デルタ用）。
+  // 2 台ずつでは短絡しないので、上の検査には出ない。3 台のうちのどの 2 台にも、互いの b 接点（インタロック）がなければ知らせる
+  if (ids.length < 3 || ids.length > 24) return;
+  const sound = ids.filter((id) => !alone.get(id)!.length);
+  const pairShort = new Map<string, boolean>();
+  const shortTogether = (a: string, b: string) => {
+    const k = `${a}\u0000${b}`;
+    if (!pairShort.has(k)) pairShort.set(k, conflicts([a, b]).length > 0);
+    return pairShort.get(k)!;
+  };
+  /** 主接点の片側を、極どうしで短絡してある（スター結線の中性点を作る接触器） */
+  const isStar = (id: string) => {
+    const links = mains.get(id)!;
+    return links.length >= 2 && [(s: SwitchLink) => s.a, (s: SwitchLink) => s.b].some((end) => new Set(links.map((s) => m.fixed.find(end(s)))).size === 1);
+  };
+  const told = new Set<string>();
+  for (let i = 0; i < sound.length; i++) {
+    for (let j = i + 1; j < sound.length; j++) {
+      for (let k = j + 1; k < sound.length; k++) {
+        const three = [sound[i], sound[j], sound[k]];
+        const roots = three.map(rootsOf);
+        // 主回路でつながっている 3 台だけ（どの 1 台も、ほかの 2 台のどちらかと同じ線につながる）
+        if (!roots.every((r, x) => roots.some((q, y) => x !== y && [...q].some((n) => r.has(n))))) continue;
+        if (shortTogether(three[0], three[1]) || shortTogether(three[0], three[2]) || shortTogether(three[1], three[2])) continue;
+        const all = conflicts(three);
+        if (!all.length) continue;
+        const pairs: [string, string][] = [
+          [three[0], three[1]],
+          [three[0], three[2]],
+          [three[1], three[2]],
+        ];
+        if (pairs.some(([a, b]) => !energizable(a, b) && !energizable(b, a))) continue;
+        // インタロックを入れる 2 台: スター用の接触器と、その相手（スター用と同じ線に主接点をつないだもの）。なければ、同じ線につながる最初の 2 台
+        const star = three.find(isStar);
+        const mate = star && three.find((x) => x !== star && [...rootsOf(x)].some((n) => rootsOf(star).has(n)));
+        const [a, b] = star && mate ? [star, mate] : pairs.find(([x, y]) => [...rootsOf(y)].some((n) => rootsOf(x).has(n)))!;
+        const rest = three.find((x) => x !== a && x !== b)!;
+        const key = `interlock-missing:${[a, b].sort().join(':')}`;
+        if (told.has(key)) continue;
+        told.add(key);
+        const what = all[0].startsWith('短絡: ') ? `短絡します（${all[0].slice('短絡: '.length)}）` : `電源どうしがつながります（${all[0]}）`;
+        push({
+          severity: 'warning',
+          rule: 'interlock-missing',
+          message: `インタロックがありません: ${rest} が入っているときに、${a} と ${b} が同時に動作すると${what}。${a}・${b} のコイルの回路に、互いの補助 b 接点を直列に入れます${star ? '（スターデルタ始動では、スター用とデルタ用の電磁接触器を、互いの b 接点でインタロックします）' : ''}`,
+          devices: [a, b, rest],
+          wires: [],
+          key,
+        });
+      }
+    }
+  }
 }

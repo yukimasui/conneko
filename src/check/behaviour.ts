@@ -9,14 +9,16 @@
  * - coil-flutter: リレー・電磁接触器が、入り切りを繰り返す（ばたつき）
  * - run-not-held: 電動機が、押しボタンを押している間だけ動く（自己保持の入れ忘れか、寸動）
  * - contact-race: 押しボタンの a 接点と b 接点の切り換わりの早さで、電動機・電磁弁が動くかどうかが変わる
+ * - star-delta-direct: スターデルタ始動の回路なのに、起動すると、スター結線を通らずにデルタ結線で回り始める
+ * - star-delta-stuck: スター結線で回り始めるが、どの操作・タイマーでもデルタ結線に切り換わらない
  * - estop-not-to-plc: PLC の出力で動かしているのに、非常停止の状態が PLC の入力に入っていない
  *
  * 操作するのは、押しボタン（押して離す）・切り換えスイッチの位置・タイマーの時間がたつこと。リミットスイッチ・センサーの検出は操作しない
  * （PLC の出力は、estop-not-to-plc のときだけ、すべて ON にする）。たどる状態の数には上限がある（大きな図面では、見つけられないことがある）。
  * 配線から決まる motorControl.ts の同じ名前のルールが先に言った機器には、重ねて言わない。
  */
-import { isDetector, type LoadLogic } from './logic';
-import type { CheckIssue, Model, Push } from './model';
+import { isDetector, loadName, type LoadLogic } from './logic';
+import type { CheckIssue, Model, Push, SwitchLink } from './model';
 import { createSimulator, selectorPath, type SimControl, type SimSnapshot } from './simulate';
 
 /** たどる状態の数と、接点の状態を求め直す回数の上限 */
@@ -117,6 +119,20 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
     const b = movingOn(slow);
     if ([...a].some((n) => !b.has(n)) || [...b].some((n) => !a.has(n))) races.set(c.id, { button: c, when, fast: [...a].filter((n) => !b.has(n)), slow: [...b].filter((n) => !a.has(n)), path: x.path });
   };
+  // --- スターデルタ始動の順序（6 本出しの電動機の結線が、止まっている → スター → デルタ の順に変わるか） ---
+  const windingMotors = new Set(logic.filter((l) => l.windings && l.kind === 'when').map(loadName));
+  const modeOf = (snap: SimSnapshot, name: string) => snap.loads.find((l) => l.name === name && l.on)?.mode;
+  /** 止まっている状態から、いきなりデルタ結線で回り始めた（電動機 → そこまでの操作） */
+  const directDelta = new Map<string, string[]>();
+  const sawMode = new Map<string, Set<'star' | 'delta'>>();
+  const noteMode = (before: SimSnapshot, snap: SimSnapshot, path: string[]) => {
+    for (const name of windingMotors) {
+      const now = modeOf(snap, name);
+      if (!now) continue;
+      sawMode.set(name, (sawMode.get(name) ?? new Set()).add(now));
+      if (now === 'delta' && !modeOf(before, name) && !directDelta.has(name)) directDelta.set(name, path);
+    }
+  };
   const visit = (from: Node, snap: SimSnapshot, positions: Map<string, string>, what: string, switched: boolean) => {
     const path = [...from.path, what];
     noteFlutter(snap, path);
@@ -134,6 +150,8 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
       const released = step([], x.positions, pressed);
       noteRace(c, 'press', x, x.snap, pressed);
       noteRace(c, 'release', x, pressed, released);
+      noteMode(x.snap, pressed, [...x.path, `${c.label} を押す`]);
+      noteMode(pressed, released, [...x.path, `${c.label} を押す`]);
       const was = new Set(motorsOn(x.snap));
       for (const name of motorsOn(pressed)) {
         if (was.has(name) || whilePressed.has(name)) continue;
@@ -155,14 +173,59 @@ export function checkBehaviour(m: Model, push: Push, logic: LoadLogic[], safetyD
         let positions = x.positions;
         for (const p of selectorPath(c, now, pos)) {
           positions = new Map(positions).set(c.device, p);
-          snap = step([], positions, snap);
+          const next = step([], positions, snap);
+          noteMode(snap, next, [...x.path, `${c.label} を ${pos} にする`]);
+          snap = next;
         }
         visit(x, snap, positions, `${c.label} を ${pos} にする`, true);
       }
     }
     for (const c of timers) {
       steps++;
-      visit(x, sim.elapse(c.id, { on: new Set(), positions: x.positions }, x.snap.state), x.positions, `${c.label} の時間がたつ`, false);
+      const snap = sim.elapse(c.id, { on: new Set(), positions: x.positions }, x.snap.state);
+      noteMode(x.snap, snap, [...x.path, `${c.label} の時間がたつ`]);
+      visit(x, snap, x.positions, `${c.label} の時間がたつ`, false);
+    }
+  }
+
+  // --- スターデルタ始動: デルタ結線で直接回り始める・スター結線のまま切り換わらない ---
+  if (windingMotors.size) {
+    const root = (k: string) => m.fixed.find(k);
+    const isMain = (s: SwitchLink) => s.link.switch === 'NO' && ['line', 'load'].includes(m.terminals.get(s.a)?.terminal.role ?? '');
+    /** 電動機の巻線の端子につないだ、スター用の電磁接触器（主接点の片側を極どうしで短絡し、反対側が巻線の端子へ行く） */
+    const starOf = (name: string) => {
+      const ends = new Set((logic.find((l) => loadName(l) === name)?.windings ?? []).flat().map(root));
+      const byDevice = new Map<string, SwitchLink[]>();
+      for (const s of m.switchLinks) if (isMain(s)) byDevice.set(s.device, [...(byDevice.get(s.device) ?? []), s]);
+      return [...byDevice].filter(([, links]) => links.length >= 2 && [(s: SwitchLink) => [s.a, s.b], (s: SwitchLink) => [s.b, s.a]].some((side) => new Set(links.map((s) => root(side(s)[0]))).size === 1 && links.every((s) => ends.has(root(side(s)[1]))))).map(([id]) => id);
+    };
+    for (const [name, path] of directDelta) {
+      const star = starOf(name);
+      // スター用の電磁接触器のない電動機（デルタ結線だけで使う）には言わない
+      if (!star.length) continue;
+      push({
+        severity: 'warning',
+        rule: 'star-delta-direct',
+        message: `${name}: 「${path.join(' → ')}」と操作すると、スター結線を通らずに、いきなりデルタ結線で回り始めます（スターデルタ始動になっていません。直入れ始動と同じ大きさの始動電流が流れます）。タイマーの限時 b 接点（時間がたつと開く）をスター用の電磁接触器 ${star.join('・')} のコイルの回路に、限時 a 接点（時間がたつと閉じる）をデルタ用の電磁接触器のコイルの回路に使っているか、スター用とデルタ用を取り違えていないかを確かめます（動きは「動かして確かめる」で見られます）`,
+        devices: [deviceOf.get(name) ?? name, ...star],
+        wires: [],
+        key: `star-delta-direct:${name}`,
+      });
+    }
+    if (nodes.length < MAX_NODES && steps < MAX_STEPS) {
+      for (const name of windingMotors) {
+        const modes = sawMode.get(name);
+        // 短絡片でスター結線にした電動機（スター用の電磁接触器がない）には言わない
+        if (!modes?.has('star') || modes.has('delta') || !starOf(name).length) continue;
+        push({
+          severity: 'warning',
+          rule: 'star-delta-stuck',
+          message: `${name}: スター結線で回り始めますが、どの操作・タイマーの時間がたっても、デルタ結線に切り換わりません（スター結線のまま運転を続けると、負荷がかかったときに電流が増えて過熱します）。タイマーの限時 a 接点（時間がたつと閉じる）でデルタ用の電磁接触器が入るか、デルタ用の電磁接触器の主接点を巻線の終わり（U2・V2・W2）と次の相につないでいるかを確かめます（PLC の出力で切り換える回路は、プログラムしだいです）`,
+          devices: [deviceOf.get(name) ?? name, ...starOf(name)],
+          wires: [],
+          key: `star-delta-stuck:${name}`,
+        });
+      }
     }
   }
 

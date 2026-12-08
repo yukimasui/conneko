@@ -33,10 +33,11 @@ import {
   type Model,
   type Push,
   type Severity,
+  type SwitchLink,
 } from './model';
 import { checkBreakerCapacity, computeProtection, protectionSourceOf } from './protection';
 import { checkBehaviour } from './behaviour';
-import { checkLoadLogic, loadLogic } from './logic';
+import { checkLoadLogic, loadLogic, windingsOf } from './logic';
 import { checkMotorControl } from './motorControl';
 import { checkSafety } from './safety';
 import { checkSignals } from './signals';
@@ -393,6 +394,10 @@ function checkInputs(m: Model, push: Push) {
     if (t.role !== 'input' || !info.accepts.length) continue;
     const where = `${device.id} の端子 ${t.label ?? t.id}`;
     if (p.kind === 'none') {
+      // 6 本出しの電動機の巻線の端が、ほかの巻線の端とつながっている（スター結線の中性点）: 電源が来ないのが正しい
+      const windings = windingsOf(info.def);
+      const mine = windings.find((w) => w.includes(t.id));
+      if (mine && windings.some((w) => w !== mine && w.some((x) => m.all.find(key(device.id, x)) === m.all.find(k)))) continue;
       // 出力点（PLC の出力・センサーの出力）につないだ端子は、出力のコモンに電源をつないでいないのが原因のことが多い。原因を添える
       const line = m.fixed.find(k);
       const out = m.switchLinks.find((s) => s.link.switch === 'output' && m.fixed.find(s.a) === line && m.fixed.find(s.b) !== line);
@@ -504,9 +509,12 @@ function checkWireCurrents(m: Model, push: Push, protection: Map<string, number>
     const kf = key(w.from.device, w.from.terminal);
     const kt = key(w.to.device, w.to.terminal);
     const p = m.potentialOf(kf);
-    if (p.kind !== 'ok' || p.supply.conductor === 'PE') continue;
+    // 相を入れ替える接点の先（正逆転の電磁接触器の二次側など）は、どの相が来るかは決まらないが、電源の来る電線なので太さは確かめる。
+    // 電線そのものが電源どうしをつないでいる（常時の短絡。別の指摘が出る）ときは確かめない
+    const swapped = p.kind === 'conflict' && !(m.fixedMembers.get(m.fixed.find(kf)) ?? []).some((x) => m.supplies.has(x));
+    if (!swapped && (p.kind !== 'ok' || p.supply.conductor === 'PE')) continue;
     // 片側接地したグループの接地線（接地端子・PE につながる電線）は、負荷電流の流れる電線ではないので確かめない
-    if (p.bonded && [w.from, w.to].some((r) => isEarth(m, key(r.device, r.terminal)))) continue;
+    if (p.kind === 'ok' && p.bonded && [w.from, w.to].some((r) => isEarth(m, key(r.device, r.terminal)))) continue;
     const prot = Math.max(protection.get(kf) ?? -1, protection.get(kt) ?? -1);
     if (!Number.isFinite(prot) || prot < 0) continue;
     const allowable = allowableCurrent(w.wireType, w.sizeSq);
@@ -601,11 +609,17 @@ function checkLoadProtection(m: Model, push: Push, protection: Map<string, numbe
     }
     // 端子に loadCurrent を書いた別の回路（電磁ブレーキなど）は、その端子の保護と比べる
     const main = powered.filter((t) => t.loadCurrent === undefined);
-    const load = loadCurrentOf(m, m.devices.get(device.id)!);
+    const full = loadCurrentOf(m, m.devices.get(device.id)!);
+    // 6 本出しの電動機（スターデルタ始動）: 端子 1 つに流れるのは巻線の電流（定格電流の 1/√3）。
+    // 短絡片で結線を決めたもの（同じ線に巻線の端が 2 つ以上）は、線電流のまま
+    const ends = windingsOf(def).flat().map((t) => m.fixed.find(key(device.id, t)));
+    const perWinding = ends.length > 0 && new Set(ends).size === ends.length;
+    const load = full !== undefined && perWinding ? Math.round((full / Math.sqrt(3)) * 100) / 100 : full;
     const mainWorst = Math.max(...main.map(prot));
     if (main.length && load !== undefined && load > mainWorst) {
       const units = fedUnitLoad(m.bus, device.id, def) > 0 ? '（装着したユニットの消費を含む）' : '';
-      push({ severity: 'warning', rule: 'overload', message: `${device.id}: 定格電流${units} ${load}A が上流の保護電流 ${mainWorst}A を超えています（保護機器が動作します）`, devices: [device.id], wires: [], key: `overload:${device.id}` });
+      const what = perWinding ? `巻線の電流 ${load}A（定格電流 ${full}A の 1/√3）` : `定格電流${units} ${load}A`;
+      push({ severity: 'warning', rule: 'overload', message: `${device.id}: ${what} が上流の保護電流 ${mainWorst}A を超えています（保護機器が動作します）`, devices: [device.id], wires: [], key: `overload:${device.id}` });
     }
     for (const t of powered.filter((x) => x.loadCurrent !== undefined && x.loadCurrent > prot(x))) {
       push({
@@ -704,11 +718,33 @@ function checkContactCurrents(m: Model, push: Push) {
     }
     if (!side) continue;
     const load = netLoad(m, side);
+    // 6 本出しの電動機（スターデルタ始動）の巻線の回路に入る接点: 流れるのは巻線の電流（線電流の 1/√3）。
+    // 反対側の極どうしを短絡したスター用の電磁接触器は、スター結線の線電流（1/3）。
+    // 同じ線にほかの電磁接触器の主接点もつないである（そこから先へ分かれる）ときは、線電流のままで見る
+    const members = m.fixedMembers.get(m.fixed.find(side)) ?? [];
+    const isMain = (x: SwitchLink) => x.link.switch === 'NO' && ['line', 'load'].includes(m.terminals.get(x.a)?.terminal.role ?? '');
+    /** 主接点の片側を、極どうしで短絡してある（スター結線の中性点を作る電磁接触器） */
+    const isStar = (device: string) => {
+      const links = m.switchLinks.filter((x) => x.device === device && isMain(x));
+      return links.length >= 2 && [(x: SwitchLink) => x.a, (x: SwitchLink) => x.b].some((end) => new Set(links.map((x) => m.fixed.find(end(x)))).size === 1);
+    };
+    const star = isStar(s.device);
+    // スター用の電磁接触器は、巻線の回路から分かれる先ではない（スターのあいだだけ、同じ巻線の電流が流れる）
+    const branches = m.switchLinks.some((x) => x.device !== s.device && isMain(x) && [x.a, x.b].some((k) => members.includes(k)) && !isStar(x.device));
+    let winding = '';
+    for (const id of load.devices) {
+      const info = m.devices.get(id)!;
+      const ends = windingsOf(info.def).flat().filter((t) => members.includes(key(id, t)));
+      if (ends.length !== 1 || (branches && !star)) continue;
+      const full = loadCurrentOf(m, info) ?? 0;
+      load.current = Math.round((load.current - full + full * (star ? 1 / 3 : 1 / Math.sqrt(3))) * 100) / 100;
+      winding = star ? `。${id} はスター結線の電流（定格の 1/3）で数えています` : `。${id} は巻線の電流（定格の 1/√3）で数えています`;
+    }
     if (load.current <= rated + 1e-9) continue;
     push({
       severity: 'warning',
       rule: 'contact-overload',
-      message: `${s.device} の接点 ${s.link.from}-${s.link.to}: 開閉する負荷（${load.devices.join(', ')}）の定格電流の合計 ${amp(load.current)} が接点の定格 ${amp(rated)} を超えています`,
+      message: `${s.device} の接点 ${s.link.from}-${s.link.to}: 開閉する負荷（${load.devices.join(', ')}）の定格電流の合計 ${amp(load.current)} が接点の定格 ${amp(rated)} を超えています${winding}`,
       devices: [s.device, ...load.devices.filter((x) => x !== s.device)],
       wires: [],
       key: `contact-overload:${s.a}:${s.b}`,

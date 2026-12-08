@@ -78,7 +78,12 @@ export interface SimLoad {
   note: string;
   load: LoadKind;
   on: boolean;
+  /** 6 本出しの電動機の、いまの結線（電圧がかかっているとき）。star: スター結線、delta: デルタ結線 */
+  mode?: 'star' | 'delta';
 }
+
+/** 結線の名前 */
+export const MODE_NAMES = { star: 'スター結線', delta: 'デルタ結線' } as const;
 
 export interface SimPoint {
   /** PLC の入力の名前（例: IN1.R000） */
@@ -268,6 +273,23 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
   /** 端子に、別々の電位の電源が来ている */
   const energized = (live: LiveState, terminals: string[]) => new Set(terminals.map((k) => group(live, k)).filter((g) => live.live.has(g))).size >= 2;
 
+  /**
+   * 6 本出しの電動機の巻線に電圧がかかっている: 巻線の両端に別々の電位の電源が来ている（デルタ結線）か、
+   * 2 つの巻線の片側どうしがつながっていて、反対側に別々の電位の電源が来ている（スター結線）
+   */
+  const windingsOn = (live: LiveState, pairs: [string, string][]): 'star' | 'delta' | undefined => {
+    const apart = (a: string, b: string) => lit(live, a) && lit(live, b) && group(live, a) !== group(live, b);
+    if (pairs.some(([a, b]) => apart(a, b))) return 'delta';
+    for (let i = 0; i < pairs.length; i++) {
+      for (let j = i + 1; j < pairs.length; j++) {
+        for (const [x, y] of [pairs[i], [pairs[i][1], pairs[i][0]]]) {
+          for (const [c, d] of [pairs[j], [pairs[j][1], pairs[j][0]]]) if (apart(x, d) && group(live, y) === group(live, c)) return 'star';
+        }
+      }
+    }
+    return undefined;
+  };
+
   const safetyOn = (live: LiveState, id: string, was: boolean) => {
     const power = inputsOf(id);
     if (power.length >= 2 && !energized(live, power)) return false;
@@ -322,7 +344,10 @@ export function createSimulator(m: Model, logic: LoadLogic[] = loadLogic(m)): Si
     }
     return {
       state: st,
-      loads: rows.map((l) => ({ name: loadName(l), device: l.device, note: note(l.device), load: l.load, on: energized(live, l.terminals) })),
+      loads: rows.map((l) => {
+        const mode = l.windings ? windingsOn(live, l.windings) : undefined;
+        return { name: loadName(l), device: l.device, note: note(l.device), load: l.load, on: l.windings ? !!mode : energized(live, l.terminals), ...(mode ? { mode } : {}) };
+      }),
       inputs: points.map((k) => ({ name: terminalName(m, k).split(/[\s(（]/)[0], device: k.split(':')[0], on: lit(live, k) })),
       stable,
       flutter: stable ? [] : [...new Set(recent.slice(-8))],
@@ -373,10 +398,13 @@ export function startSession(sim: Simulator): SimSession {
 export function changeText(before: SimSnapshot, after: SimSnapshot): string {
   const was = new Set(before.loads.filter((l) => l.on).map((l) => l.name));
   const is = new Set(after.loads.filter((l) => l.on).map((l) => l.name));
-  const up = after.loads.filter((l) => l.on && !was.has(l.name)).map((l) => l.name);
+  // 6 本出しの電動機は、入るときに結線（スター・デルタ）を添え、入ったまま結線が変わったら「切り換わる」と言う
+  const up = after.loads.filter((l) => l.on && !was.has(l.name)).map((l) => (l.mode ? `${l.name}（${MODE_NAMES[l.mode]}）` : l.name));
   const down = before.loads.filter((l) => l.on && !is.has(l.name)).map((l) => l.name);
-  if (!up.length && !down.length) return '変わらない';
-  return [up.length ? `入る: ${up.join('・')}` : '', down.length ? `切れる: ${down.join('・')}` : ''].filter(Boolean).join(' / ');
+  const modeWas = new Map(before.loads.filter((l) => l.on && l.mode).map((l) => [l.name, l.mode!]));
+  const turned = after.loads.filter((l) => l.on && l.mode && modeWas.has(l.name) && modeWas.get(l.name) !== l.mode).map((l) => `${l.name}（${MODE_NAMES[modeWas.get(l.name)!]} → ${MODE_NAMES[l.mode!]}）`);
+  if (!up.length && !down.length && !turned.length) return '変わらない';
+  return [up.length ? `入る: ${up.join('・')}` : '', down.length ? `切れる: ${down.join('・')}` : '', turned.length ? `切り換わる: ${turned.join('・')}` : ''].filter(Boolean).join(' / ');
 }
 
 /** 操作を 1 つ行う。戻り値の text は、何をして、何が変わったか */
