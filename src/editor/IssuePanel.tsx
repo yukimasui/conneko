@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { CheckIssue, Severity } from '../check/checkDiagram';
-import type { Diagram } from '../model/diagram';
+import type { Diagram, ExpectCase } from '../model/diagram';
 import { ConnectionList } from './ConnectionList';
 import { LogicList } from './LogicList';
 
@@ -20,14 +20,19 @@ interface Props {
   onJump: (deviceId: string) => void;
   /** 電線の属性を変えれば直る指摘を、その場で直す（1 件、またはまとめて） */
   onFix: (issues: CheckIssue[]) => void;
+  /** 動きの期待（図面の settings.expect）を書き換える */
+  onExpect: (next: ExpectCase[] | undefined) => void;
 }
 
 /** 画面下のパネル（配線チェックの結果、接続リスト、動きの確認） */
-export function IssuePanel({ issues, diagram, topoKey, onEnergized, onSelect, onSelectWire, onJump, onFix }: Props) {
+export function IssuePanel({ issues, diagram, topoKey, onEnergized, onSelect, onSelectWire, onJump, onFix, onExpect }: Props) {
   const [open, setOpen] = useState(true);
   const [tab, setTab] = useState<Tab>('issues');
   const count = (s: Severity) => issues.filter((i) => i.severity === s).length;
   const fixable = issues.filter((i) => i.fix);
+  // 動きの期待: 件数と、合わない（書き方の誤りを含む）期待の件数
+  const expects = diagram.settings?.expect?.length ?? 0;
+  const expectsBad = new Set(issues.filter((i) => i.expect).map((i) => i.expect!.case)).size;
   const show = (t: Tab) => {
     if (open && tab === t) setOpen(false);
     else {
@@ -64,6 +69,11 @@ export function IssuePanel({ issues, diagram, topoKey, onEnergized, onSelect, on
           onClick={() => show('logic')}
         >
           <span className="panel-title">動きの確認</span>
+          {expects > 0 && (
+            <span className={`badge ${expectsBad ? 'badge--error' : 'badge--ok'}`} title="図面に書いた動きの期待（この操作をしたら、こうなる）">
+              {expectsBad ? `期待 ${expectsBad} / ${expects} 件が合わない` : `期待 ${expects} 件 OK`}
+            </span>
+          )}
         </button>
         {fixable.length > 1 && (
           <button
@@ -102,7 +112,7 @@ export function IssuePanel({ issues, diagram, topoKey, onEnergized, onSelect, on
         </ul>
       )}
       {open && tab === 'connections' && <ConnectionList diagram={diagram} onSelectWire={onSelectWire} onJump={onJump} />}
-      {open && tab === 'logic' && <LogicList diagram={diagram} topoKey={topoKey} errors={count('error')} onJump={onJump} onEnergized={onEnergized} />}
+      {open && tab === 'logic' && <LogicList diagram={diagram} topoKey={topoKey} errors={issues.filter((i) => i.severity === 'error' && !i.expect).length} onJump={onJump} onEnergized={onEnergized} onExpect={onExpect} />}
     </section>
   );
 }

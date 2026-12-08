@@ -296,6 +296,9 @@ function Editor() {
     [nodes, edges, settings, sheets, schematic],
   );
   const topo = topologyKey(diagram);
+  // 「動きの確認」用: 動きの期待（settings.expect）を除いたキー（期待を足しても、動かしている途中の状態をやり直さない）
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const simTopo = useMemo(() => (settings.expect ? topologyKey({ ...diagram, settings: { ...settings, expect: undefined } }) : topo), [topo]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const issues = useMemo(() => checkDiagram(diagram, getDeviceDefinition), [topo]);
   // 装着で決まる入出力の先頭番号などを加えたパラメータ
@@ -2277,8 +2280,12 @@ function Editor() {
         <IssuePanel
           issues={issues}
           diagram={diagram}
-          topoKey={topo}
+          topoKey={simTopo}
           onEnergized={setEnergized}
+          onExpect={(next) => {
+            checkpoint();
+            setSettings((s) => ({ ...s, expect: next }));
+          }}
           onSelect={selectIssue}
           onSelectWire={selectWire}
           onJump={focusDevice}

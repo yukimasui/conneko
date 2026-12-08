@@ -3758,6 +3758,82 @@ kbd {
 .conn-table td.sim__lamp.is-on {
   color: #f59e0b;
 }
+/* 動かした操作を「動きの期待」に残す */
+.sim__keep {
+  margin-top: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+}
+.sim__keep-form {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.sim__keep-form input {
+  font-size: 12px;
+  padding: 2px 6px;
+  width: 220px;
+}
+/* 動きの期待（図面に書いた、操作と状態）の一覧 */
+.expects {
+  padding: 6px 10px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.expects__head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.expects__case {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 6px;
+  padding: 4px 6px;
+  border-left: 3px solid #16a34a;
+  background: #f6fdf8;
+  font-size: 12px;
+}
+.expects__case.is-bad {
+  border-left-color: #dc2626;
+  background: #fef2f2;
+}
+.expects__mark {
+  font-weight: 700;
+  color: #16a34a;
+}
+.expects__case.is-bad .expects__mark {
+  color: #dc2626;
+}
+.expects__body {
+  flex: 1;
+  min-width: 0;
+}
+.expects__name {
+  font-weight: 600;
+}
+.expects__step code {
+  font-size: 12px;
+}
+.expects__step.is-bad code {
+  color: #b91c1c;
+  font-weight: 600;
+}
+.expects__step.is-skipped {
+  opacity: 0.5;
+}
+.expects__why {
+  color: #b91c1c;
+  margin: 2px 0 2px 12px;
+}
+.expects__buttons {
+  display: inline-flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
 /* 6 本出しの電動機の、いまの結線（スター結線・デルタ結線） */
 .sim__mode {
   margin-left: 6px;

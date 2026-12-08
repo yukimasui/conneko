@@ -7,7 +7,8 @@ import { complete } from '../lang/complete';
 import { printDiagram } from '../lang/print';
 import { parseDiagram, renameExpectDevice, toDiagramFile } from '../model/diagram';
 import { getCircuitTemplate } from '../templates';
-import { expectSummary, runExpect } from './expect';
+import { expectSummary, recordExpect, runExpect, stepText } from './expect';
+import { createSimulator, operate, operationText, parseOperation, startSession } from './simulate';
 import { buildModel } from './model';
 
 const options = { lookup: getDeviceDefinition, defs: deviceDefinitions };
@@ -181,6 +182,29 @@ expect "名前の誤り" {
     const t = renameExpectDevice(s, 'IN1', 'IN2');
     expect(t.expect![0].steps[0].see).toEqual({ PB7: 'on', 'IN2.R000': 'on', 'MC1（コイル）': 'off' });
     expect(renameExpectDevice(t, 'XX', 'YY')).toBe(t);
+  });
+
+  it('画面で行った操作を、動きの期待にする（変わったものの状態を、行ごとに書く）', () => {
+    const d = read(starter).diagram;
+    const m = buildModel(d, getDeviceDefinition, () => {});
+    const sim = createSimulator(m);
+    const run = (ops: string[]) => {
+      let session = startSession(sim);
+      const trail = ops.map((op) => {
+        const p = parseOperation(sim, op);
+        if ('error' in p) throw new Error(p.error);
+        session = operate(sim, session, p.control, p.action).session;
+        // 画面は、行った操作を書き方に戻して覚える
+        return { op: operationText(p.control, p.action), snap: session.snap };
+      });
+      return recordExpect('a', startSession(sim).snap, trail);
+    };
+    const c = run(['PB2', '+THR1', '-THR1', 'PB1']);
+    expect(c.steps.map(stepText)).toEqual(['PB2 => MC1 on, M1 on', '+THR1 => MC1 off, M1 off', '-THR1 => MC1 off, M1 off', 'PB1 => MC1 off, M1 off']);
+    // 残した期待は、同じ図面で必ず合う
+    expect(runExpect(m, [c]).map((r) => r.ok)).toEqual([true]);
+    // 何も変わらない操作だけのときは、すべての負荷の状態を書く
+    expect(run(['PB1']).steps.map(stepText)).toEqual(['PB1 => MC1 off, M1 off']);
   });
 
   it('入力候補: expect の中では、操作 → => → 名前 → 状態', () => {

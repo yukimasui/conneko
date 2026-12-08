@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
+import { recordExpect, runExpect, stepText } from '../check/expect';
 import { loadName, logicReport, type LoadLogic } from '../check/logic';
 import { buildModel } from '../check/model';
-import { createSimulator, MODE_NAMES, operate, safetyHints, startSession, type SimAction, type SimControl, type SimSession } from '../check/simulate';
+import { createSimulator, MODE_NAMES, operate, operationText, parseOperation, safetyHints, startSession, type SimAction, type SimControl, type SimSession, type SimSnapshot } from '../check/simulate';
 import { getDeviceDefinition } from '../devices/registry';
-import type { Diagram } from '../model/diagram';
+import type { Diagram, ExpectCase } from '../model/diagram';
 
 /**
  * 動きの確認（動きの読み返し）: コイル・表示灯・電磁弁・モーターごとに、どの接点・出力が閉じたときに電圧がかかるかを並べる。
  * 配線チェックは「意図した動きかどうか」を見ないので、書いた人がここで読んで確かめる（コマンドの `logic` と同じ内容）。
+ * 動かして確かめた動きは「動きの期待」として図面に残せる（残したものは、配線チェックが毎回確かめる。配線言語の `expect`）。
  */
 export function LogicList({
   diagram,
@@ -15,6 +17,7 @@ export function LogicList({
   errors = 0,
   onJump,
   onEnergized,
+  onExpect,
 }: {
   diagram: Diagram;
   /** 位置を除いた図面の内容のキー（機器の移動や選択では、読み返しと動かしている状態をやり直さない） */
@@ -24,8 +27,10 @@ export function LogicList({
   onJump: (deviceId: string) => void;
   /** 動かしているときに、電圧がかかっている機器を知らせる（図面の上で光らせる） */
   onEnergized?: (devices: Set<string>) => void;
+  /** 動きの期待（図面の settings.expect）を書き換える。省くと、保存・削除のボタンを出さない */
+  onExpect?: (next: ExpectCase[] | undefined) => void;
 }) {
-  const { rows, quiet, inputs, sim } = useMemo(() => {
+  const { rows, quiet, inputs, sim, model, loads } = useMemo(() => {
     const m = buildModel(diagram, getDeviceDefinition, () => {});
     const report = logicReport(m);
     const sim = createSimulator(m, report.loads);
@@ -38,17 +43,30 @@ export function LogicList({
         const info = m.devices.get(l.device);
         return { l, name: loadName(l), what: info?.device.note || info?.def.name || '' };
       });
-    return { rows: shown, quiet: [...new Set(all.filter((l) => l.kind === 'always' && !l.actuator).map((l) => l.device))], inputs: report.inputs, sim };
+    return { rows: shown, quiet: [...new Set(all.filter((l) => l.kind === 'always' && !l.actuator).map((l) => l.device))], inputs: report.inputs, sim, model: m, loads: all };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [topoKey ?? diagram]);
 
   // --- 動かして確かめる ---
   const [session, setSession] = useState<SimSession>(() => startSession(sim));
   const [last, setLast] = useState('');
-  useEffect(() => {
+  /** はじめに戻してから行った操作（書き方）と、そのあとの状態。「動きの期待」として保存するときに使う */
+  const [trail, setTrail] = useState<{ op: string; snap: SimSnapshot }[]>([]);
+  /** 保存するときの名前（入力中だけ） */
+  const [naming, setNaming] = useState<string | undefined>(undefined);
+  const reset = () => {
     setSession(startSession(sim));
     setLast('');
-  }, [sim]);
+    setTrail([]);
+    setNaming(undefined);
+  };
+  useEffect(reset, [sim]);
+
+  // --- 動きの期待（図面に書いた、操作と状態）---
+  const cases = diagram.settings?.expect;
+  const casesKey = JSON.stringify(cases ?? []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const results = useMemo(() => runExpect(model, cases ?? [], loads, sim), [sim, casesKey]);
   const lit = useMemo(() => new Map(session.snap.loads.map((l) => [l.name, l.on])), [session]);
   // 6 本出しの電動機の、いまの結線（スター・デルタ）
   const modes = useMemo(() => new Map(session.snap.loads.filter((l) => l.on && l.mode).map((l) => [l.name, MODE_NAMES[l.mode!]])), [session]);
@@ -57,12 +75,44 @@ export function LogicList({
   }, [session, onEnergized]);
   // タブを閉じたら、図面の上の印を消す
   useEffect(() => () => onEnergized?.(new Set()), [onEnergized]);
+  const describe = (text: string, snap: SimSnapshot) => {
+    const short = snap.shorts.length ? `（※ この状態では短絡します: ${snap.shorts.join('、')} がつながっています。同時に入ってはいけない電磁接触器が、両方入っています）` : '';
+    return `${snap.stable ? text : `${text}（落ち着きません: ${snap.flutter.join('・')} が入り切りを繰り返します）`}${short}`;
+  };
   const act = (c: SimControl, action: SimAction) => {
     const r = operate(sim, session, c, action);
     setSession(r.session);
-    const snap = r.session.snap;
-    const short = snap.shorts.length ? `（※ この状態では短絡します: ${snap.shorts.join('、')} がつながっています。同時に入ってはいけない電磁接触器が、両方入っています）` : '';
-    setLast(`${snap.stable ? r.text : `${r.text}（落ち着きません: ${snap.flutter.join('・')} が入り切りを繰り返します）`}${short}`);
+    setLast(describe(r.text, r.session.snap));
+    setTrail((t) => [...t, { op: operationText(c, action), snap: r.session.snap }]);
+  };
+  /** 動きの期待を、はじめから動かして見せる（合わない行があれば、その行まで） */
+  const replay = (index: number) => {
+    const c = cases?.[index];
+    if (!c) return;
+    const bad = results[index]?.steps.findIndex((s) => s.failed.length || s.invalid.length) ?? -1;
+    let s = startSession(sim);
+    let text = '';
+    const done: { op: string; snap: SimSnapshot }[] = [];
+    for (const step of bad >= 0 ? c.steps.slice(0, bad + 1) : c.steps) {
+      for (const op of step.do) {
+        const parsed = parseOperation(sim, op);
+        if ('error' in parsed) continue;
+        const r = operate(sim, s, parsed.control, parsed.action);
+        s = r.session;
+        text = describe(r.text, s.snap);
+        done.push({ op, snap: s.snap });
+      }
+    }
+    setSession(s);
+    setTrail(done);
+    setNaming(undefined);
+    setLast(`「${c.name}」を${bad >= 0 ? `、合わない ${bad + 1} 行目まで` : ''}動かしました（${done.map((d) => d.op).join(' → ') || '操作なし'}）。${text}`);
+  };
+  const save = () => {
+    const name = (naming ?? '').trim();
+    if (!name || !trail.length || !onExpect) return;
+    onExpect([...(cases ?? []), recordExpect(name, startSession(sim).snap, trail)]);
+    setNaming(undefined);
   };
   const title = (c: SimControl) => `${c.label}${c.note ? ` ${c.note}` : ''}`;
   const plcOn = session.snap.inputs.filter((x) => x.on).map((x) => x.name);
@@ -82,14 +132,7 @@ export function LogicList({
           <div className="sim__head">
             <span className="sim__title">動かして確かめる</span>
             <span className="muted small">押しボタン・スイッチ・出力を操作すると、電圧がかかるものに ● が付き、図面の上でも光ります（自己保持・インタロックを含めて求めます）</span>
-            <button
-              type="button"
-              className="sim__reset"
-              onClick={() => {
-                setSession(startSession(sim));
-                setLast('');
-              }}
-            >
+            <button type="button" className="sim__reset" onClick={reset}>
               はじめに戻す
             </button>
           </div>
@@ -154,6 +197,85 @@ export function LogicList({
               {plcOn.length > 0 && <span className="muted">{last ? '　' : ''}PLC の入力で ON: {plcOn.join('、')}</span>}
             </div>
           )}
+          {onExpect && trail.length > 0 && (
+            <div className="sim__keep small">
+              <span className="muted">ここまでの操作: {trail.map((t) => t.op).join(' → ')}</span>
+              {naming === undefined ? (
+                <button
+                  type="button"
+                  className="sim__chip"
+                  title="この操作と、いまの結果（電圧がかかるもの・かからないもの）を、動きの期待として図面に残します。このあと配線を変えて動きが変わると、配線チェックがエラーで知らせます"
+                  onClick={() => setNaming(`${trail.map((t) => t.op).join(' → ')} の動き`)}
+                >
+                  この動きでよい → 動きの期待に残す
+                </button>
+              ) : (
+                <form
+                  className="sim__keep-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    save();
+                  }}
+                >
+                  <input autoFocus aria-label="動きの期待の名前" value={naming} placeholder="名前（例: 運転と停止）" onChange={(e) => setNaming(e.target.value)} />
+                  <button type="submit" className="sim__chip is-on" disabled={!naming.trim()}>
+                    残す
+                  </button>
+                  <button type="button" className="sim__chip" onClick={() => setNaming(undefined)}>
+                    やめる
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      {(cases?.length ?? 0) > 0 && (
+        <div className="expects">
+          <div className="expects__head">
+            <span className="sim__title">動きの期待</span>
+            <span className="muted small">
+              図面に書いた「この操作をしたら、こうなる」。配線を変えるたびに、同じ操作をして確かめます（{results.filter((r) => r.ok).length} / {results.length} 件が書いたとおり）
+            </span>
+          </div>
+          {cases!.map((c, i) => {
+            const r = results[i];
+            const bad = r?.steps.findIndex((s) => s.failed.length || s.invalid.length) ?? -1;
+            return (
+              <div key={`${i}:${c.name}`} className={`expects__case${r?.ok ? ' is-ok' : ' is-bad'}`}>
+                <span className="expects__mark" title={r?.ok ? '書いたとおりに動きます' : '合いません'}>
+                  {r?.ok ? '✓' : '✗'}
+                </span>
+                <div className="expects__body">
+                  <div className="expects__name">{c.name}</div>
+                  {c.steps.map((s, j) => (
+                    <div key={j} className={`expects__step${j === bad ? ' is-bad' : bad >= 0 && j > bad ? ' is-skipped' : ''}`}>
+                      <code>{stepText(s)}</code>
+                      {j === bad && <div className="expects__why">{[...r.steps[j].invalid, ...r.steps[j].failed].join('。')}</div>}
+                    </div>
+                  ))}
+                </div>
+                <span className="expects__buttons">
+                  <button type="button" className="sim__chip" title="はじめに戻して、この操作を順に行います（図面の上でも光ります）" onClick={() => replay(i)}>
+                    動かす
+                  </button>
+                  {onExpect && (
+                    <button
+                      type="button"
+                      className="sim__chip"
+                      title="この動きの期待を図面から消します（Ctrl+Z で元に戻せます）"
+                      onClick={() => {
+                        const next = cases!.filter((_, k) => k !== i);
+                        onExpect(next.length ? next : undefined);
+                      }}
+                    >
+                      消す
+                    </button>
+                  )}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
       <table className="conn-table">

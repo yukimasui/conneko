@@ -186,6 +186,30 @@ export function checkExpect(m: Model, push: Push, cases: ExpectCase[] | undefine
   });
 }
 
+/** 状態の書き方（電圧がかかっていなければ off。6 本出しの電動機は、結線が分かれば star・delta） */
+const stateOfLoad = (l: { on: boolean; mode?: string }): ExpectState => (!l.on ? 'off' : l.mode === 'star' || l.mode === 'delta' ? l.mode : 'on');
+
+/**
+ * 画面で行った操作と、その結果を、動きの期待にする（「この動きでよい」と確かめた人が、図面に残す）。
+ * 行は操作 1 つにつき 1 つ。状態は、操作のどこかで変わったもの（負荷と PLC の入力）を、行ごとに書く。
+ * 何も変わらなかったとき（非常停止を戻しても動かない、など）は、すべての負荷の状態を書く
+ */
+export function recordExpect(name: string, first: SimSnapshot, history: { op: string; snap: SimSnapshot }[]): ExpectCase {
+  const snaps = [first, ...history.map((h) => h.snap)];
+  const states = (s: SimSnapshot) => new Map<string, ExpectState>([...s.loads.map((l) => [l.name, stateOfLoad(l)] as const), ...s.inputs.map((x) => [x.name, x.on ? 'on' : 'off'] as const)]);
+  const all = snaps.map(states);
+  const changed = new Set<string>();
+  for (let i = 1; i < all.length; i++) for (const [k, v] of all[i]) if (all[i - 1].get(k) !== v) changed.add(k);
+  const watched = changed.size ? [...all[0].keys()].filter((k) => changed.has(k)) : first.loads.map((l) => l.name);
+  return {
+    name,
+    steps: history.map((h, i) => ({ do: [h.op], see: Object.fromEntries(watched.map((k) => [k, all[i + 1].get(k) ?? 'off'])) })),
+  };
+}
+
+/** 動きの期待の 1 行を、配線言語と同じ形の文字にする（一覧に出す） */
+export const stepText = (step: ExpectCase['steps'][number]) => `${[...step.do, '=>'].join(' ')} ${Object.entries(step.see).map(([k, v]) => `${k} ${v}`).join(', ')}`;
+
 /** 確かめた結果のまとめ（例: 「動きの期待 3 件: すべて書いたとおりに動きます」）。期待がなければ undefined */
 export function expectSummary(results: ExpectResult[]): string | undefined {
   if (!results.length) return undefined;
