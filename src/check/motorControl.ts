@@ -17,7 +17,7 @@
  * シーケンスの論理（どの順に動くか）までは見ない。
  */
 import { resolveNum } from '../devices/types';
-import { key, loadCurrentOf, netIsWired, wiresOfNet, type DeviceInfo, type Model, type Push, type SwitchLink } from './model';
+import { CONDUCTOR_NAMES, key, loadCurrentOf, netIsWired, wiresOfNet, type DeviceInfo, type Model, type Push, type SwitchLink } from './model';
 import { liveStates, type LiveState } from './live';
 import { isDetector, windingsOf, type LoadLogic } from './logic';
 import { windingShares } from './windingShare';
@@ -328,6 +328,68 @@ export function checkMotorControl(m: Model, push: Push, safetyDriven: Map<string
     });
   }
 
+  // --- スターデルタ始動: デルタ結線の相の順と、停止中も電圧がかかったままの巻線 ---
+  const shares = windingShares(m);
+  if (shares.motors.length) {
+    // スター用の電磁接触器だけを開き、ほかの接点を閉じた状態（デルタ結線で運転している状態）
+    const deltaRun = stateOf((s) => !shares.isStar(s.device));
+    const phaseAt = new Map<string, Set<string>>();
+    for (const [k, s] of m.supplies) {
+      if (s.kind !== 'power' || !['R', 'S', 'T'].includes(s.conductor)) continue;
+      const g = deltaRun.uf.find(root(k));
+      phaseAt.set(g, (phaseAt.get(g) ?? new Set()).add(s.conductor));
+    }
+    /** デルタ結線で運転しているときに、端子に来ている相（1 つに決まるときだけ） */
+    const phaseOf = (k: string): 'R' | 'S' | 'T' | undefined => {
+      const set = phaseAt.get(deltaRun.uf.find(root(k)));
+      return set?.size === 1 ? ([...set][0] as 'R' | 'S' | 'T') : undefined;
+    };
+    const NEXT = { R: 'S', S: 'T', T: 'R' } as const;
+    const PREV = { R: 'T', S: 'R', T: 'S' } as const;
+    const starRoots = new Set(m.switchLinks.filter((s) => shares.isStar(s.device) && isMainPole(s)).flatMap((s) => [root(s.a), root(s.b)]));
+    for (const info of m.devices.values()) {
+      const windings = windingsOf(info.def);
+      if (windings.length !== 3) continue;
+      const id = info.device.id;
+      // スター用の電磁接触器につないだ側（中性点になる側）と、反対側（スター結線のときに電源が来る側）
+      const sides = windings.map((w) => {
+        const neutral = w.find((t) => starRoots.has(root(key(id, t))));
+        const fed = w.find((t) => t !== neutral);
+        return neutral && fed ? { neutral, fed } : undefined;
+      });
+      if (sides.some((x) => !x)) continue;
+      const ends = sides as { neutral: string; fed: string }[];
+
+      // 停止中（どの接点も動作していない状態）に、巻線に電源が来ている: 主の電磁接触器のない 2 台の形
+      const liveEnds = ends.flatMap((e) => [e.fed, e.neutral]).filter((t) => normal.live.has(normal.uf.find(root(key(id, t)))));
+      if (liveEnds.length) {
+        push({
+          severity: 'info',
+          rule: 'star-delta-live',
+          message: `${id}: 止まっている間も、巻線（端子 ${liveEnds.join('・')}）に電圧がかかったままです（主の電磁接触器がなく、スター用とデルタ用の 2 台で入り切りする形）。電流は流れませんが、電動機の端子が充電されたままになります。点検のときはブレーカーを切ることを表示するか、主の電磁接触器を入れた 3 台の形（止まると巻線が電源から切り離される）にします`,
+          devices: [id],
+          wires: [],
+          key: `star-delta-live:${id}`,
+        });
+      }
+
+      // デルタ結線にしたときの巻線の電圧が、スター結線のときより 30° 進む向き（中性点側に、電源側の「次の相」が来る）
+      const phases = ends.map((e) => ({ ...e, p: phaseOf(key(id, e.fed)), q: phaseOf(key(id, e.neutral)) }));
+      if (phases.some((x) => !x.p || !x.q || x.p === x.q) || new Set(phases.map((x) => x.p)).size < 3) continue;
+      if (!phases.every((x) => x.q === NEXT[x.p!])) continue;
+      const now = phases.map((x) => `${x.neutral} に ${CONDUCTOR_NAMES[x.q!]}`).join('・');
+      const better = phases.map((x) => `${x.neutral} を ${CONDUCTOR_NAMES[PREV[x.p!]]}へ`).join('、');
+      const pairs = phases.map((x) => `${x.fed}–${phases.find((y) => y.p === NEXT[x.p!])!.neutral}`).join('・');
+      push({
+        severity: 'info',
+        rule: 'star-delta-phase',
+        message: `${id}: デルタ結線にしたときの巻線の電圧が、スター結線のときより 30° 進む向きにつないであります（${now}）。スターからデルタへ切り換える一瞬、電動機に残る電圧は電源より遅れていくので、この向きでは切り換えの瞬間の電圧の差が大きく、突入電流が大きくなりやすい結線です（ブレーカーの瞬時トリップ・接点の消耗の原因）。回る向きは同じまま、巻線の終わりを 1 つ前の相へつなぎ替えると、30° 遅れる向きになります（${better}。${pairs} が同じ相になる結線）`,
+        devices: [id],
+        wires: [],
+        key: `star-delta-phase:${id}`,
+      });
+    }
+  }
 
   // --- 安全出力（非常停止など）で電動機が切れるか ---
   const safetyContactors = new Set([...safetyDriven.values()].flat().filter((id) => mains.has(id)));

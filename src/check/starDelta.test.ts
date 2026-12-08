@@ -201,7 +201,7 @@ wire KIV 1.25sq red {
   });
 
   it('デルタの結線で、巻線の両端に同じ相をつなぐとエラーにする', () => {
-    const same = swap(swap(swap(base, 'Z5: MC8.2/T1 -- M3.W2 -- MC7.5/L3', 'Z5: MC8.2/T1 -- M3.U2 -- MC7.1/L1'), 'X5: MC8.4/T2 -- M3.U2 -- MC7.1/L1', 'X5: MC8.4/T2 -- M3.V2 -- MC7.3/L2'), 'Y5: MC8.6/T3 -- M3.V2 -- MC7.3/L2', 'Y5: MC8.6/T3 -- M3.W2 -- MC7.5/L3');
+    const same = swap(swap(swap(base, 'Y5: MC8.2/T1 -- M3.V2 -- MC7.3/L2', 'X5: MC8.2/T1 -- M3.U2 -- MC7.1/L1'), 'Z5: MC8.4/T2 -- M3.W2 -- MC7.5/L3', 'Y5: MC8.4/T2 -- M3.V2 -- MC7.3/L2'), 'X5: MC8.6/T3 -- M3.U2 -- MC7.1/L1', 'Z5: MC8.6/T3 -- M3.W2 -- MC7.5/L3');
     const errors = readSource(same, options).issues.filter((i) => i.rule === 'same-phase');
     expect(errors.map((i) => i.message)).toEqual([
       'M3: 端子 U1 と U2 に同じ R相 が来ています（電圧がかかりません）',
@@ -210,6 +210,38 @@ wire KIV 1.25sq red {
     ]);
     // 読み返しでも、デルタ用では電圧がかからない（スター用だけ）
     expect(loadLogic(buildModel(readSource(same, options).diagram, getDeviceDefinition, () => {})).find((l) => l.device === 'M3')!.text).toBe('MC6(a) かつ MC7(a)');
+  });
+
+  it('デルタの結線の相の順: 巻線の終わりを次の相へつなぐ（30° 進む向き。切り換えの突入が大きい）と、注意で知らせる', () => {
+    // テンプレートは、30° 遅れる向き（U1–V2・V1–W2・W1–U2 が同じ相）: 注意なし
+    expect(issue(base, 'star-delta-phase')).toBeUndefined();
+    // 逆回り: U2 → S 相、V2 → T 相、W2 → R 相（U1–W2・V1–U2・W1–V2 が同じ相）
+    let source = base;
+    source = swap(source, 'Y5: MC8.2/T1 -- M3.V2 -- MC7.3/L2', 'Z5: MC8.2/T1 -- M3.W2 -- MC7.5/L3');
+    source = swap(source, 'Z5: MC8.4/T2 -- M3.W2 -- MC7.5/L3\n  X5:', 'X5: MC8.4/T2 -- M3.U2 -- MC7.1/L1\n  X5:');
+    source = swap(source, 'X5: MC8.6/T3 -- M3.U2 -- MC7.1/L1', 'Y5: MC8.6/T3 -- M3.V2 -- MC7.3/L2');
+    expect(rules(source)).toEqual([]);
+    const i = issue(source, 'star-delta-phase')!;
+    expect(i.severity).toBe('info');
+    expect(i.devices).toEqual(['M3']);
+    expect(i.message).toContain('M3: デルタ結線にしたときの巻線の電圧が、スター結線のときより 30° 進む向きにつないであります（U2 に S相・V2 に T相・W2 に R相）');
+    expect(i.message).toContain('U2 を T相へ、V2 を R相へ、W2 を S相へ。U1–V2・V1–W2・W1–U2 が同じ相になる結線');
+    // どちらの向きでも、回り方（スター → デルタ → 停止）は同じ
+    expect(run(source, ['PB8', 'TR1']).on).toContain('M3:delta');
+  });
+
+  it('主の電磁接触器のない 2 台の形（電源を巻線の始まりへ直結）は、止まっている間も巻線に電圧が残ることを注意で知らせる', () => {
+    expect(issue(base, 'star-delta-live')).toBeUndefined();
+    // 主 MC6 の主接点を通さず、分岐のブレーカーの二次側からサーマルリレーへつなぐ
+    let source = base;
+    source = swap(source, 'U4: MC6.2/T1 -- THR3.1/L1', 'U4: MC6.1/L1 -- THR3.1/L1');
+    source = swap(source, 'V4: MC6.4/T2 -- THR3.3/L2', 'V4: MC6.3/L2 -- THR3.3/L2');
+    source = swap(source, 'W4: MC6.6/T3 -- THR3.5/L3', 'W4: MC6.5/L3 -- THR3.5/L3');
+    const r = readSource(source, options);
+    const i = r.issues.find((x) => x.rule === 'star-delta-live')!;
+    expect(i.severity).toBe('info');
+    expect(i.devices).toEqual(['M3']);
+    expect(i.message).toContain('M3: 止まっている間も、巻線（端子 U1・V1・W1）に電圧がかかったままです');
   });
 
   it('巻線の回路に入れたサーマルリレーは、定格電流の 1/√3 で見る（線電流で選ぶと警告する）', () => {
@@ -257,9 +289,9 @@ wire KIV 1.25sq red {
     let source = swap(base, 'U5: THR3.2/T1 -- M3.U1', 'U5: THR3.2/T1 -- TBM.1a\n  U6: TBM.1b -- M3.U1');
     source = swap(source, 'V5: THR3.4/T2 -- M3.V1', 'V5: THR3.4/T2 -- TBM.2a\n  V6: TBM.2b -- M3.V1');
     source = swap(source, 'W5: THR3.6/T3 -- M3.W1', 'W5: THR3.6/T3 -- TBM.3a\n  W6: TBM.3b -- M3.W1');
-    source = swap(source, 'Z5: MC8.2/T1 -- M3.W2 -- MC7.5/L3', 'Z5: MC8.2/T1 -- TBM.6a -- MC7.5/L3\n  Z6: TBM.6b -- M3.W2');
-    source = swap(source, 'X5: MC8.4/T2 -- M3.U2 -- MC7.1/L1', 'X5: MC8.4/T2 -- TBM.4a -- MC7.1/L1\n  X6: TBM.4b -- M3.U2');
-    source = swap(source, 'Y5: MC8.6/T3 -- M3.V2 -- MC7.3/L2', 'Y5: MC8.6/T3 -- TBM.5a -- MC7.3/L2\n  Y6: TBM.5b -- M3.V2');
+    source = swap(source, 'Z5: MC8.4/T2 -- M3.W2 -- MC7.5/L3', 'Z5: MC8.4/T2 -- TBM.6a -- MC7.5/L3\n  Z6: TBM.6b -- M3.W2');
+    source = swap(source, 'X5: MC8.6/T3 -- M3.U2 -- MC7.1/L1', 'X5: MC8.6/T3 -- TBM.4a -- MC7.1/L1\n  X6: TBM.4b -- M3.U2');
+    source = swap(source, 'Y5: MC8.2/T1 -- M3.V2 -- MC7.3/L2', 'Y5: MC8.2/T1 -- TBM.5a -- MC7.3/L2\n  Y6: TBM.5b -- M3.V2');
     source = `${source}\nTBM = generic.terminal-block.6p "モーター端子台"`;
     expect(rules(source)).toEqual([]);
     // 線電流で選んだ呼びは、端子台を挟んでも「巻線の電流に合っていません」と言う
@@ -298,7 +330,7 @@ wire KIV 1.25sq red {
   });
 
   it('電線の太さは、スターデルタの主回路でも三相とも確かめる（接点をすべて閉じると相がつながる回路でも、検査を省かない）', () => {
-    const thin = swap(base, '// 巻線の終わり（U2・V2・W2）: デルタ用 MC8 で次の相へ（U2 → S 相、V2 → T 相、W2 → R 相）、スター用 MC7 で 3 本を短絡する\nwire KIV 3.5sq black {', 'wire KIV 1.25sq black {');
+    const thin = swap(base, '// 巻線の終わり（U2・V2・W2）: デルタ用 MC8 で 1 つ前の相へ（V2 → R 相、W2 → S 相、U2 → T 相。切り換えの突入電流が小さい向き）、スター用 MC7 で 3 本を短絡する\nwire KIV 3.5sq black {', 'wire KIV 1.25sq black {');
     const wires = read(thin).issues.filter((i) => i.rule === 'wire-too-thin');
     // MC8 → モーター 3 本、モーター → MC7 3 本、スター用の中性点の渡り 2 本
     expect(wires).toHaveLength(8);
